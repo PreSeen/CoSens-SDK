@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -14,8 +14,9 @@ from cosens.rsi.chat_completions import Assistant
 @pytest.mark.parametrize(
     "broken_receipt", [False, True], ids=["real-range", "measurement-unavailable"]
 )
+@pytest.mark.parametrize("completion_failure", [None, "trace", "slot"])
 def test_feedback_receipts_exclude_omitted_pages_and_rejected_submissions(
-    tmp_path, monkeypatch, broken_receipt
+    tmp_path, monkeypatch, broken_receipt, completion_failure
 ):
     material = "material_" + "a" * 32
     files = []
@@ -93,7 +94,28 @@ def test_feedback_receipts_exclude_omitted_pages_and_rejected_submissions(
             raise RuntimeError("synthetic measurement failure")
 
         monkeypatch.setattr(runtime, "_page_receipt", unreadable)
+    trace = tmp_path / "normal-sdk-trace.json"
+    if completion_failure == "trace":
+        def fail_trace(path, body):
+            assert path == trace
+            raise OSError("synthetic completion failure")
+
+        monkeypatch.setattr(runtime, "atomic_json", fail_trace)
+    elif completion_failure == "slot":
+        @contextmanager
+        def fail_release():
+            yield
+            raise OSError("synthetic completion failure")
+
+        chat.model_slot = fail_release
+
     with runtime.capture_feedback_read_receipts() as completed:
+        if completion_failure:
+            with pytest.raises(OSError, match="synthetic completion failure"):
+                chat.extract_feedback(files, trace)
+            assert turn == 3
+            assert completed == []
+            return
         assert chat.extract_feedback(files, tmp_path / "normal-sdk-trace.json") == {
             "items": items
         }

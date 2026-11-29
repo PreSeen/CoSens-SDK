@@ -16,6 +16,36 @@ const question = (id: string, revision: number): Question => ({
   assumption: 'Assume A',
 });
 
+test('local execution inputs reject cloud-only evidence creation timestamps', async (t) => {
+  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-local-evidence-'));
+  const client = new RSIClient({
+    data_dir, model_id: 'fixture', base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
+    config: { auto_start: false },
+  });
+  t.after(() => {
+    client.close();
+    rmSync(data_dir, { recursive: true, force: true });
+  });
+  const context_path = join(data_dir, 'context.md');
+  writeFileSync(context_path, 'Synthetic context');
+  const evidence = { context_path, files: [], created_at: '2026-11-29T00:00:00Z' };
+  const expectCloudOnlyRejection = (error: unknown): boolean =>
+    error instanceof Error && error.message.includes('created_at');
+
+  await assert.rejects(
+    () => client.execution_create({ idempotency_key: 'create', evidence }),
+    expectCloudOnlyRejection,
+  );
+  await assert.rejects(
+    () => client.execution_append_evidence('fixture', evidence),
+    expectCloudOnlyRejection,
+  );
+  await assert.rejects(
+    () => client.task_restart('fixture', { idempotency_key: 'restart', evidence }),
+    expectCloudOnlyRejection,
+  );
+});
+
 test('Task restart follows legacy clarification and preserves the prior attempts', async (t) => {
   const data_dir = mkdtempSync(join(tmpdir(), 'rsi-task-'));
   const client = new RSIClient({

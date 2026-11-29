@@ -5,6 +5,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 ## Unreleased
 
 - Python service workers can request metadata for the `read_evidence` text ranges the feedback model received. Each receipt binds the page hashes to the accepted feedback result.
+- Python emits feedback receipts only after the feedback operation completes successfully. TypeScript local execution inputs reject the cloud-only `created_at` evidence field.
 
 - Python: a service engine declares `runs_replay_scripts = False`, and its Recipe replay then offers no `run_python` or `run_typescript` tool and runs no model-written code; checks that need execution stay unverified. Local replay is unchanged. A service that replays Recipes on a shared host must declare this in the same change that moves it to this version.
 - Python and TypeScript preserve the Rubrics associated with a published Task version and send its criteria with the ZIP. The service assigns the next version number when uploading to an existing Recipe.

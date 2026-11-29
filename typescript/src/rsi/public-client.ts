@@ -51,10 +51,14 @@ const evidence = z.strictObject({
   created_at: z.iso.datetime({ offset: true }).optional(),
   files: z.array(evidenceFile).max(1000),
 });
+const localEvidence = evidence.omit({ created_at: true });
 const executionCreate = z.strictObject({
   evidence: evidence.extend({ input_text: TaskInputTextSchema.optional() }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
+});
+const localExecutionCreate = executionCreate.extend({
+  evidence: executionCreate.shape.evidence.omit({ created_at: true }),
 });
 const answer = z.strictObject({
   question_id: text,
@@ -64,7 +68,7 @@ const answer = z.strictObject({
 const executionListQuery = z.strictObject({ execution_ids: z.array(text) });
 const taskRestartOptions = z.strictObject({
   idempotency_key: text,
-  evidence: evidence.optional(),
+  evidence: localEvidence.optional(),
 });
 const recipeListQuery = z.strictObject({ recipe_ids: z.array(text) });
 const recoverOptions = z.strictObject({
@@ -257,7 +261,7 @@ export class RSIClient {
       evidence: { context_path, files, input_text },
       idempotency_key,
       recipe_reference,
-    } = executionCreate.parse(request);
+    } = localExecutionCreate.parse(request);
     const recipeId = recipe_reference?.recipe_id;
     const execution = await this.#queue.execution_create_with_evidence({
       evidence: {
@@ -318,7 +322,7 @@ export class RSIClient {
     return this.#presentExecution(
       await this.#queue.execution_append_evidence(
         id,
-        evidence.parse(submission),
+        localEvidence.parse(submission),
       ),
     );
   }

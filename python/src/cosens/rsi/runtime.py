@@ -411,16 +411,7 @@ class ChatRuntime:
                             if parsed is not None:
                                 tool_message(result, "Structured result accepted.")
                                 accepted = parsed.model_dump()
-                                if observer is not None:
-                                    try:
-                                        encoded = json.dumps(
-                                            accepted["items"], ensure_ascii=False, allow_nan=False,
-                                            sort_keys=True, separators=(",", ":"),
-                                        ).encode()
-                                        observer.append({"spans": delivered_pages, "output": digest(encoded)})
-                                    except Exception:
-                                        pass  # Optional receipts must preserve a successful product result.
-                                return accepted
+                                break
                         correct()
                         for call in calls:
                             tool_message(
@@ -500,7 +491,8 @@ class ChatRuntime:
                                 "content": f"Return the final result by calling {final_name} with valid JSON arguments.",
                             }
                         )
-                raise ModelOutputError("model tool loop reached its step limit")
+                else:
+                    raise ModelOutputError("model tool loop reached its step limit")
             finally:
                 atomic_json(
                     trace_path,
@@ -521,6 +513,16 @@ class ChatRuntime:
                         ],
                     },
                 )
+        if observer is not None:
+            try:
+                encoded = json.dumps(
+                    accepted["items"], ensure_ascii=False, allow_nan=False,
+                    sort_keys=True, separators=(",", ":"),
+                ).encode()
+                observer.append({"spans": delivered_pages, "output": digest(encoded)})
+            except Exception:
+                pass  # Optional receipts must preserve a successful product result.
+        return accepted
 
     def extract_feedback(self, files, trace_path):
         return self._call(
