@@ -62,7 +62,10 @@ def _evidence(evidence, recipe_reference=None):
         if reference.recipe_id is not None:
             extra["recipe_id"] = reference.recipe_id
         files.append(_upload(reference.path, extra))
-    return {"context": _upload(evidence["context_path"]), "files": files}
+    body = {"context": _upload(evidence["context_path"]), "files": files}
+    if evidence.get("created_at") is not None:
+        body["created_at"] = evidence["created_at"]
+    return body
 
 
 def _read_recipe_zip(path):

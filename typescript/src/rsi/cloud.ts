@@ -74,6 +74,7 @@ export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, 
 
 type EvidenceInput = {
   context_path: string;
+  created_at?: string;
   files: { path: string; role: string }[];
 };
 
@@ -125,7 +126,11 @@ async function evidenceBody(
     const { path, recipe_id } = reference;
     files.push(await upload(path, { role: 'recipe', recipe_id }));
   }
-  return { context: await upload(evidence.context_path), files };
+  return {
+    context: await upload(evidence.context_path),
+    files,
+    ...(evidence.created_at === undefined ? {} : { created_at: evidence.created_at }),
+  };
 }
 
 function segment(value: string) {

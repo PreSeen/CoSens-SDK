@@ -1125,3 +1125,23 @@ test('local upload rejects candidates and a legacy approved version retains its 
   assert.equal(synced.recipe_zip_path, null);
   assert.equal(synced.artifact, null);
 });
+
+test('cloud create and append forward only an explicitly supplied original time', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-evidence-time-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const context_path = join(dir, 'context.txt');
+  writeFileSync(context_path, 'synthetic');
+  await withService({}, async (base_url, seen) => {
+    const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
+    for (const created_at of [undefined, '2026-11-23T09:00:00+08:00']) {
+      const evidence = { context_path, files: [], ...(created_at === undefined ? {} : { created_at }) };
+      await client.execution_create({ evidence, idempotency_key: 'first' });
+      await client.execution_append_evidence('first', evidence);
+      for (const request of seen.slice(-2)) {
+        assert.equal(request.body.context.content, 'synthetic');
+        assert.equal(request.body.created_at, created_at);
+        assert.equal(Object.hasOwn(request.body, 'created_at'), created_at !== undefined);
+      }
+    }
+  });
+});

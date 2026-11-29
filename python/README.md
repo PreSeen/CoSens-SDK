@@ -15,6 +15,8 @@ run = rsi.execution_create(
 print(rsi.execution_get(run["id"])["status"])
 ```
 
+For cloud RSI, `execution_create` and `execution_append_evidence` accept an optional offset-aware ISO 8601 timestamp in `evidence["created_at"]`. Supply the original creation time when known. Omitting it leaves the original time unknown.
+
 The cloud SDK uploads files listed in `evidence` and the optional `recipe_reference`. To run local RSI, pass a data directory and the model's `model_id`, `api_key`, and `base_url`.
 
 ```python

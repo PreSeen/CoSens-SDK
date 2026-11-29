@@ -8,7 +8,7 @@ npm install cosens-sdk
 
 The package is an ES module. CommonJS code can load it with `require('cosens-sdk/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens-sdk` (everything), `cosens-sdk/rsi` and `cosens-sdk/memory`.
 
-Cloud mode is the default. `new RSIClient()` uses `COSENS_API_KEY` for authentication and `COSENS_RSI_BASE_URL` for the gateway address. It uploads the supplied `evidence` and optional `recipe_reference`.
+Cloud mode is the default. `new RSIClient()` uses `COSENS_API_KEY` for authentication and `COSENS_RSI_BASE_URL` for the gateway address. It uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
 import { RSIClient } from 'cosens-sdk/rsi';

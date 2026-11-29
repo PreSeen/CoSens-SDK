@@ -48,6 +48,7 @@ const evidenceFile = z.strictObject({
 });
 const evidence = z.strictObject({
   context_path: text,
+  created_at: z.iso.datetime({ offset: true }).optional(),
   files: z.array(evidenceFile).max(1000),
 });
 const executionCreate = z.strictObject({

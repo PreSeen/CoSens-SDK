@@ -319,3 +319,22 @@ def test_internal_recipe_zip_download_rejects_redirects_and_oversized_streams(ob
         client._download_recipe_zip(signed)
     assert "signature" not in str(error.value)
     assert calls == ["rsi.example", "objects.example"]
+
+
+@pytest.mark.parametrize("created_at", [None, "2026-11-23T09:00:00+08:00"])
+def test_cloud_evidence_forwards_only_an_explicit_creation_time(tmp_path, created_at):
+    context = tmp_path / "context.md"
+    context.write_text("synthetic input", encoding="utf-8")
+    evidence = {"context_path": str(context), "files": []}
+    if created_at is not None:
+        evidence["created_at"] = created_at
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", base_url="https://rsi.example", transport=transport)
+    client.execution_create(evidence=evidence, idempotency_key="first")
+    client.execution_append_evidence("first", evidence=evidence)
+    for request in seen:
+        assert request["body"]["context"]["content"] == "synthetic input"
+        if created_at is None:
+            assert "created_at" not in request["body"]
+        else:
+            assert request["body"]["created_at"] == created_at
