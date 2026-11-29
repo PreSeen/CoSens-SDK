@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
+  EvidenceCreatedAtSchema,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -48,7 +49,7 @@ const evidenceFile = z.strictObject({
 });
 const evidence = z.strictObject({
   context_path: text,
-  created_at: z.iso.datetime({ offset: true }).optional(),
+  created_at: EvidenceCreatedAtSchema.optional(),
   files: z.array(evidenceFile).max(1000),
 });
 const localEvidence = evidence.omit({ created_at: true });

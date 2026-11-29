@@ -338,3 +338,17 @@ def test_cloud_evidence_forwards_only_an_explicit_creation_time(tmp_path, create
             assert "created_at" not in request["body"]
         else:
             assert request["body"]["created_at"] == created_at
+
+
+@pytest.mark.parametrize("created_at", ["20261123", "2026-11-23T09:00:00", "2026-02-30T09:00:00Z", 20261123])
+def test_cloud_rejects_invalid_evidence_time_before_sending(tmp_path, created_at):
+    context = tmp_path / "context.md"
+    context.write_text("synthetic input", encoding="utf-8")
+    evidence = {"context_path": str(context), "files": [], "created_at": created_at}
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", base_url="https://rsi.example", transport=transport)
+    with pytest.raises(ValueError, match="created_at"):
+        client.execution_create(evidence=evidence, idempotency_key="first")
+    with pytest.raises(ValueError, match="created_at"):
+        client.execution_append_evidence("first", evidence=evidence)
+    assert seen == []

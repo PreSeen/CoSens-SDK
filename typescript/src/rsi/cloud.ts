@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.js';
 import { USER_AGENT } from './chat-completions.js';
 import {
+  EvidenceCreatedAtSchema,
   RecipeReferenceSchema,
   RSIError,
   TASK_INPUT_FILENAME,
@@ -109,6 +110,8 @@ async function evidenceBody(
 ) {
   if (!evidence?.context_path || !Array.isArray(evidence.files))
     throw new TypeError('evidence needs context_path and files');
+  if (evidence.created_at !== undefined && !EvidenceCreatedAtSchema.safeParse(evidence.created_at).success)
+    throw new TypeError('evidence.created_at must be an ISO 8601 date and time with a timezone');
   const reference = recipeReference === undefined ? undefined : RecipeReferenceSchema.parse(recipeReference);
   if (reference?.recipe_version_id !== undefined)
     throw new TypeError('recipe_reference.recipe_version_id requires local mode');
