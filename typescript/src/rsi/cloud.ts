@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.js';
 import { USER_AGENT } from './chat-completions.js';
 import {
+  EvidenceCreatedAtSchema,
   RecipeReferenceSchema,
   RSIError,
   TASK_INPUT_FILENAME,
@@ -74,6 +75,7 @@ export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, 
 
 type EvidenceInput = {
   context_path: string;
+  created_at?: string;
   files: { path: string; role: string }[];
 };
 
@@ -108,6 +110,9 @@ async function evidenceBody(
 ) {
   if (!evidence?.context_path || !Array.isArray(evidence.files))
     throw new TypeError('evidence needs context_path and files');
+  const createdAt = evidence.created_at;
+  if (createdAt !== undefined && !EvidenceCreatedAtSchema.safeParse(createdAt).success)
+    throw new TypeError('evidence.created_at must be an ISO 8601 date and time with a timezone');
   const reference = recipeReference === undefined ? undefined : RecipeReferenceSchema.parse(recipeReference);
   if (reference?.recipe_version_id !== undefined)
     throw new TypeError('recipe_reference.recipe_version_id requires local mode');
@@ -125,7 +130,11 @@ async function evidenceBody(
     const { path, recipe_id } = reference;
     files.push(await upload(path, { role: 'recipe', recipe_id }));
   }
-  return { context: await upload(evidence.context_path), files };
+  return {
+    context: await upload(evidence.context_path),
+    files,
+    ...(createdAt === undefined ? {} : { created_at: createdAt }),
+  };
 }
 
 function segment(value: string) {

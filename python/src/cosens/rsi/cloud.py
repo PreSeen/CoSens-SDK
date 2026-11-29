@@ -11,12 +11,14 @@ import base64
 import os
 import re
 from contextlib import closing
+from datetime import timezone
 from json import JSONDecodeError, dumps
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import url2pathname
 
 import httpx
+from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from .chat_completions import USER_AGENT
 from .models import Conflict, InvalidState, NotFound, RecipeReference, RSIError, RubricsContent
@@ -26,6 +28,11 @@ _CLOUD_API_VERSION = "/v1"
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
 MAX_RECIPE_ZIP_BYTES = 8 * 1024 * 1024
 _ERRORS = {"not_found": NotFound, "conflict": Conflict, "invalid_state": InvalidState}
+_EVIDENCE_TIME = TypeAdapter(AwareDatetime)
+_EVIDENCE_TIME_SHAPE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})",
+    re.ASCII,
+)
 
 
 def _segment(value):
@@ -50,6 +57,15 @@ def _evidence(evidence, recipe_reference=None):
         raise ValueError("recipe_reference.recipe_version_id requires local mode")
     if not isinstance(evidence, dict) or not evidence.get("context_path"):
         raise ValueError("evidence needs context_path and files")
+    created_at = evidence.get("created_at")
+    if created_at is not None:
+        message = "evidence.created_at must be an ISO 8601 date and time with a timezone"
+        if not isinstance(created_at, str) or not _EVIDENCE_TIME_SHAPE.fullmatch(created_at):
+            raise ValueError(message)
+        try:
+            _EVIDENCE_TIME.validate_python(created_at).astimezone(timezone.utc)
+        except (ValidationError, OverflowError):
+            raise ValueError(message) from None
     files = []
     for item in evidence.get("files", []):
         if not isinstance(item, dict) or not item.get("path") or not item.get("role"):
@@ -62,7 +78,10 @@ def _evidence(evidence, recipe_reference=None):
         if reference.recipe_id is not None:
             extra["recipe_id"] = reference.recipe_id
         files.append(_upload(reference.path, extra))
-    return {"context": _upload(evidence["context_path"]), "files": files}
+    body = {"context": _upload(evidence["context_path"]), "files": files}
+    if created_at is not None:
+        body["created_at"] = created_at
+    return body
 
 
 def _read_recipe_zip(path):

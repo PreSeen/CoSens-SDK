@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
+  EvidenceCreatedAtSchema,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -48,12 +49,17 @@ const evidenceFile = z.strictObject({
 });
 const evidence = z.strictObject({
   context_path: text,
+  created_at: EvidenceCreatedAtSchema.optional(),
   files: z.array(evidenceFile).max(1000),
 });
+const localEvidence = evidence.omit({ created_at: true });
 const executionCreate = z.strictObject({
   evidence: evidence.extend({ input_text: TaskInputTextSchema.optional() }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
+});
+const localExecutionCreate = executionCreate.extend({
+  evidence: executionCreate.shape.evidence.omit({ created_at: true }),
 });
 const answer = z.strictObject({
   question_id: text,
@@ -63,7 +69,7 @@ const answer = z.strictObject({
 const executionListQuery = z.strictObject({ execution_ids: z.array(text) });
 const taskRestartOptions = z.strictObject({
   idempotency_key: text,
-  evidence: evidence.optional(),
+  evidence: localEvidence.optional(),
 });
 const recipeListQuery = z.strictObject({ recipe_ids: z.array(text) });
 const recoverOptions = z.strictObject({
@@ -256,7 +262,7 @@ export class RSIClient {
       evidence: { context_path, files, input_text },
       idempotency_key,
       recipe_reference,
-    } = executionCreate.parse(request);
+    } = localExecutionCreate.parse(request);
     const recipeId = recipe_reference?.recipe_id;
     const execution = await this.#queue.execution_create_with_evidence({
       evidence: {
@@ -317,7 +323,7 @@ export class RSIClient {
     return this.#presentExecution(
       await this.#queue.execution_append_evidence(
         id,
-        evidence.parse(submission),
+        localEvidence.parse(submission),
       ),
     );
   }

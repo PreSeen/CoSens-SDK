@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Protocol
 
@@ -30,6 +31,36 @@ from .models import (
     RecipeContent,
 )
 from .python_runner import host_input_path, run_host_script
+
+
+_feedback_observer: ContextVar[list | None] = ContextVar(
+    "feedback_read_receipts", default=None
+)
+
+
+def _page_receipt(page):
+    start, end, text = page["offset"], page["end_offset"], page["text"]
+    if not 0 <= start < end <= page["total_chars"] or end - start != len(text):
+        raise ValueError("feedback page boundaries are inconsistent")
+    return {
+        "locator": page["locator"],
+        "sha256": page["sha256"],
+        "start": start,
+        "end": end,
+        "total_chars": page["total_chars"],
+        "digest": digest(text.encode()),
+    }
+
+
+@contextmanager
+def capture_feedback_read_receipts():
+    """Observe metadata for accepted feedback calls in this context. No tool text is retained."""
+    completed = []
+    token = _feedback_observer.set(completed)
+    try:
+        yield completed
+    finally:
+        _feedback_observer.reset(token)
 
 
 class Runtime(Protocol):
@@ -143,6 +174,7 @@ class ChatRuntime:
         trace_path,
         schema=None,
         workspace=None,
+        observe_feedback_reads=False,
     ):
         settings = self.client.config.model
         headers = model_headers(settings.api_key_env)
@@ -154,6 +186,8 @@ class ChatRuntime:
         }
         last_file = None
         long_page_messages = {}
+        observer = _feedback_observer.get() if observe_feedback_reads else None
+        pending_pages, delivered_pages = {}, []
 
         def read_evidence(locator, offset, limit, query):
             """Read a page by exact catalog locator. Use next_offset to continue. Set query to locate the next exact, case-sensitive match from offset."""
@@ -355,6 +389,13 @@ class ChatRuntime:
                     reply = request_completion(
                         settings, headers, model_messages, definitions
                     )
+                    if observer is not None:
+                        # A tool result counts only after the model received its full page, not an omitted-page marker.
+                        delivered_pages.extend(
+                            receipt for call_id, receipt in pending_pages.items()
+                            if call_id not in long_page_messages or call_id in recent_pages
+                        )
+                        pending_pages.clear()
                     self.check_alive()
                     messages.append(reply.model_dump(mode="json", exclude_unset=True))
                     calls = reply.tool_calls or []
@@ -369,7 +410,8 @@ class ChatRuntime:
                             )
                             if parsed is not None:
                                 tool_message(result, "Structured result accepted.")
-                                return parsed.model_dump()
+                                accepted = parsed.model_dump()
+                                break
                         correct()
                         for call in calls:
                             tool_message(
@@ -412,6 +454,14 @@ class ChatRuntime:
                                     **output,
                                 })
                             if (
+                                observer is not None and call.function.name == "read_evidence"
+                                and isinstance(output, dict) and output.get("text")
+                            ):
+                                try:
+                                    pending_pages[call.id] = _page_receipt(output)
+                                except Exception:
+                                    observer = None  # Incomplete evidence is ineligible.
+                            if (
                                 call.function.name == "read_evidence"
                                 and isinstance(output, dict)
                                 and output["total_chars"] > EVIDENCE_PAGE_CHARS
@@ -441,7 +491,8 @@ class ChatRuntime:
                                 "content": f"Return the final result by calling {final_name} with valid JSON arguments.",
                             }
                         )
-                raise ModelOutputError("model tool loop reached its step limit")
+                else:
+                    raise ModelOutputError("model tool loop reached its step limit")
             finally:
                 atomic_json(
                     trace_path,
@@ -462,6 +513,16 @@ class ChatRuntime:
                         ],
                     },
                 )
+        if observer is not None:
+            try:
+                encoded = json.dumps(
+                    accepted["items"], ensure_ascii=False, allow_nan=False,
+                    sort_keys=True, separators=(",", ":"),
+                ).encode()
+                observer.append({"spans": delivered_pages, "output": digest(encoded)})
+            except Exception:
+                pass  # Optional receipts must preserve a successful product result.
+        return accepted
 
     def extract_feedback(self, files, trace_path):
         return self._call(
@@ -470,6 +531,7 @@ class ChatRuntime:
             files=files,
             trace_path=trace_path,
             schema=FeedbackExtraction,
+            observe_feedback_reads=True,
             instruction="Extract requirements and corrections explicitly stated or confirmed by the user in the supplied materials. Keep only reusable requirements for the task type. Express each as a rule without details specific to a past execution. Cite the exact source file for each item. Merge equivalent rules while preserving their supporting citations. Retain applicable corrections when they explicitly replace an earlier request. Do not treat assistant suggestions, unconfirmed inferences, general approval, or decisions limited to one instance as reusable user requirements. Return an empty items list when there is no qualifying evidence.",
         )
 
