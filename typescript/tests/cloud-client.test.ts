@@ -1175,7 +1175,8 @@ test('cloud rejects invalid evidence times before sending a request', async (t) 
     const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
     for (const created_at of [
       '20261123', '2026-11-23T09:00:00', '2026-02-30T09:00:00Z',
-      '0000-01-01T00:00:00Z', '0001-01-01T00:00:00+01:00', '9999-12-31T23:59:00-01:00',
+      '0000-01-01T00:00:00Z', '0000-12-31T23:30:00-01:00',
+      '0001-01-01T00:00:00+01:00', '9999-12-31T23:59:00-01:00',
     ]) {
       const evidence = { context_path, files: [], created_at };
       const invalidTime = (error: unknown) => error instanceof Error && error.message.includes('created_at');
