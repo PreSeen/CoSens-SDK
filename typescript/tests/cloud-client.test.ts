@@ -1133,7 +1133,7 @@ test('cloud create and append forward only an explicitly supplied original time'
   writeFileSync(context_path, 'synthetic');
   await withService({}, async (base_url, seen) => {
     const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
-    for (const created_at of [undefined, '2026-11-23T09:00:00+08:00']) {
+    for (const created_at of [undefined, '2026-11-23T09:00:00+08:00', '2026-11-23T09:00+08:00']) {
       const evidence = { context_path, files: [], ...(created_at === undefined ? {} : { created_at }) };
       await client.execution_create({ evidence, idempotency_key: 'first' });
       await client.execution_append_evidence('first', evidence);
@@ -1146,6 +1146,26 @@ test('cloud create and append forward only an explicitly supplied original time'
   });
 });
 
+test('cloud sends the time validated before reading the evidence files', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-evidence-time-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const context_path = join(dir, 'context.txt');
+  writeFileSync(context_path, 'synthetic');
+  await withService({}, async (base_url, seen) => {
+    const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
+    const initial = '2026-11-23T09:00:00Z';
+    const evidence = { context_path, files: [], created_at: initial };
+    const created = client.execution_create({ evidence, idempotency_key: 'first' });
+    evidence.created_at = 'not a timestamp';
+    await created;
+    evidence.created_at = initial;
+    const appended = client.execution_append_evidence('first', evidence);
+    evidence.created_at = '2026-11-23T10:00:00Z';
+    await appended;
+    assert.deepEqual(seen.map((request) => request.body.created_at), [initial, initial]);
+  });
+});
+
 test('cloud rejects invalid evidence times before sending a request', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rsi-evidence-time-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1153,7 +1173,10 @@ test('cloud rejects invalid evidence times before sending a request', async (t) 
   writeFileSync(context_path, 'synthetic');
   await withService({}, async (base_url, seen) => {
     const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
-    for (const created_at of ['20261123', '2026-11-23T09:00:00', '2026-02-30T09:00:00Z']) {
+    for (const created_at of [
+      '20261123', '2026-11-23T09:00:00', '2026-02-30T09:00:00Z',
+      '0000-01-01T00:00:00Z', '0001-01-01T00:00:00+01:00', '9999-12-31T23:59:00-01:00',
+    ]) {
       const evidence = { context_path, files: [], created_at };
       const invalidTime = (error: unknown) => error instanceof Error && error.message.includes('created_at');
       await assert.rejects(client.execution_create({ evidence, idempotency_key: 'first' }), invalidTime);

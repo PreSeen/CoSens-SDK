@@ -110,7 +110,8 @@ async function evidenceBody(
 ) {
   if (!evidence?.context_path || !Array.isArray(evidence.files))
     throw new TypeError('evidence needs context_path and files');
-  if (evidence.created_at !== undefined && !EvidenceCreatedAtSchema.safeParse(evidence.created_at).success)
+  const createdAt = evidence.created_at;
+  if (createdAt !== undefined && !EvidenceCreatedAtSchema.safeParse(createdAt).success)
     throw new TypeError('evidence.created_at must be an ISO 8601 date and time with a timezone');
   const reference = recipeReference === undefined ? undefined : RecipeReferenceSchema.parse(recipeReference);
   if (reference?.recipe_version_id !== undefined)
@@ -132,7 +133,7 @@ async function evidenceBody(
   return {
     context: await upload(evidence.context_path),
     files,
-    ...(evidence.created_at === undefined ? {} : { created_at: evidence.created_at }),
+    ...(createdAt === undefined ? {} : { created_at: createdAt }),
   };
 }
 

@@ -321,7 +321,7 @@ def test_internal_recipe_zip_download_rejects_redirects_and_oversized_streams(ob
     assert calls == ["rsi.example", "objects.example"]
 
 
-@pytest.mark.parametrize("created_at", [None, "2026-11-23T09:00:00+08:00"])
+@pytest.mark.parametrize("created_at", [None, "2026-11-23T09:00:00+08:00", "2026-11-23T09:00+08:00"])
 def test_cloud_evidence_forwards_only_an_explicit_creation_time(tmp_path, created_at):
     context = tmp_path / "context.md"
     context.write_text("synthetic input", encoding="utf-8")
@@ -340,7 +340,10 @@ def test_cloud_evidence_forwards_only_an_explicit_creation_time(tmp_path, create
             assert request["body"]["created_at"] == created_at
 
 
-@pytest.mark.parametrize("created_at", ["20261123", "2026-11-23T09:00:00", "2026-02-30T09:00:00Z", 20261123])
+@pytest.mark.parametrize("created_at", [
+    "20261123", "2026-11-23T09:00:00", "2026-02-30T09:00:00Z", 20261123,
+    "0000-01-01T00:00:00Z", "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:00-01:00",
+])
 def test_cloud_rejects_invalid_evidence_time_before_sending(tmp_path, created_at):
     context = tmp_path / "context.md"
     context.write_text("synthetic input", encoding="utf-8")

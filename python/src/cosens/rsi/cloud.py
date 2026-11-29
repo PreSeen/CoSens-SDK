@@ -11,6 +11,7 @@ import base64
 import os
 import re
 from contextlib import closing
+from datetime import timezone
 from json import JSONDecodeError, dumps
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -62,8 +63,8 @@ def _evidence(evidence, recipe_reference=None):
         if not isinstance(created_at, str) or not _EVIDENCE_TIME_SHAPE.fullmatch(created_at):
             raise ValueError(message)
         try:
-            _EVIDENCE_TIME.validate_python(created_at)
-        except ValidationError:
+            _EVIDENCE_TIME.validate_python(created_at).astimezone(timezone.utc)
+        except (ValidationError, OverflowError):
             raise ValueError(message) from None
     files = []
     for item in evidence.get("files", []):

@@ -16,7 +16,13 @@ export const fail = (code: string, message: string): never => {
   throw new RSIError(code, message);
 };
 const text = z.string().min(1);
-export const EvidenceCreatedAtSchema = z.iso.datetime({ offset: true });
+export const EvidenceCreatedAtSchema = z.union([
+  z.iso.datetime({ offset: true }),
+  z.iso.datetime({ offset: true, precision: -1 }),
+]).refine((value) => {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && /^(?!0000)\d{4}-/.test(new Date(timestamp).toISOString());
+}, 'evidence.created_at is outside the supported UTC date range');
 export const TaskInputTextSchema = z.string().refine(
   (value) => /\S/u.test(value) && !value.includes('\0'),
   'input_text must contain non-whitespace text without NUL characters',
