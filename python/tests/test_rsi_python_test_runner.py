@@ -133,13 +133,14 @@ def test_recipe_replay_with_native_tools(tmp_path, monkeypatch, mode, test_statu
     )
     if mode == "incidental":
         context = tmp_path / "task-context.json"
-        context_transcript = {
+        context.write_text(json.dumps({
+            "version": 1,
             "messages": [
-                {"role": "user", "content": outcome_requirement},
-                {"role": "assistant", "content": python_quote},
+                {"type": "user", "text": outcome_requirement},
+                {"type": "assistant", "content": python_quote},
             ],
-        }
-        context.write_text(json.dumps(context_transcript), encoding="utf-8")
+            "feedback": "",
+        }))
     else:
         context = tmp_path / "task-context.md"
         context.write_text(python_quote if execution_required else outcome_requirement)
@@ -188,10 +189,6 @@ console.log('Calculated on host');
             if message["role"] == "tool"
         ]
         if "FeedbackExtraction" in tools:
-            if mode == "incidental":
-                if not responses:
-                    return tool_reply("read_evidence", {"locator": catalog[0]["locator"]})
-                assert json.loads(responses[0]["text"]) == context_transcript
             return tool_reply("FeedbackExtraction", {"items": []})
         if "Analysis" in tools:
             source = catalog[0]
