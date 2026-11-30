@@ -9,7 +9,7 @@ from cosens.rsi import RSIClient
 
 rsi = RSIClient()  # cloud
 run = rsi.execution_create(
-    evidence={"context_path": "context.txt", "files": [{"path": "sales.csv", "role": "input"}]},
+    evidence={"context_path": "context.json", "files": [{"path": "sales.csv", "role": "input"}]},
     idempotency_key="delivery-42",
 )
 print(rsi.execution_get(run["id"])["status"])

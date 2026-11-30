@@ -15,10 +15,12 @@ import { RSIClient } from 'cosens-sdk/rsi';
 
 const cloud = new RSIClient();
 const run = await cloud.execution_create({
-  evidence: { context_path: 'context.txt', files: [{ path: 'sales.csv', role: 'input' }] },
+  evidence: { context_path: 'context.json', files: [{ path: 'sales.csv', role: 'input' }] },
   idempotency_key: 'delivery-42',
 });
 ```
+
+For a chat transcript, use a UTF-8 `context.json` with a chronological OpenAI Chat Completions `messages` array, for example `{"messages":[{"role":"user","content":"Summarize sales.csv."},{"role":"assistant","content":"I generated report.md."}]}`.
 
 All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `base_url`, `timeout` in seconds (default 60) and `virtualUserId`. Cloud RSI uses `COSENS_RSI_BASE_URL` or defaults to `https://friday-memeory-dev.rosettalab.top/v1` on `dev`. The SDK appends `/v1` to a configured API prefix when needed. Service errors are `RSIError` with the service's `code` and the HTTP `status`. For local mode, pass `data_dir` and your own model as below.
 

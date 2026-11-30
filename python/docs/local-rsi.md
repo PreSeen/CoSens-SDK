@@ -114,6 +114,20 @@ run = client.execution_create(
 
 `execution_append_evidence()` 的 `evidence` 使用相同的 `context_path`、`files`、`path` 和 `role` 规则，角色限于 `input`、`artifact`、`reference`、`feedback`。
 
+提交聊天记录时，建议将 `context.json` 保存为 UTF-8，并使用 OpenAI Chat Completions 的 `messages` 格式，按对话顺序记录用户请求、助手回复和后续反馈。
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "请按月汇总 sales.csv，并输出 report.md。"},
+    {"role": "assistant", "content": "已生成 report.md。"},
+    {"role": "user", "content": "确认。以后汇总时也请排除退款。"}
+  ]
+}
+```
+
+有工具调用时，在助手消息中保留 `tool_calls`，并在对应的 `role: "tool"` 消息中保留 `tool_call_id` 和 `content`。上下文按文本读取，也支持 Markdown 和纯文本文件。
+
 本地完整文本上下文随 `context_path` 创建快照，无固定单文件或批次大小上限。Agent 通过 `read_evidence(locator, offset?, limit?, query?)` 读取，每页最多 8192 字符。按 `next_offset` 继续读取，或用 `query` 从指定位置查找下一处精确匹配。在较长的工具调用历史中，旧页的正文会从发给模型的请求中移除，原始快照和读取轨迹可供追查。普通附件以及云端上传仍适用各自的大小限制。
 
 ### Recipe 文件格式
