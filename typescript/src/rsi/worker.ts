@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { RSIClient } from './client.js';
 import { Engine } from './engine.js';
+import { ModelStatusError } from './model-error.js';
 import { ChatRuntime } from './runtime.js';
 import {
   parseStoredLocalConfig,
@@ -197,7 +198,12 @@ function failureDetails(error: unknown, stage: string) {
         : status >= 500
           ? 'model_unavailable'
           : 'model_request_rejected';
-  return { ...info, code, upstream_status: status };
+  return {
+    ...info,
+    code,
+    upstream_status: status,
+    ...(error instanceof ModelStatusError && error.upstream ? { upstream_error: error.upstream } : {}),
+  };
 }
 
 if (

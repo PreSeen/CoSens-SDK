@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
 import { z } from 'zod';
+import { ModelStatusError, readModelError } from './model-error.js';
 import { fail, RSIError, type LocalConfig } from './models.js';
+import { parseResponses, responsesRequest, usesResponses } from './responses.js';
 
 function userAgent(): string {
   try {
@@ -35,7 +37,7 @@ const responseSchema = z.object({
   ]),
 });
 
-type Assistant = z.infer<typeof assistantSchema>;
+export type Assistant = z.infer<typeof assistantSchema>;
 export type Message =
   | Assistant
   | { role: 'system' | 'user'; content: string }
@@ -75,40 +77,34 @@ export function defineTool<S extends z.ZodType>(
   };
 }
 
-class ModelStatusError extends Error {
-  constructor(readonly status: number) {
-    super('Model endpoint rejected the request');
-  }
-}
-
 export async function requestCompletion(
   config: LocalConfig['model'],
   headers: Record<string, string>,
   messages: Message[],
   tools: FunctionDefinition[],
 ): Promise<Assistant> {
-  const base = config.base_url ?? 'https://api.openai.com/v1';
+  const base = (config.base_url ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const responses = usesResponses(config.model) || base.endsWith('/responses');
+  const request = responses ? responsesRequest(base, config, messages, tools) : {
+    url: `${base}/chat/completions`,
+    body: {
+      model: config.model,
+      ...(config.max_tokens === undefined ? {} : { max_tokens: config.max_tokens }),
+      messages,
+      tools: tools.map((definition) => ({ type: 'function', function: definition })),
+      tool_choice: 'auto',
+    },
+  };
   const requestHeaders = new Headers(headers);
   if (!requestHeaders.has('content-type')) requestHeaders.set('content-type', 'application/json');
   if (!requestHeaders.has('user-agent')) requestHeaders.set('user-agent', USER_AGENT);
   const signal = AbortSignal.timeout(Math.ceil(config.timeout * 1000));
   let response: Response;
   try {
-    response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
+    response = await fetch(request.url, {
       method: 'POST',
       headers: requestHeaders,
-      body: JSON.stringify({
-        model: config.model,
-        ...(config.max_tokens === undefined
-          ? {}
-          : { max_tokens: config.max_tokens }),
-        messages,
-        tools: tools.map((definition) => ({
-          type: 'function',
-          function: definition,
-        })),
-        tool_choice: 'auto',
-      }),
+      body: JSON.stringify(request.body),
       redirect: 'error',
       signal,
     });
@@ -119,13 +115,13 @@ export async function requestCompletion(
     );
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new ModelStatusError(response.status);
+    throw new ModelStatusError(response.status, await readModelError(response, requestHeaders));
   }
   const raw = await response.json().catch(() => {
     if (signal.aborted) fail('timeout', 'Model response timed out');
     return fail('invalid_model_output', 'Model returned unreadable JSON');
   });
+  if (responses) return parseResponses(raw);
   const parsed = responseSchema.safeParse(raw);
   if (!parsed.success)
     return fail('invalid_model_output', 'Invalid model response envelope');

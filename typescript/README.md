@@ -22,7 +22,9 @@ const run = await cloud.execution_create({
 
 All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `base_url`, `timeout` in seconds (default 60) and `virtualUserId`. Cloud RSI uses `COSENS_RSI_BASE_URL` or defaults to `https://friday-memeory-dev.rosettalab.top/v1` on `dev`. The SDK appends `/v1` to a configured API prefix when needed. Service errors are `RSIError` with the service's `code` and the HTTP `status`. For local mode, pass `data_dir` and your own model as below.
 
-To run local RSI, pass `model_id`, `api_key`, and `base_url` to the constructor. The model must support Chat Completions and tool calls. Use `config.headers` to authorize cloud Recipe downloads and uploads from a local client. Local `execution_create()` can download a missing published Recipe before queuing an update, and `recipe_reference.recipe_version_id` can pin the baseline. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
+To run local RSI, pass `model_id`, `api_key`, and `base_url` to the constructor. GPT-6.2 Sol and Astra use Responses for tool calls. You can also pass a `base_url` ending in `/responses` to select that protocol for a custom model ID. Other model configurations use Chat Completions with tool calls. For an upstream HTTP error, `execution_get()` can expose the provider's error code, type, parameter, and request ID in `error.upstream_error`.
+
+Use `config.headers` to authorize cloud Recipe downloads and uploads from a local client. Local `execution_create()` can download a missing published Recipe before queuing an update, and `recipe_reference.recipe_version_id` can pin the baseline. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
 
 ```ts
 import { RSIClient } from 'cosens-sdk/rsi';

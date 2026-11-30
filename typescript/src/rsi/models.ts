@@ -1,5 +1,6 @@
 /** Embedded RSI contracts. Secrets and model instances are never persisted. */
 import { z } from 'zod';
+import type { UpstreamModelError } from './model-error.js';
 
 export class RSIError extends Error {
   constructor(
@@ -379,6 +380,7 @@ export interface Execution extends ObjectMetadata {
     type: string;
     stage: string;
     upstream_status?: number;
+    upstream_error?: UpstreamModelError;
   } | null;
   analysis?: Omit<Analysis, 'questions' | 'rubrics'>;
   analyzed_input_revision?: number;

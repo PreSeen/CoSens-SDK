@@ -4,6 +4,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Unreleased
 
+- Local TypeScript RSI uses the Responses API for GPT-6.2 Sol and Astra tool calls. Model HTTP errors expose bounded upstream diagnostic fields in `error.upstream_error` when available.
 - Python and TypeScript preserve the Rubrics associated with a published Task version and send its criteria with the ZIP. The service assigns the next version number when uploading to an existing Recipe.
 - Python and TypeScript `execution_create()` accept `evidence.input_text` as a replay input for tasks whose request comes from chat.
 - Python and TypeScript cloud RSI requests, including local Recipe sync, use `/v1` under the configured gateway prefix. On `dev`, the default is `https://friday-memeory-dev.rosettalab.top/v1`. To resume Recipe uploads from another gateway, set `COSENS_RSI_BASE_URL` to the original API prefix, such as `https://rsi.cosens.ai/api/v1`.
