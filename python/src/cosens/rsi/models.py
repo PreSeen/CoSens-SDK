@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+TASK_INPUT_FILENAME = "task-input.txt"
+# Match the whitespace characters in the TypeScript SDK's JavaScript pattern.
+_TASK_INPUT_HAS_TEXT = re.compile(
+    r"[^\x09-\x0d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+)
+
+
+def validate_task_input_text(value: object) -> str:
+    if not isinstance(value, str) or "\0" in value or not _TASK_INPUT_HAS_TEXT.search(value):
+        raise ValueError("input_text must contain non-whitespace text without NUL characters")
+    return value
 
 
 class RSIError(RuntimeError):

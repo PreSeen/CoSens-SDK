@@ -4,6 +4,7 @@ import os
 from typing import Annotated, Literal
 
 from pydantic import (
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
@@ -19,7 +20,7 @@ from .model_headers import (
     credential_scope_id,
     normalize_request_headers,
 )
-from .models import Contract, InvalidState, NotFound, RecipeReference
+from .models import Contract, InvalidState, NotFound, RecipeReference, validate_task_input_text
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -52,6 +53,10 @@ class File(Contract):
 class ExecutionEvidence(Contract):
     context_path: Text
     files: list[File] = Field(max_length=1000)
+
+
+class ExecutionCreateEvidence(ExecutionEvidence):
+    input_text: Annotated[str | None, BeforeValidator(validate_task_input_text)] = None
 
 
 class ExecutionListQuery(Contract):
@@ -180,7 +185,8 @@ class RSIClient:
 
     def execution_create(self, *, evidence, idempotency_key, recipe_reference=None):
         submission_id = _TEXT.validate_python(idempotency_key)
-        submission = ExecutionEvidence.model_validate(evidence).model_dump()
+        validated = ExecutionCreateEvidence.model_validate(evidence)
+        submission = validated.model_dump(exclude={"input_text"})
         base = None
         if recipe_reference is not None:
             reference = RecipeReference.model_validate(recipe_reference)
@@ -191,6 +197,7 @@ class RSIClient:
                     base["version_id"] = reference.recipe_version_id
         execution = self._queue.execution_create_with_evidence(
             evidence=submission,
+            input_text=validated.input_text,
             confirmation_ref=submission_id,
             idempotency_key=submission_id,
             base=base,

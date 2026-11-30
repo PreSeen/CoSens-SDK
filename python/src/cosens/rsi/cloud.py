@@ -19,7 +19,16 @@ from urllib.request import url2pathname
 import httpx
 
 from .chat_completions import USER_AGENT
-from .models import Conflict, InvalidState, NotFound, RecipeReference, RSIError, RubricsContent
+from .models import (
+    TASK_INPUT_FILENAME,
+    Conflict,
+    InvalidState,
+    NotFound,
+    RecipeReference,
+    RSIError,
+    RubricsContent,
+    validate_task_input_text,
+)
 
 _CLOUD_API_VERSION = "/v1"
 DEFAULT_BASE_URL = "https://friday-memeory-dev.rosettalab.top" + _CLOUD_API_VERSION
@@ -221,7 +230,17 @@ class CloudRSIClient:
     def execution_create(self, *, evidence, idempotency_key, recipe_reference=None):
         if not isinstance(idempotency_key, str) or not idempotency_key:
             raise ValueError("idempotency_key must be a nonempty string")
+        input_text = None
+        if isinstance(evidence, dict) and "input_text" in evidence:
+            input_text = validate_task_input_text(evidence["input_text"])
         body = {"idempotency_key": idempotency_key, **_evidence(evidence, recipe_reference)}
+        if input_text is not None:
+            body["files"].append({
+                "name": TASK_INPUT_FILENAME,
+                "content": input_text,
+                "encoding": "utf-8",
+                "role": "input",
+            })
         return self._request("POST", "/executions", json=body)
 
     def execution_get(self, execution_id):
@@ -239,6 +258,8 @@ class CloudRSIClient:
         return self._request("GET", "/executions", params=params)
 
     def execution_append_evidence(self, execution_id, *, evidence):
+        if isinstance(evidence, dict) and "input_text" in evidence:
+            raise ValueError("input_text requires execution_create")
         body = _evidence(evidence)
         return self._request("POST", f"/executions/{_segment(execution_id)}/evidence", json=body)
 

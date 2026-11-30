@@ -65,7 +65,8 @@ def test_cloud_api_versions_default_environment_and_explicit_prefixes_once(monke
     ]
 
 
-def test_create_uploads_only_the_named_files(tmp_path):
+@pytest.mark.parametrize("input_text", [None, "  按区域汇总。\n输出 weekly.csv。\n"])
+def test_create_uploads_only_declared_evidence(tmp_path, input_text):
     (tmp_path / "context.txt").write_text("[user] weekly report")
     (tmp_path / "sales.csv").write_text("region,amount\n")
     (tmp_path / "chart.png").write_bytes(b"\x89PNG\x00\xff")
@@ -80,6 +81,7 @@ def test_create_uploads_only_the_named_files(tmp_path):
                 {"path": str(tmp_path / "sales.csv"), "role": "input"},
                 {"path": str(tmp_path / "chart.png"), "role": "artifact"},
             ],
+            **({"input_text": input_text} if input_text is not None else {}),
         },
         idempotency_key="delivery-1",
         recipe_reference={"path": str(tmp_path / "RECIPE.md"), "recipe_id": "recipe_1"},
@@ -91,7 +93,16 @@ def test_create_uploads_only_the_named_files(tmp_path):
     body = request["body"]
     assert body["idempotency_key"] == "delivery-1"
     assert body["context"] == {"name": "context.txt", "content": "[user] weekly report", "encoding": "utf-8"}
-    assert [f["name"] for f in body["files"]] == ["sales.csv", "chart.png", "RECIPE.md"]
+    expected_names = ["sales.csv", "chart.png", "RECIPE.md"]
+    if input_text is not None:
+        expected_names.append("task-input.txt")
+        assert body["files"][3] == {
+            "name": "task-input.txt",
+            "content": input_text,
+            "encoding": "utf-8",
+            "role": "input",
+        }
+    assert [f["name"] for f in body["files"]] == expected_names
     assert body["files"][1]["encoding"] == "base64"
     assert base64.b64decode(body["files"][1]["content"]) == b"\x89PNG\x00\xff"
     assert body["files"][2] == {
@@ -102,7 +113,28 @@ def test_create_uploads_only_the_named_files(tmp_path):
         "recipe_id": "recipe_1",
     }
     assert "recipe_reference" not in body
+    assert "input_text" not in body
     assert "stays local" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("input_text", [None, 42, "", " \t\n", "a\x00b"])
+def test_create_rejects_invalid_input_text_before_upload(tmp_path, input_text):
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="k", transport=transport)
+    evidence = {"context_path": str(tmp_path / "context.txt"), "input_text": input_text}
+    with pytest.raises(ValueError, match="input_text"):
+        client.execution_create(evidence=evidence, idempotency_key="delivery-1")
+    assert seen == []
+
+
+@pytest.mark.parametrize("input_text", [None, "Summarize by region."])
+def test_append_rejects_input_text_before_upload(tmp_path, input_text):
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="k", transport=transport)
+    evidence = {"context_path": str(tmp_path / "context.txt"), "input_text": input_text}
+    with pytest.raises(ValueError, match="input_text requires execution_create"):
+        client.execution_append_evidence("e1", evidence=evidence)
+    assert seen == []
 
 
 def test_reads_and_queries_map_to_routes():

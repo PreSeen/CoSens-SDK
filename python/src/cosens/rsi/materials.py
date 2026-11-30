@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .models import MaterialManifest
+from .models import TASK_INPUT_FILENAME, MaterialManifest
 from .store import uid
 
 
@@ -49,8 +49,10 @@ def authorized_test_files(files, task):
     return selected
 
 
-def snapshot(root, manifest, config):
+def snapshot(root, manifest, config, *, input_bytes=None):
     manifest = MaterialManifest.model_validate(manifest)
+    if input_bytes is not None and len(manifest.files) == 1000:
+        raise ValueError("material bundle may contain at most 1000 attachments")
     material_id = uid("material")
     directory = Path(root) / "materials" / material_id
     directory.mkdir(parents=True, mode=0o700)
@@ -63,6 +65,20 @@ def snapshot(root, manifest, config):
     ]
     refs.extend(f.model_dump() for f in manifest.files)
     files, total = [], 0
+
+    def write_attachment(file, data):
+        nonlocal total
+        size = len(data)
+        if size > config.max_file_bytes:
+            raise ValueError(f"material file exceeds max_file_bytes: {Path(file['path']).name}")
+        total += size
+        if total > config.max_bundle_bytes:
+            raise ValueError("material bundle exceeds max_bundle_bytes")
+        target = Path(file["snapshot"])
+        target.write_bytes(data)
+        os.chmod(target, 0o400)
+        files.append({**file, "sha256": digest(data), "size": size})
+
     try:
         for index, ref in enumerate(refs):
             source = Path(ref["path"]).expanduser().resolve(strict=True)
@@ -81,20 +97,16 @@ def snapshot(root, manifest, config):
                 continue
             with source.open("rb") as stream:
                 data = stream.read(config.max_file_bytes + 1)
-            if len(data) > config.max_file_bytes:
-                raise ValueError(f"material file exceeds max_file_bytes: {source.name}")
-            total += len(data)
-            if total > config.max_bundle_bytes:
-                raise ValueError("material bundle exceeds max_bundle_bytes")
-            target.write_bytes(data)
-            os.chmod(target, 0o400)
-            files.append(
-                {
-                    **file,
-                    "sha256": digest(data),
-                    "size": len(data),
-                }
-            )
+            write_attachment(file, data)
+        if input_bytes is not None:
+            target = directory / TASK_INPUT_FILENAME
+            write_attachment({
+                "path": str(target),
+                "snapshot": str(target),
+                "locator": f"{material_id}/{len(refs)}",
+                "role": "input",
+                "description": "Current user request",
+            }, input_bytes)
         return {
             "id": material_id,
             "manifest": manifest.model_dump(),

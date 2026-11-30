@@ -9,13 +9,17 @@ from cosens.rsi import RSIClient
 
 rsi = RSIClient()  # cloud
 run = rsi.execution_create(
-    evidence={"context_path": "context.txt", "files": [{"path": "sales.csv", "role": "input"}]},
+    evidence={
+        "context_path": "context.txt",
+        "input_text": "Summarize sales.csv by month and save report.md.",
+        "files": [{"path": "sales.csv", "role": "input"}],
+    },
     idempotency_key="delivery-42",
 )
 print(rsi.execution_get(run["id"])["status"])
 ```
 
-The cloud SDK uploads files listed in `evidence` and the optional `recipe_reference`. To run local RSI, pass a data directory and the model's `model_id`, `api_key`, and `base_url`.
+In both modes, `execution_create()` accepts optional `evidence.input_text` and preserves it as `task-input.txt` with role `input` for replay. The cloud SDK uploads the evidence and optional `recipe_reference`. To run local RSI, pass a data directory and the model's `model_id`, `api_key`, and `base_url`.
 
 ```python
 import os
