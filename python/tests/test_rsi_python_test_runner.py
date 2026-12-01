@@ -337,9 +337,9 @@ console.log('Calculated on host');
     execution = client.execution_get(accepted["id"])
     assert execution["status"] == "completed", execution
     assert execution["result"]["test_status"] == test_status, execution
-    assert execution["result"]["published"] is (test_status == "passed")
-    assert len(assessed) == (2 if test_status == "failed" else 1)
-    assert len(execution["test_results"]) == (2 if test_status == "failed" else 1)
+    assert execution["result"]["published"] is True
+    assert len(assessed) == 1
+    assert len(execution["test_results"]) == 1
     tested = execution["test_results"][-1]
     trace = json.loads(Path(tested["trace_path"]).read_text())
     assert "HISTORICAL_RECORD" not in json.dumps(trace)
@@ -350,6 +350,131 @@ console.log('Calculated on host');
         assert client.recipe_get(execution["recipe_id"])["active_version_id"] == tested["version_id"]
     if mode in {"incidental", "text", "skipped"}:
         assert "python_runs" not in trace
+
+
+@pytest.mark.parametrize("outcome", ["assessed", "no-output", "interrupted", "forbidden"])
+def test_local_replay_uses_the_task_language(tmp_path, monkeypatch, outcome):
+    from cosens.rsi.chat_completions import ModelStatusError
+    from cosens.rsi.models import ModelOutputError
+
+    write_artifact = outcome != "no-output"
+    task = "汇总余额并输出总额。"
+    context = tmp_path / "context.json"
+    context.write_text(json.dumps({"messages": [
+        {"role": "user", "content": "Calculate the balance." if write_artifact else task},
+        {"role": "assistant", "content": "I calculated the total."},
+        {"role": "user", "content": "OK."},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    client = RSIClient(
+        data_dir=tmp_path / "db",
+        model_id="fixture",
+        base_url="http://127.0.0.1:1/v1",
+        api_key="synthetic-fixture",
+        config={"auto_start": False},
+    )
+    evidence = {"context_path": str(context), "files": []}
+    if write_artifact:
+        evidence["input_text"] = task
+    accepted = client.execution_create(evidence=evidence, idempotency_key="chinese-task")
+    question = {
+        "id": "precision",
+        "question": "总额需要取整吗？",
+        "options": [{"id": "exact", "label": "保留原精度"}, {"id": "round", "label": "取整"}],
+        "assumption": "暂时保留原精度。",
+    }
+    presentation = {
+        "language": "zh-CN",
+        "missing_task": "缺少复现此次任务所需的信息。",
+        "no_output": "这次没有生成可以检查的文件。",
+        "interrupted": "这次没能完成检查。",
+    }
+    assessed_reason = "交付文件中的总额与输入一致。"
+    assessed = []
+
+    def complete(_settings, _headers, messages, definitions):
+        tools = {definition["function"]["name"] for definition in definitions}
+        payload = json.loads(messages[1]["content"])
+        catalog = payload["evidence_catalog"]
+        results = [message["content"] for message in messages if message["role"] == "tool"]
+        if "FeedbackExtraction" in tools:
+            return tool_reply("FeedbackExtraction", {"items": []})
+        if "Analysis" in tools:
+            assert "original user request" in messages[0]["content"]
+            assert "option labels and provisional assumption" in messages[0]["content"]
+            source = (
+                next(file for file in catalog if file["description"] == "Current user request")
+                if write_artifact
+                else next(file for file in catalog if file["role"] == "context")
+            )
+            if not results:
+                return tool_reply("read_evidence", {"locator": source["locator"]})
+            assert task in json.loads(results[-1])["text"]
+            return tool_reply("Analysis", {
+                "recipe_name": "汇总余额",
+                "sufficient_information": False,
+                "hypothesis": "尚未确认精度要求。",
+                "questions": [question],
+                "task_presentation": presentation,
+                "rubrics": {"criteria": [{
+                    "id": "correct_total",
+                    "description": "报告正确的总额。",
+                    "source": "task",
+                    "evidence": [{"material_id": source["material_id"], "locator": source["locator"]}],
+                }]},
+            })
+        if "RecipeContent" in tools:
+            assert "task_presentation" not in payload["context"]["analysis"]
+            return tool_reply("RecipeContent", {
+                "name": "汇总余额",
+                "description": "计算并报告余额总额。",
+                "instructions": "将输入的余额相加，并将结果写入交付文件。",
+            })
+        if "Assessment" in tools:
+            assert "context.task_language" in messages[0]["content"]
+            assert "plain sentences" in messages[0]["content"]
+            assert all(file["role"] != "context" for file in catalog)
+            assessed.append(payload["context"]["task_language"])
+            if outcome == "interrupted":
+                raise ModelOutputError("unpublished fixture details")
+            if outcome == "forbidden":
+                raise ModelStatusError(403)
+            return tool_reply("Assessment", {
+                "verifiable": True,
+                "scores": [{"criterion_id": "correct_total", "score": 1, "evidence": assessed_reason}],
+                "reason": assessed_reason,
+            })
+        if write_artifact and not results:
+            return tool_reply("write_output", {"path": "total.txt", "content": "42"})
+        return Assistant(role="assistant", content="回放结束。")
+
+    monkeypatch.setattr("cosens.rsi.runtime.request_completion", complete)
+    alias, binding = client._queue._model_header_binding
+    monkeypatch.setenv(alias, binding)
+    client._queue.run_pending()
+
+    execution = client.execution_get(accepted["id"])
+    if outcome == "forbidden":
+        assert execution["status"] == "failed"
+        assert execution["error"]["upstream_status"] == 403
+        assert execution["test_results"] == []
+        return
+    assert execution["status"] == "completed", execution
+    assert execution["questions"] == [{**question, "revision": 1}]
+    assert execution["result"]["provisional"] is True
+    assert execution["result"]["published"] is True
+    assert client.task_get(accepted["id"])["artifact"] is None
+    [test] = execution["test_results"]
+    assert test["reason"] == {
+        "assessed": assessed_reason,
+        "no-output": presentation["no_output"],
+        "interrupted": presentation["interrupted"],
+    }[outcome]
+    assert execution["result"]["score"] == (1 if outcome == "assessed" else None)
+    if outcome == "interrupted":
+        assert test["error"]["code"] == "invalid_model_output"
+        assert "unpublished fixture details" not in json.dumps(test)
+    assert assessed == (["zh-CN"] if write_artifact else [])
+    assert client._queue.execution_get(accepted["id"])["analysis"]["task_presentation"] == presentation
 
 
 def test_public_config_rejects_obsolete_script_settings(tmp_path):

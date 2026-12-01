@@ -154,7 +154,10 @@ def gateway(monkeypatch):
                         assert pages[2]["match_offset"] > 4 * 1024 * 1024
                         assert "TAIL_FINAL_RULE" in pages[2]["text"]
                         assert pages[2]["end_offset"] == pages[2]["total_chars"]
-                    assert payload["context"]["user_feedback"] == feedback
+                    if "fixed_rubrics" in payload["context"]:
+                        assert "user_feedback" not in payload["context"]
+                    else:
+                        assert payload["context"]["user_feedback"] == feedback
                     locator = catalog[0]["locator"]
                     needs_answer = (
                         server.ask_clarification and not payload["context"]["answers"]
@@ -857,7 +860,7 @@ def test_recover_retry_key_resumes_timed_out_checkpoint_once(
     if scoped:
         settings["credential_scope"] = "account-primary"
     directory = tmp_path / "rsi"
-    initial = HostClient(data_dir=directory, config=settings, **config)
+    initial = HostClient(data_dir=directory, config={**settings, "auto_start": False}, **config)
     skill = tmp_path / "SKILL.md"
     skill.write_text(
         "---\nname: answer-writer\ndescription: Write an answer\n---\n\nWrite the answer 42.\n"
@@ -865,6 +868,13 @@ def test_recover_retry_key_resumes_timed_out_checkpoint_once(
     from cosens.rsi.recipe_file import read_recipe_file
 
     recipe = initial._queue.recipe_insert(*read_recipe_file(skill))
+    store = initial._queue.store
+    with store.transaction() as conn:
+        candidate = store.append_version(conn, recipe, recipe["selected_version"]["content"])
+        rubrics = store.insert(conn, "rubrics", {"name": "Answer check", "description": "", "latest_version_id": None})
+        rubric_version = store.append_version(conn, rubrics, {"criteria": [{
+            "id": "correct", "description": "Write the answer 42", "source": "agent_inference",
+        }]})
     context = tmp_path / "context.md"
     context.write_text("Write the answer 42 into answer.txt")
     evidence = {"context_path": str(context), "files": []}
@@ -875,17 +885,22 @@ def test_recover_retry_key_resumes_timed_out_checkpoint_once(
     )
     recipe_id = job["recipe_id"]
     execution_id = job["id"]
+    initial.recipe_test(
+        execution_id=execution_id, recipe_id=recipe_id, version_id=candidate["id"],
+        rubrics_version_id=rubric_version["id"],
+    )
+    initial.recover(recipe_id=recipe_id)
     failed = initial._queue.wait(execution_id, timeout=20)
     assert failed["status"] == "failed", failed
     assert failed["error"]["code"] == "timeout"
     assert failed["error"]["stage"] == "test"
+    assert failed["test_request"]["version_id"] == candidate["id"]
     assert (
         initial.recipe_get(recipe_id, version="active")["selected_version"]["id"]
         == recipe["active_version_id"]
     )
     assert initial.recover(recipe_id=recipe_id) == {"started": 0}
 
-    store = initial._queue.store
     deadline = time.monotonic() + 5
     while True:
         with store.connect() as conn:
@@ -968,7 +983,8 @@ def test_recover_retry_key_resumes_timed_out_checkpoint_once(
     result = fresh._queue.wait(execution_id, timeout=20)
     assert result["status"] == "completed", result
     assert result["result"]["published"] is True
-    assert result["recipe_version_id"] == failed["recipe_version_id"]
+    assert result["recipe_version_id"] == failed["test_request"]["version_id"]
+    assert fresh.recipe_get(recipe_id, version="active")["active_version_id"] == candidate["id"]
     assert result["input_revision"] == failed["input_revision"]
     assert result["runtime_config"]["model"]["timeout"] == 0.45
     assert set(gateway.model_requests[request_cutoff:]) == {

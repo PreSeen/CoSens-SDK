@@ -191,6 +191,7 @@ const recipeName = z
   .min(1)
   .max(120)
   .regex(/^[^\r\n]+$/u);
+const presentationReason = z.string().trim().min(1).max(280);
 export const AnalysisSchema = z
   .strictObject({
     recipe_name: recipeName.optional(),
@@ -199,6 +200,12 @@ export const AnalysisSchema = z
     questions: z.array(QuestionSchema).default([]),
     rubrics: RubricsSchema,
     attribution: AttributionSchema.nullable().default(null),
+    task_presentation: z.strictObject({
+      language: z.string().regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,5}$/),
+      missing_task: presentationReason,
+      no_output: presentationReason,
+      interrupted: presentationReason.optional(),
+    }).optional(),
   })
   .refine(
     (a) =>
@@ -338,12 +345,14 @@ export interface TestResult {
   checks: Array<z.output<typeof CheckSchema> & { passed: boolean }>;
   artifacts: EvidenceFile[];
   reason?: string;
+  error?: NonNullable<Execution['error']>;
   workspace?: string;
   trace_path?: string;
   evaluator_trace_path?: string;
 }
 export interface ExecutionResult {
   test_status: TestResult['status'];
+  score?: number | null;
   provisional: boolean;
   published: boolean;
 }

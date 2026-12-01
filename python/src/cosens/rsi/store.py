@@ -593,7 +593,10 @@ class Store:
                 execution["test_results"].append(result)
                 self.save(conn, execution)
 
-    def complete(self, execution_id, owner, fence, state, *, on_published=None, freeze_task_artifact=False):
+    def complete(
+        self, execution_id, owner, fence, state, *,
+        on_published=None, freeze_task_artifact=False, publish_generated_recipe=False,
+    ):
         with self.transaction() as conn:
             execution = self.guard(
                 conn, execution_id, owner, fence, state["input_revision"]
@@ -609,7 +612,10 @@ class Store:
                 "provisional": provisional,
                 "published": False,
             }
-            if state["test"]["status"] == "passed" and not provisional:
+            generated = publish_generated_recipe and not execution.get("test_request")
+            if generated:
+                result["score"] = state["test"]["score"]
+            if generated or (state["test"]["status"] == "passed" and not provisional):
                 result["published"] = self.publish_recipe_version(conn, recipe_id, version_id)
                 if result["published"] and on_published is not None:
                     on_published(conn)

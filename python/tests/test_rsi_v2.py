@@ -643,36 +643,39 @@ def test_recipe_migration_preserves_archived_target_and_candidate(
 
 
 @pytest.mark.parametrize(
-    "changes,expected,rounds",
-    [
-        ({"test_task": None}, "unverifiable", 1),
-        ({}, "failed", 2),
-    ],
+    "changes,expected",
+    [({"test_task": None}, "unverifiable"), ({}, "failed")],
 )
-def test_missing_task_or_failed_objective_check_cannot_publish(
-    client, tmp_path, changes, expected, rounds
-):
+def test_generated_recipe_is_available_without_a_pass(client, tmp_path, changes, expected):
     execution = run(client, material(client, tmp_path)["id"], **changes)
     runtime = FileRuntime(output="wrong")
     client.run_pending(runtime=runtime)
     result = client.execution_get(execution["id"])
     assert result["status"] == "completed", result
     assert result["result"]["test_status"] == expected
-    assert len(result["test_results"]) == rounds
-    assert not result["result"]["published"]
+    [test] = result["test_results"]
+    assert result["result"]["score"] == test["score"]
+    assert result["result"]["published"] is True
     recipe = client.recipe_get(result["recipe_id"])
-    with pytest.raises(InvalidState):
-        client.recipe_version_set_archived(
-            recipe["id"], version_id=result["recipe_version_id"], archived=False
-        )
+    assert recipe["active_version_id"] == result["recipe_version_id"]
+    assert client.recipe_list(active_only=True)[0]["status"] == "completed"
+    host = PublicRSIClient(data_dir=client.data_dir)
+    artifact = host.task_get(execution["id"])["artifact"]
+    assert artifact["recipe_version_id"] == recipe["active_version_id"]
+    assert Path(artifact["zip_path"]).is_file()
+    if expected == "unverifiable":
+        assert test["score"] is None
+        assert test["reason"] == "There wasn't enough information to repeat the task and check the Recipe."
+    else:
+        assert test["checks"][0]["passed"] is False
 
 
 @pytest.mark.parametrize(
-    "covered_score, expected_status, expected_rounds",
-    [(1, "passed", 1), (None, "unverifiable", 1), (0, "failed", 2)],
+    "covered_score, expected_status",
+    [(1, "passed"), (None, "unverifiable"), (0, "failed")],
 )
-def test_uncovered_criteria_excluded_from_scoring_and_iteration(
-    client, tmp_path, covered_score, expected_status, expected_rounds
+def test_uncovered_criteria_excluded_from_scoring(
+    client, tmp_path, covered_score, expected_status
 ):
     milestones = []
 
@@ -721,19 +724,17 @@ def test_uncovered_criteria_excluded_from_scoring_and_iteration(
     client.run_pending(runtime=runtime)
     result = client.execution_get(execution["id"])
     assert result["status"] == "completed", result
-    expected_progress = [10, 25, 40, 55]
-    if expected_rounds == 2:
-        expected_progress += [65, 75, 90]
-    assert milestones == expected_progress
+    assert milestones == [10, 25, 40, 55]
     assert result["progress_percent"] == 100
     assert result["result"]["test_status"] == expected_status
-    assert result["result"]["published"] == (expected_status == "passed")
-    assert runtime.generation_count == expected_rounds
-    assert len(result["test_results"]) == expected_rounds
+    assert result["result"]["score"] == covered_score
+    assert result["result"]["published"] is True
+    assert runtime.generation_count == 1
+    assert len(result["test_results"]) == 1
     assert result["name"] == client.recipe_list()[0]["name"] == "Format signed answers"
     recipe_id = result["recipe_id"]
     latest = client.recipe_get(recipe_id, version_selector="latest")["selected_version"]
-    assert latest["number"] == expected_rounds
+    assert latest["number"] == 1
     for test in result["test_results"]:
         version = client.recipe_get(recipe_id, version_id=test["version_id"])[
             "selected_version"
@@ -769,7 +770,10 @@ def test_late_clarification_waits_for_all_answers_and_creates_child_once(
     client.run_pending(runtime=TwoQuestionRuntime(questions=True))
     parent = client.execution_get(execution["id"])
     assert parent["result"]["provisional"]
-    assert not parent["result"]["published"]
+    assert parent["result"]["published"] is True
+    assert client.recipe_get(parent["recipe_id"])["active_version_id"] == parent["recipe_version_id"]
+    host = PublicRSIClient(data_dir=client.data_dir)
+    assert host.task_get(parent["id"])["artifact"] is None
     first = {
         "question_id": "format",
         "question_revision": 1,
@@ -810,6 +814,7 @@ def test_late_clarification_waits_for_all_answers_and_creates_child_once(
     child = client.execution_get(child["id"])
     assert child["recipe_id"] == parent["recipe_id"]
     assert child["result"]["published"]
+    assert host.task_get(parent["id"])["artifact"]["recipe_version_id"] == child["recipe_version_id"]
     assert client.execution_get(parent["id"])["result"] == parent["result"]
     with pytest.raises(Conflict):
         client.execution_clarification_answer(
@@ -932,10 +937,13 @@ def test_atomic_claim_shared_across_independent_clients(client, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "leaked_from",
-    [None, "recipe", "rubric", "filename_in_recipe", "filename_in_rubric"],
+    "leaked_from,output",
+    [
+        (None, "42"), (None, "wrong"), ("recipe", "42"), ("rubric", "42"),
+        ("filename_in_recipe", "42"), ("filename_in_rubric", "42"),
+    ],
 )
-def test_recipe_test_uses_existing_execution(client, tmp_path, leaked_from):
+def test_recipe_test_uses_existing_execution(client, tmp_path, leaked_from, output):
     recipe = existing_versioned_object(
         client,
         "recipe",
@@ -992,7 +1000,7 @@ def test_recipe_test_uses_existing_execution(client, tmp_path, leaked_from):
         def extract_feedback(self, files, trace_path):
             pytest.fail("An explicitly selected rubric must be reused")
 
-    runtime = FixedRubricRuntime()
+    runtime = FixedRubricRuntime(output=output)
     client.run_pending(runtime=runtime)
     final = client.execution_get(execution["id"])
     if leaked_from:
@@ -1001,6 +1009,9 @@ def test_recipe_test_uses_existing_execution(client, tmp_path, leaked_from):
         assert runtime.test_catalogs == []
         return
     assert final["recipe_version_id"] == recipe["latest_version_id"]
+    assert final["result"]["test_status"] == ("passed" if output == "42" else "failed")
+    assert final["result"]["published"] is (output == "42")
+    assert "score" not in final["result"]
     assert (
         client.store.version_by_id(final["rubrics_version_id"], "rubrics")["content"][
             "criteria"
@@ -1321,7 +1332,7 @@ def test_recipe_list_includes_learning_and_revision_status(client, tmp_path):
 
     client.run_pending(runtime=FileRuntime())
     [row] = client.recipe_list()
-    assert (row["kind"], row["status"]) == ("recipe", "passed")
+    assert (row["kind"], row["status"]) == ("recipe", "completed")
     with client.store.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM rubrics_versions").fetchone()[0] == 1
     assert row["active_version_number"] == 1
@@ -1347,7 +1358,7 @@ def test_recipe_list_includes_learning_and_revision_status(client, tmp_path):
     assert cancelled["active_version_id"] == row["active_version_id"]
     client.execution_update(revision["id"], archived=True)
     [restored] = client.recipe_list()
-    assert restored["status"] == "passed"
+    assert restored["status"] == "completed"
 
 
 def test_recipe_list_uses_latest_created_execution_for_status(client, tmp_path):

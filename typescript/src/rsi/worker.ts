@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { RSIClient } from './client.js';
 import { Engine } from './engine.js';
-import { ModelStatusError } from './model-error.js';
+import { failureDetails } from './model-error.js';
 import { ChatRuntime } from './runtime.js';
 import {
   parseStoredLocalConfig,
@@ -177,33 +177,6 @@ async function waitForWorkerSlot(
   } finally {
     if (!target) store.release(waitingSlot);
   }
-}
-
-function failureDetails(error: unknown, stage: string) {
-  const status =
-    error && typeof error === 'object' && 'status' in error
-      ? error.status
-      : undefined;
-  const info = { stage, type: error instanceof Error ? error.name : 'Error' };
-  if (typeof status !== 'number')
-    return {
-      ...info,
-      code: error instanceof RSIError ? error.code : 'execution_failed',
-    };
-  const code =
-    status === 402
-      ? 'model_payment_required'
-      : status === 429
-        ? 'model_rate_limited'
-        : status >= 500
-          ? 'model_unavailable'
-          : 'model_request_rejected';
-  return {
-    ...info,
-    code,
-    upstream_status: status,
-    ...(error instanceof ModelStatusError && error.upstream ? { upstream_error: error.upstream } : {}),
-  };
 }
 
 if (

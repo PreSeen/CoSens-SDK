@@ -130,8 +130,8 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(tmp_pat
     store.complete(
         execution_id, "test-worker", fence, {
             "input_revision": 1, "recipe_id": RECIPE, "version_id": candidate["id"],
-            "test": {"status": "passed"}, "rubrics_version_id": "version_rubrics",
-        }, freeze_task_artifact=True,
+            "test": {"status": "failed", "score": 0}, "rubrics_version_id": "version_rubrics",
+        }, freeze_task_artifact=True, publish_generated_recipe=True,
     )
     assert client.recipes_upsert(execution_id, idempotency_key="publish-update") == {
         "recipe_id": RECIPE, "recipe_version_id": NEXT_VERSION,

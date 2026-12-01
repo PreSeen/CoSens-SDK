@@ -489,6 +489,13 @@ class ChatRuntime:
             "Include only the plausible interpretations identified from the evidence, with two options when the evidence supports only two. Do not propose additional policies. "
             "Record a provisional assumption and continue without waiting. "
             "Otherwise set sufficient_information=true, hypothesis=null and questions=[]. Limit applicability to what the evidence supports. "
+            "Identify the primary language of the original user request. Read the input described as Current user request first. "
+            "Otherwise read the substantive user messages or the request in the plain-text context. Ignore brief confirmations, "
+            "assistant replies, quoted material, unrelated attachments, and the language requested for a deliverable. Use English if unclear. "
+            "Write the question, option labels and provisional assumption in that language, using direct words and preserving needed identifiers. "
+            "Set task_presentation.language to its BCP 47 tag and write standalone reasons in the same language. "
+            "For missing_task, explain that there is not enough information to repeat the task. For no_output, explain that "
+            "the replay left no files to check. For interrupted, say that the check could not be finished. Do not invent a cause. "
             "Derive scoring criteria by combining task requirements and observed execution with the separately extracted user_feedback rules. Use extracted feedback for user_feedback criteria and carry over their source citations. Merge overlapping requirements into a single criterion. "
             "Each criterion must be verifiable on future executions. State the applicable condition for each conditional criterion and keep distinct scenarios separate so each can be verified independently. "
             "Express required calculations, deliverables and checks as outcome criteria. Require a specific language, tool or method only when supported task requirements explicitly specify it. "
@@ -570,5 +577,10 @@ class ChatRuntime:
             "Accept an alternative execution method only when it satisfies the criterion. A failed or unavailable optional tool call alone does not invalidate a result supported by other observed evidence. "
             "If an applicable criterion cannot be judged from the available evidence, mark it unverified and set verifiable=false. "
             "A scenario simply not exercised does not make the entire test unverifiable. Skipping an applicable required operation does not make its condition unexercised: score an observed failure or omission as a verified failure, and set verifiable=false when execution evidence is unavailable. "
-            "Base judgments on actual evidence and do not seek learning files.",
+            "Base judgments on actual evidence and do not seek learning files. "
+            "Write reason in context.task_language when present. Otherwise use the language of the original request "
+            "in the permitted inputs, or English if unclear. In one or two short, plain sentences, say what the replay "
+            "produced and the most important requirement it missed or could not verify. State expected and observed results "
+            "where available, including failed objective checks or required criteria below the threshold even if the average "
+            "is high. Avoid internal field names, raw logs, and speculation.",
         )

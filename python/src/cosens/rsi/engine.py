@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TypedDict
 
+from pydantic import ValidationError
+
+from .chat_completions import ModelStatusError, ModelTimeout, ModelUnavailable
 from .materials import atomic_json, authorized_test_files, digest, read_snapshot
 from .models import (
     Analysis,
@@ -24,6 +27,9 @@ from .recipe_package import (
 from .store import uid
 
 
+_REPLAY_ERRORS = (ModelOutputError, ModelStatusError, ModelTimeout, ModelUnavailable, TimeoutError, ValidationError)
+
+
 class State(TypedDict, total=False):
     execution_id: str
     input_revision: int
@@ -41,6 +47,10 @@ class Engine:
     def __init__(self, client, runtime, owner, fence, execution_id):
         self.client, self.store, self.runtime = client, client.store, runtime
         self.owner, self.fence, self.execution_id = owner, fence, execution_id
+
+    @property
+    def publishes_generated_recipes(self):
+        return not self.package_recipes
 
     def _recipe_version_directory(self, version):
         recipe = self.store.get(version["object_id"], "recipe")
@@ -265,7 +275,10 @@ class Engine:
             **self.context(execution),
             "recipe_name": recipe_name,
             "analysis": {
-                **state["analysis"],
+                **{
+                    key: value for key, value in state["analysis"].items()
+                    if key != "task_presentation"
+                },
                 "rubrics": parse_stored_rubrics(state["analysis"]["rubrics"]),
             },
             "previous_test": state.get("test"),
@@ -362,6 +375,7 @@ class Engine:
         rubric = self.store.version_by_id(state["rubrics_version_id"], "rubrics")
         rubrics = parse_stored_rubrics(rubric["content"])
         task = execution["policy"].get("test_task")
+        presentation = (execution.get("analysis") or {}).get("task_presentation") or {}
         result = {
             "id": test_id,
             "execution_id": self.execution_id,
@@ -376,9 +390,12 @@ class Engine:
             "checks": [],
             "artifacts": [],
         }
+        attempt = None
         if task is None:
-            result["reason"] = (
+            result["reason"] = presentation.get("missing_task") or (
                 "Host did not supply a reproducible test task; Recipe is not validated"
+                if self.package_recipes else
+                "There wasn't enough information to repeat the task and check the Recipe."
             )
         else:
             test_files = self.files(execution, test=True)
@@ -420,17 +437,20 @@ class Engine:
                     "rubrics_version_id": rubric["id"],
                 },
             )
-            executor_result = self.runtime.execute(
-                {
-                    "test_task": {"instruction": task["instruction"]},
-                    "recipe": instructions,
-                    "criteria": test_rubrics["criteria"],
-                    **({"package_files": sorted(package_files)} if package_files else {}),
-                },
-                test_files,
-                workspace,
-                attempt / "executor-trace.json",
-            )
+            try:
+                executor_result = self.runtime.execute(
+                    {
+                        "test_task": {"instruction": task["instruction"]},
+                        "recipe": instructions,
+                        "criteria": test_rubrics["criteria"],
+                        **({"package_files": sorted(package_files)} if package_files else {}),
+                    },
+                    test_files,
+                    workspace,
+                    attempt / "executor-trace.json",
+                )
+            except _REPLAY_ERRORS as error:
+                return self._interrupted_test(state, execution, result, attempt, presentation, error, "test")
             atomic_json(attempt / "executor-result.json", executor_result)
             self.guard(state["input_revision"])
             for relative, expected in package_files.items():
@@ -473,7 +493,10 @@ class Engine:
             )
 
             if not artifacts:
-                result["reason"] = "Recipe executor produced no verifiable output files"
+                result["reason"] = presentation.get("no_output") or (
+                    "Recipe executor produced no verifiable output files"
+                    if self.package_recipes else "The Recipe produced no files we could check."
+                )
             else:
                 checks = self.objective_checks(workspace, task["checks"])
                 evaluator_files = artifacts + test_files
@@ -492,24 +515,25 @@ class Engine:
                         }
                     )
                 self.begin(state, "evaluate", round_number=state["round"])
-                assessment = Assessment.model_validate(
-                    self.runtime.assess(
-                        {
-                            "test_task": task,
-                            "rubrics": test_rubrics,
-                            "objective_checks": checks,
-                            "recipe": instructions,
-                        },
-                        evaluator_files,
-                        attempt / "evaluator-trace.json",
-                    )
-                ).model_dump()
-                result.update(
-                    scores=assessment["scores"],
-                    checks=checks,
-                    reason=assessment["reason"],
-                    evaluator_trace_path=str(attempt / "evaluator-trace.json"),
-                )
+                evaluation_context = {
+                    "test_task": task,
+                    "rubrics": test_rubrics,
+                    "objective_checks": checks,
+                    "recipe": instructions,
+                }
+                if language := presentation.get("language"):
+                    evaluation_context["task_language"] = language
+                result["checks"] = checks
+                try:
+                    assessment = Assessment.model_validate(
+                        self.runtime.assess(
+                            evaluation_context,
+                            evaluator_files,
+                            attempt / "evaluator-trace.json",
+                        )
+                    ).model_dump()
+                except _REPLAY_ERRORS as error:
+                    return self._interrupted_test(state, execution, result, attempt, presentation, error, "evaluate")
                 if assessment["verifiable"]:
                     criteria = rubrics["criteria"]
                     scores = {
@@ -518,8 +542,9 @@ class Engine:
                     if len(scores) != len(assessment["scores"]) or set(scores) != {
                         c["id"] for c in criteria
                     }:
-                        raise ModelOutputError(
-                            "evaluator must report every fixed criterion exactly once"
+                        return self._interrupted_test(
+                            state, execution, result, attempt, presentation,
+                            ModelOutputError("evaluator must report every fixed criterion exactly once"), "evaluate",
                         )
                     verified_scores = {
                         key: score for key, score in scores.items() if score is not None
@@ -538,6 +563,28 @@ class Engine:
                             if c["required"] and c["id"] in verified_scores
                         )
                         result["status"] = "passed" if passed else "failed"
+                result.update(
+                    scores=assessment["scores"],
+                    reason=assessment["reason"],
+                    evaluator_trace_path=str(attempt / "evaluator-trace.json"),
+                )
+        return self._save_test_result(state, result, attempt)
+
+    def _interrupted_test(self, state, execution, result, attempt, presentation, error, stage):
+        if not self.publishes_generated_recipes or execution.get("test_request") or (
+            isinstance(error, ModelStatusError) and error.status_code in {401, 403}
+        ):
+            raise error
+        from .worker import failure_details
+
+        result.update(
+            reason=presentation.get("interrupted") or "We couldn't finish checking the Recipe.",
+            error=failure_details(error, stage),
+        )
+        return self._save_test_result(state, result, attempt)
+
+    def _save_test_result(self, state, result, attempt):
+        if attempt is not None:
             atomic_json(attempt / "result.json", result)
         self.store.save_test(
             self.execution_id, self.owner, self.fence, state["input_revision"], result
@@ -579,6 +626,8 @@ class Engine:
 
     def route(self, state):
         execution = self.guard(state["input_revision"])
+        if self.publishes_generated_recipes:
+            return "commit"
         if (
             state["test"]["status"] == "failed"
             and state["round"] < execution["policy"]["max_rounds"]
@@ -591,6 +640,7 @@ class Engine:
         self.store.complete(
             self.execution_id, self.owner, self.fence, state,
             freeze_task_artifact=not self.package_recipes,
+            publish_generated_recipe=self.publishes_generated_recipes,
         )
         return {}
 
