@@ -10,7 +10,7 @@ import sys
 import time
 
 from . import task
-from .materials import authorized_test_files, snapshot
+from .materials import authorized_test_files, digest, snapshot
 from .model_headers import is_header_binding
 from .models import (
     TERMINAL,
@@ -329,8 +329,8 @@ class RSIClient:
             self.recover()
         return obj
 
-    def _write_execution_evidence(self, evidence, config, write):
-        data = snapshot(self.data_dir, evidence, config)
+    def _write_execution_evidence(self, evidence, config, write, *, input_bytes=None):
+        data = snapshot(self.data_dir, evidence, config, input_bytes=input_bytes)
         attached = False
         try:
             with self.store.transaction() as conn:
@@ -365,13 +365,20 @@ class RSIClient:
         }
 
     def execution_create_with_evidence(
-        self, *, evidence, confirmation_ref, idempotency_key, base, resolve_base=None
+        self, *, evidence, confirmation_ref, idempotency_key, base, resolve_base=None,
+        input_text=None,
     ):
         request = {
             "evidence": evidence,
             "confirmation_ref": confirmation_ref,
             "base": base,
         }
+        # Keep the existing call signature for the cloud service's evidence writer.
+        snapshot_options = {}
+        if input_text is not None:
+            input_bytes = input_text.encode("utf-8")
+            request["input_text_sha256"] = digest(input_bytes)
+            snapshot_options["input_bytes"] = input_bytes
         scope = "execution_create"
         with self.store.connect() as conn:
             previous = self.store.replay(conn, scope, idempotency_key, request)
@@ -450,7 +457,9 @@ class RSIClient:
                         for file in evidence["files"]
                     ],
                 }
-            execution = self._write_execution_evidence(snapshot_evidence, self.config, create)
+            execution = self._write_execution_evidence(
+                snapshot_evidence, self.config, create, **snapshot_options
+            )
         if self.auto_start:
             self.recover()
         return execution

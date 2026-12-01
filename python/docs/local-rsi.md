@@ -33,9 +33,9 @@ TS 用 `new RSIClient({ data_dir, model_id, api_key, base_url, config })`。Pyth
 | 参数 | 必填条件 | 类型、默认值和用途 |
 | --- | --- | --- |
 | `data_dir` | 必填。 | TS 为路径字符串，Python 可传字符串或 `Path`。它是 SQLite、文件快照和 Recipe 文件的保存根目录。 |
-| `model_id` | 运行本地 Execution 时必填。 | 非空字符串，传入 Chat Completions 请求体的 `model` 字段。 |
+| `model_id` | 运行本地 Execution 时必填。 | 非空字符串，传入模型请求体的 `model` 字段。 |
 | `api_key` | 运行本地 Execution 时必填。 | 模型 API Key，SDK 将它作为 Bearer token 发送。 |
-| `base_url` | 运行本地 Execution 时必填。 | 支持工具调用的 OpenAI-compatible Chat Completions 基地址。 |
+| `base_url` | 运行本地 Execution 时必填。 | 支持工具调用的 OpenAI 兼容模型服务地址。 |
 | `config` | 选填。 | 本地运行和 Recipe 云端读写选项。 |
 | `config.headers` | 选填，省略等同 `{}`。 | 本地 SDK 查找、下载和上传云端 Recipe 时使用的 HTTP 请求头，键和值都是字符串。 |
 | `config.rsi_base_url` | 需要访问云端 Recipe 且未设置 `COSENS_RSI_BASE_URL` 时必填。 | RSI 网关的 API 前缀。显式配置优先，SDK 会自动补齐 `/v1`。 |
@@ -44,7 +44,9 @@ TS 用 `new RSIClient({ data_dir, model_id, api_key, base_url, config })`。Pyth
 | `config.max_tokens` | 选填。 | 正整数，限制单次模型调用的输出。省略时由模型服务决定。 |
 | `config.timeout` | 选填。 | 秒数，默认 120，有效范围为大于 0 且不超过 3600。 |
 
-SDK 向 `<base_url>/chat/completions` 发送模型请求，使用 `Authorization: Bearer <api_key>`、`Content-Type: application/json` 和 SDK 的 `User-Agent`。模型 Key 只在 Client 和 Worker 进程使用，SQLite 只保存匹配标识。
+Python SDK 向 `<base_url>/chat/completions` 发送模型请求。TypeScript 在使用 GPT-6.2 Sol 或 Astra 时向 `<base_url>/responses` 发送请求，也可通过以 `/responses` 结尾的 `base_url` 为自定义模型选择该协议。其余 TypeScript 配置使用 Chat Completions。模型返回 HTTP 错误时，TypeScript 的 `execution_get()` 可能在 `error.upstream_error` 返回上游错误代码、类型、参数和请求 ID。
+
+两版 SDK 使用 `Authorization: Bearer <api_key>`、`Content-Type: application/json` 和 SDK 的 `User-Agent`。模型 Key 只在 Client 和 Worker 进程使用，SQLite 只保存匹配标识。
 
 更换模型 Key 后，用原 `data_dir` 和 `config.credential_scope`、新的 `api_key` 创建 Client，再调用 `recover()`。Worker 接手时使用本次 Client 的模型、地址、凭证、超时和输出预算。历史上依赖 `RSI_MODEL_API_KEY` 的执行仍可通过原环境变量恢复。TS 可通过 `RSI_NODE_EXECUTABLE` 指定 Worker 的 Node 可执行文件。
 
@@ -77,7 +79,9 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | --- | --- | --- |
 | `idempotency_key` | 必填。 | 非空字符串。同一请求重试用同一个键。 |
 | `evidence.context_path` | 必填。 | 上下文文件路径。 |
-| `evidence.files` | 本地模式和 TS 云端模式必填。Python 云端模式可省略，默认 `[]`。 | 文件项数组，无附加文件时传 `[]`。本地模式与参考 Recipe 合计最多 1000 个文件。 |
+| `evidence.files` | 本地模式和 TS 云端模式必填。Python 云端模式可省略，默认 `[]`。 | 文件项数组，无附加文件时传 `[]`。本地模式下，附加文件与参考 Recipe、`input_text` 生成的文件合计最多 1000 个。 |
+| `evidence.created_at` | 云端模式选填，也用于 `execution_append_evidence()`。 | 材料的原始创建时间，使用带 `Z` 或 UTC 偏移的 ISO 8601 日期时间。原始时间未知时省略。 |
+| `evidence.input_text` | 选填，仅用于 `execution_create()`。 | 用于回放的用户原文。须含非空白字符且不能含 NUL。SDK 将原文保存为 UTF-8 的 `task-input.txt`，角色为 `input`。 |
 | `evidence.files[].path` | 每个文件项必填。 | 本地文件路径。 |
 | `evidence.files[].role` | 每个文件项必填。 | 取值 `input`、`artifact`、`reference` 或 `feedback`。 |
 | `recipe_reference` | 选填，Python 可传 `None`。 | 对象，指定一份供首轮生成参考的 Recipe。 |
@@ -248,7 +252,7 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 - 本地 SDK 在创建 Execution 时复制文件快照。详情的 `evidence[]` 返回文件列表，包含角色、哈希和定位符。旧记录沿用原快照读取。
 - 宿主在取得用户交付确认后调用接口。SDK 使用 `idempotency_key` 记录本次提交。
 - SDK 自动用 Recipe 重跑当前任务。创建时标为 `input` 的文件同时用于学习和测试。测试在独立工作区生成新产物，再按 Rubric 评分。上下文、历史参考、确认产物、反馈和 `recipe` 文件只用于学习。该得分衡量当前任务能否复现。
-- 当任务输入来自聊天时，宿主在创建 Execution 时提交重放所需的用户原文，保留数据、顺序和指定的输出文件名。TypeScript 可传 `evidence.input_text`，SDK 将它保存为独立的 UTF-8 `input` 快照。也可由宿主把原文保存成文件，以 `role: 'input'` 提交。完整聊天仍通过 `context_path` 提交。
+- 当任务输入来自聊天时，宿主在创建 Execution 时提交重放所需的用户原文，保留数据、顺序和指定的输出文件名。Python 和 TypeScript 都可传 `evidence.input_text`，SDK 将它保存为独立的 UTF-8 `input` 快照。也可由宿主把原文保存成文件，以 `role: 'input'` 提交。完整聊天仍通过 `context_path` 提交。
 - `idempotency_key` 是本次提交的稳定非空字符串。同一操作重试保留原键和输入。旧接口已经提交的执行可按 ID 查询或恢复，使用旧提交的幂等键提交新格式会报冲突。
 - Worker 自动提炼并锁定 Recipe 名称、生成 Rubrics、保存候选及测试结果。自动学习最多两轮。
 - 如果宿主显式调用 `recipe_test` 改测另一个 Recipe，Execution 会切换到指定的测试目标。原先为这一条执行预建、尚无任何版本的 Recipe 会归档。

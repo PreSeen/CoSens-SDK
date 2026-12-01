@@ -10,7 +10,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 - Python: a service engine declares `runs_replay_scripts = False`, and its Recipe replay then offers no `run_python` or `run_typescript` tool and runs no model-written code; checks that need execution stay unverified. Local replay is unchanged. A service that replays Recipes on a shared host must declare this in the same change that moves it to this version.
 - Python and TypeScript preserve the Rubrics associated with a published Task version and send its criteria with the ZIP. The service assigns the next version number when uploading to an existing Recipe.
-- TypeScript `execution_create()` accepts `evidence.input_text` as a replay input for tasks whose request comes from chat.
+- Python and TypeScript `execution_create()` accept `evidence.input_text` as a replay input for tasks whose request comes from chat.
+- Local TypeScript RSI uses the Responses API for GPT-6.2 Sol and Astra tool calls. Model HTTP errors expose bounded upstream diagnostic fields in `error.upstream_error` when available.
 - Python and TypeScript cloud RSI requests, including local Recipe sync, use `/v1` under the configured gateway prefix.
 - A local Task can publish its approved ZIP as a new version of a cloud Recipe that is already cached on the device.
 - Local `execution_create()` can download a missing published Recipe before queuing an update and keep its formal cloud identity. Local Recipe references can pin a version with `recipe_version_id`.

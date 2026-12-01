@@ -9,7 +9,11 @@ from cosens.rsi import RSIClient
 
 rsi = RSIClient()  # uses COSENS_RSI_BASE_URL and COSENS_API_KEY
 run = rsi.execution_create(
-    evidence={"context_path": "context.txt", "files": [{"path": "sales.csv", "role": "input"}]},
+    evidence={
+        "context_path": "context.txt",
+        "input_text": "Summarize sales.csv by month and save report.md.",
+        "files": [{"path": "sales.csv", "role": "input"}],
+    },
     idempotency_key="delivery-42",
 )
 print(rsi.execution_get(run["id"])["status"])
@@ -17,7 +21,9 @@ print(rsi.execution_get(run["id"])["status"])
 
 For cloud RSI, `execution_create` and `execution_append_evidence` accept an optional offset-aware ISO 8601 timestamp in `evidence["created_at"]`. Supply the original creation time when known. Omitting it leaves the original time unknown.
 
-The cloud SDK uploads files listed in `evidence` and the optional `recipe_reference`. To run local RSI, pass a data directory and the model's `model_id`, `api_key`, and `base_url`.
+In both modes, `execution_create()` accepts optional `evidence["input_text"]` and preserves it as a UTF-8 file named `task-input.txt` with role `input` for replay. The cloud SDK uploads the files listed in `evidence` and the optional `recipe_reference`.
+
+To run local RSI, pass a data directory and the model's `model_id`, `api_key`, and `base_url`.
 
 ```python
 import os

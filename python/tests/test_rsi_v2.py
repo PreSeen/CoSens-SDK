@@ -1381,6 +1381,55 @@ def test_recipe_list_uses_latest_created_execution_for_status(client, tmp_path):
     assert "status" not in row
 
 
+def test_public_input_text_is_snapshotted_for_replay(tmp_path):
+    client = PublicRSIClient(
+        data_dir=tmp_path / "sdk",
+        model_id="local-test",
+        api_key="fixture-key",
+        base_url="http://127.0.0.1:1/v1",
+        config={"auto_start": False},
+    )
+    context = tmp_path / "context.json"
+    context.write_text(
+        '{"messages":[{"role":"assistant","content":"Historical reply"}]}', encoding="utf-8"
+    )
+    source = tmp_path / "input.csv"
+    source.write_text("answer\n42\n", encoding="utf-8")
+    user_request = "  请读取 input.csv，并将答案写入 answer.txt。\n"
+    evidence = {
+        "context_path": str(context),
+        "files": [{"path": str(source), "role": "input"}],
+        "input_text": user_request,
+    }
+
+    for invalid in (None, 42, "", " \t\ufeff", "text\0"):
+        with pytest.raises(ValidationError, match="input_text"):
+            client.execution_create(
+                evidence={**evidence, "input_text": invalid}, idempotency_key="delivery"
+            )
+
+    created = client.execution_create(evidence=evidence, idempotency_key="delivery")
+    assert client.execution_create(evidence=evidence, idempotency_key="delivery")["id"] == created["id"]
+    with pytest.raises(Conflict):
+        client.execution_create(
+            evidence={**evidence, "input_text": user_request + "再核对一次。"},
+            idempotency_key="delivery",
+        )
+    with pytest.raises(ValidationError, match="input_text"):
+        client.execution_append_evidence(created["id"], evidence=evidence)
+
+    queue = client._queue
+    assert len(queue.material_list()) == 1
+    runtime = FileRuntime()
+    queue.run_pending(runtime=runtime)
+    [replay_files] = runtime.test_catalogs
+    assert [(Path(f["path"]).name, f["role"]) for f in replay_files] == [
+        ("input.csv", "input"), ("task-input.txt", "input"),
+    ]
+    assert read_snapshot(replay_files[-1])["text"] == user_request
+    assert client.execution_get(created["id"])["result"]["test_status"] == "passed"
+
+
 def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     from cosens.rsi import RSIClient as PublicClient
 
