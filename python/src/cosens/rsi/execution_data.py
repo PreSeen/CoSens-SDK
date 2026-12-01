@@ -40,6 +40,7 @@ def upgrade_execution(execution):
             "test_status": result["test_status"],
             "provisional": result["provisional"],
             "published": result.get("published", result.get("activated", False)),
+            **({"score": result["score"]} if "score" in result else {}),
         }
     for key, child_id in execution.pop("answer_children", {}).items():
         if key in execution["answers"]:

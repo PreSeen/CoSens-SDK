@@ -1052,7 +1052,7 @@ test('failed local ZIP upload retains a retry only for the same bytes and destin
   });
 });
 
-test('local upload rejects candidates and a legacy approved version retains its cloud receipt', async (t) => {
+test('local upload rejects provisional versions and an approved low-score version retains its cloud receipt', async (t) => {
   const data_dir = mkdtempSync(join(tmpdir(), 'rsi-local-candidate-'));
   const local = new RSIClient({
     data_dir, model_id: 'fixture', base_url: 'http://localhost:9/v1', api_key: 'fixture',
@@ -1072,10 +1072,11 @@ test('local upload rejects candidates and a legacy approved version retains its 
     const candidate = store.append(recipe, {
       name: 'Candidate', description: 'Draft for testing', instructions: 'Draft.',
     }, undefined, { execution_id: run.id });
+    store.publishRecipeVersion(recipe.id, candidate.id);
     store.save<Execution>({
       ...store.get<Execution>(run.id, 'execution'),
       status: 'completed', recipe_version_id: candidate.id,
-      result: { test_status: 'passed', provisional: true, published: false },
+      result: { test_status: 'passed', provisional: true, published: true },
     });
     return candidate;
   });
@@ -1094,10 +1095,9 @@ test('local upload rejects candidates and a legacy approved version retains its 
     assert.equal(seen.length, 0);
   });
   store.tx(() => {
-    store.publishRecipeVersion(recipe.id, version.id);
     store.save<Execution>({
       ...store.get<Execution>(run.id, 'execution'),
-      result: { test_status: 'passed', provisional: false, published: true },
+      result: { test_status: 'failed', provisional: false, published: true },
     });
   });
   const original = readFileSync(zip);

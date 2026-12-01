@@ -16,6 +16,7 @@ import {
   workspace_files,
 } from './materials.js';
 import { replayUserRequest } from './replay-context.js';
+import { failureDetails, ModelStatusError } from './model-error.js';
 import { LearningLiterals, rubricRuleText } from './portability.js';
 import { uid } from './store.js';
 import { stageProgress } from './progress.js';
@@ -350,11 +351,12 @@ export class Engine {
       execution,
       base?.provenance.execution_id,
     );
+    const { task_presentation: _presentation, ...analysis } = state.analysis ?? {};
     const context: Record<string, unknown> = {
       ...this.context(execution),
       recipe_name: this.store.executionRecipeName(execution),
       analysis: state.analysis && {
-        ...state.analysis,
+        ...analysis,
         rubrics: parseStoredRubrics(state.analysis.rubrics),
       },
       previous_test: state.test,
@@ -449,7 +451,8 @@ export class Engine {
     };
     const task = execution.policy.test_task;
     if (task) await this.runTest(state, execution, result, task);
-    else result.reason = 'Host did not supply a reproducible test task';
+    else result.reason = state.analysis?.task_presentation?.missing_task
+      ?? "There wasn't enough information to repeat the task and check the Recipe.";
 
     this.store.tx(() => {
       const current = this.guard(state.revision);
@@ -459,6 +462,27 @@ export class Engine {
       });
     });
     return { test: result };
+  }
+
+  private async replayStep<T>(
+    state: State,
+    execution: Execution,
+    result: TestResult,
+    call: () => Promise<T>,
+  ): Promise<{ value: T } | null> {
+    try {
+      return { value: await call() };
+    } catch (error) {
+      const modelError = error instanceof ModelStatusError
+        ? ![401, 403].includes(error.status)
+        : error instanceof RSIError && ['invalid_model_output', 'model_unavailable', 'timeout'].includes(error.code);
+      if (execution.test_request || !modelError) throw error;
+      const current = this.guard(state.revision);
+      result.reason = state.analysis?.task_presentation?.interrupted
+        ?? "We couldn't finish checking the Recipe.";
+      result.error = failureDetails(error, current.stage);
+      return null;
+    }
   }
 
   private async runTest(
@@ -525,7 +549,7 @@ export class Engine {
       recipe,
       rubrics_version_id: state.rubric,
     });
-    const summary = await this.runtime.execute(
+    const replay = await this.replayStep(state, execution, result, () => this.runtime.execute(
       {
         recipe: recipe.content,
         test_task: { instruction: testTask.instruction },
@@ -538,11 +562,12 @@ export class Engine {
       inputs,
       workspace,
       trace,
-    );
-    atomic_json(join(attempt, 'executor-result.json'), summary ?? null);
+    ));
+    if (replay) atomic_json(join(attempt, 'executor-result.json'), replay.value ?? null);
     this.guard(state.revision);
     assertStagedRecipePackageFiles(workspace, workspaceFiles);
     assertStagedRecipePackageFiles(scripts, scriptFiles);
+    if (!replay) return;
     result.workspace = workspace;
     result.trace_path = trace;
     result.artifacts = workspace_files(workspace)
@@ -557,7 +582,8 @@ export class Engine {
         ),
       );
     if (!result.artifacts.length) {
-      result.reason = 'Recipe executor produced no verifiable output files';
+      result.reason = state.analysis?.task_presentation?.no_output
+        ?? 'The Recipe produced no files we could check.';
       return;
     }
 
@@ -597,35 +623,45 @@ export class Engine {
       );
     this.inStage(state.revision, 'evaluate', result.round);
     const judgeTrace = join(attempt, 'evaluator-trace.json');
-    const assessment = AssessmentSchema.parse(
-      await this.runtime.assess(
+    const evaluated = await this.replayStep(state, execution, result, async () => {
+      const parsed = AssessmentSchema.safeParse(await this.runtime.assess(
         {
           test_task: testTask,
           rubrics: testRubrics,
           objective_checks: result.checks,
           recipe: recipe.content,
+          ...(state.analysis?.task_presentation?.language
+            ? { task_language: state.analysis.task_presentation.language }
+            : {}),
         },
         files,
         judgeTrace,
-      ),
-    );
-    result.evaluator_trace_path = judgeTrace;
-    result.reason = assessment.reason;
-    result.scores = assessment.scores;
-    if (assessment.verifiable) {
+      ));
+      if (!parsed.success)
+        return fail('invalid_model_output', 'Evaluator returned an invalid assessment');
+      const assessment = parsed.data;
       const scores = new Map(
         assessment.scores.map((score) => [score.criterion_id, score.score]),
       );
       if (
-        scores.size !== assessment.scores.length ||
-        scores.size !== rubrics.criteria.length ||
-        rubrics.criteria.some((criterion) => !scores.has(criterion.id))
+        assessment.verifiable &&
+        (scores.size !== assessment.scores.length ||
+          scores.size !== rubrics.criteria.length ||
+          rubrics.criteria.some((criterion) => !scores.has(criterion.id)))
       ) {
         fail(
           'invalid_model_output',
           'evaluator must report every fixed criterion exactly once',
         );
       }
+      return { assessment, scores };
+    });
+    if (!evaluated) return;
+    const { assessment, scores } = evaluated.value;
+    result.evaluator_trace_path = judgeTrace;
+    result.reason = assessment.reason;
+    result.scores = assessment.scores;
+    if (assessment.verifiable) {
       const verifiedScores = [...scores.values()].filter(
         (score) => score !== null,
       );
@@ -668,15 +704,6 @@ export class Engine {
     };
   }
 
-  private route(state: State) {
-    const execution = this.guard(state.revision);
-    return state.test?.status === 'failed' &&
-      state.candidate!.round < execution.policy.max_rounds &&
-      !execution.test_request
-      ? 'generate'
-      : 'commit';
-  }
-
   private commit(state: State) {
     this.store.tx(() => {
       const execution = this.guard(state.revision);
@@ -687,10 +714,11 @@ export class Engine {
       );
       const result: ExecutionResult = {
         test_status: state.test!.status,
+        ...(execution.test_request ? {} : { score: state.test!.score }),
         provisional,
         published: false,
       };
-      if (result.test_status === 'passed' && !provisional)
+      if (!execution.test_request || (!provisional && result.test_status === 'passed'))
         result.published = this.store.publishRecipeVersion(
           candidate.recipe_id,
           candidate.version_id,
@@ -738,10 +766,7 @@ export class Engine {
         .addEdge(START, 'analyze')
         .addEdge('analyze', 'generate')
         .addEdge('generate', 'test_recipe')
-        .addConditionalEdges('test_recipe', (state) => this.route(state), [
-          'generate',
-          'commit',
-        ])
+        .addEdge('test_recipe', 'commit')
         .addEdge('commit', END)
         .compile({ checkpointer: saver });
       const config = {

@@ -72,7 +72,6 @@ export function findLocalRecipeBase(store: Store, base: RecipeBase): LocalBase |
     const upload = store.db.prepare('SELECT 1 FROM idempotency WHERE scope=? AND key=?').get(uploadReceiptScope, versionId);
     const accepted = store.db.prepare(`
       SELECT 1 FROM executions WHERE recipe_id=? AND recipe_version_id=? AND status='completed'
-      AND json_extract(details, '$.result.test_status')='passed'
       AND json_extract(details, '$.result.published')=1
       AND json_extract(details, '$.result.provisional')=0 LIMIT 1
     `).get(recipe.id, versionId);

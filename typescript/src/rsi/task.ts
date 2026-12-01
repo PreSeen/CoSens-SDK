@@ -145,8 +145,8 @@ export function hasApprovedResult(execution: Execution): execution is Execution 
   recipe_id: string;
   recipe_version_id: string;
 } {
-  return execution.status === 'completed' && execution.result?.test_status === 'passed'
-    && execution.result.published === true && execution.result.provisional === false
+  return execution.status === 'completed' && execution.result?.published === true
+    && execution.result.provisional === false
     && execution.recipe_id != null && execution.recipe_version_id != null;
 }
 

@@ -7,7 +7,8 @@ Agent 启动 → recover()
 任务开始 → recipe_list() → Agent 选择可用版本 → recipe_get(recipe_id, version_id)
 交付确认 → execution_create（上下文和文件）
 查看任务卡片 → task_list() → task_get(task_id)
-测试通过且澄清完成 → SDK 激活本地版本并打包 ZIP → App 按 task_id 调用 recipes_upsert
+新 Recipe 生成并回放 → SDK 激活本地版本
+澄清完成 → SDK 冻结最终 ZIP → App 按 task_id 调用 recipes_upsert
 ```
 
 ## 初始化
@@ -89,6 +90,20 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | `recipe_reference.recipe_id` | 选填。 | 字符串。传入时关联已有 Recipe，新版本归到该 ID。省略或在 Python 中传 `None` 时，使用参考文件学习并新建 Recipe。 |
 | `recipe_reference.recipe_version_id` | 本地模式选填。使用时须同时提供 `recipe_id`。 | 指定更新的基准版本。 |
 
+聊天记录可保存成 UTF-8 的 `context.json`，并将路径传给 `evidence.context_path`。使用 OpenAI Chat Completions 的 `messages` 数组，按对话顺序保留原始角色和内容。
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "按月汇总 sales.csv，并生成 report.md。"},
+    {"role": "assistant", "content": "已生成 report.md。"},
+    {"role": "user", "content": "确认。下次汇总时请排除退款。"}
+  ]
+}
+```
+
+纯文本 UTF-8 上下文同样可用。需要回放的当前任务指令通过 `evidence.input_text` 单独传入。
+
 `recipe_reference` 在创建时提供。普通本地参考文件的正文用于首轮生成，本地 Execution 的 `evidence` 用 `role="recipe"` 标识对应的快照。普通历史材料使用 `role="reference"`。
 
 在新设备上更新云端 Recipe 时，传入正式 `recipe_id`。如果本地缺少基准版本，SDK 会从配置的 RSI 网关查询当前已发布且可用的版本，校验 ZIP 并保存包内全部文件，然后用包内的 `RECIPE.md` 创建任务。提供 `recipe_version_id` 时锁定该版本。若版本缺少本地记录并且云端已切到其他可用版本，SDK 返回版本冲突。下载使用 `config.rsi_base_url` 或 `COSENS_RSI_BASE_URL`，并通过 `config.headers` 或 `COSENS_API_KEY` 认证。本地模型 Key 留在模型调用链路。
@@ -142,11 +157,11 @@ description: "按用户要求将订单数据导出为 CSV。"
 
 主动重新开始时，TS 调用 `task_restart(taskId, { idempotency_key, evidence })`，Python 调用 `task_restart(task_id, idempotency_key=..., evidence=...)`。可以省略新证据。SDK 创建下一条 Execution，继承材料和已提交的答案，从分析开始。重试同一次重启请求时沿用幂等键。最终产物已经确认的任务保留历史结果，后续更新 Recipe 通过 `execution_create()` 创建新任务。
 
-`task_get()` 顶层返回 `task_id`、`recipe_id`、`recipe_version_id` 和 `recipe_zip_path`。任务关联 Recipe 后即可读到 `recipe_id`。最终版本通过验证、澄清完成并生成 ZIP 后，`recipe_version_id` 与绝对路径 `recipe_zip_path` 才有值，此前二者均为 `null`。产物就绪时，`artifact` 也包含同一对 ID 和 ZIP 路径。上传成功后用云端正式 ID。历史任务的本地 ZIP 已清理时，仍可通过回执读取正式 ID，路径为 `null`，可用云端 `recipe_download()` 获取该版本的签名下载 URL。
+`task_get()` 顶层返回 `task_id`、`recipe_id`、`recipe_version_id` 和 `recipe_zip_path`。任务关联 Recipe 后即可读到 `recipe_id`。澄清完成并冻结最终 ZIP 后，`recipe_version_id` 与绝对路径 `recipe_zip_path` 才有值，此前二者均为 `null`。产物就绪时，`artifact` 也包含同一对 ID 和 ZIP 路径。上传成功后用云端正式 ID。历史任务的本地 ZIP 已清理时，仍可通过回执读取正式 ID，路径为 `null`，可用云端 `recipe_download()` 获取该版本的签名下载 URL。
 
 ### 发布 Recipe ZIP
 
-在本地模式下，传入要发布的 `task_id`。SDK 查找该任务通过验证的最终版本和冻结 ZIP，再上传。可先用 `task_get(task_id)` 读取 `recipe_zip_path` 判断产物是否就绪。
+在本地模式下，传入要发布的 `task_id`。SDK 查找该任务已激活的最终版本和冻结 ZIP，再上传。可先用 `task_get(task_id)` 读取 `recipe_zip_path` 判断产物是否就绪。
 
 传入正式的 `recipe_id` 时，SDK 将 ZIP 发布为该云端 Recipe 的新版本，回执返回同一个 `recipe_id` 和新签发的 `recipe_version_id`。若目标已存在于本地，SDK 复用该 Recipe、保存新版本并按 `task_id` 关联本次产物。省略时，SDK 沿用任务已关联的云端 Recipe，或在首次发布时创建 Recipe。任务已关联其他云端 Recipe 时，SDK 返回冲突。
 
@@ -212,9 +227,9 @@ recipe_file = (
 
 首次学习时，`execution_ids` 包含本次 Execution 的 ID。已有 Recipe 没有关联执行时返回 `[]`。未归档的 Execution 按创建时间从新到旧排序，创建时间相同时按 ID 倒序。
 
-`active_version_id` 表示 Recipe 当前可用的版本。例如学习 v2 时等待澄清，v1 仍可用，则此字段仍指向 v1。任务进度和澄清状态通过 `task_list()` 或 `task_get()` 读取。手动归档可用版本后，条目仍在列表，可用版本 ID 变为 `null`。恢复时可用 `recipe_get(recipe_id, "latest")`（Python 用 `version="latest"`）读取 `latest_qualified_version_id`，再调用 `recipe_version_set_archived`。
+`active_version_id` 表示 Recipe 当前可用的版本。新版本可以在待澄清时激活，对应 Execution 的 `result.provisional` 为 `true`。任务进度和澄清状态通过 `task_list()` 或 `task_get()` 读取。手动归档可用版本后，条目仍在列表，可用版本 ID 变为 `null`。恢复时可用 `recipe_get(recipe_id, "latest")`（Python 用 `version="latest"`）读取 `latest_qualified_version_id`，再调用 `recipe_version_set_archived`。
 
-在没有未决澄清时，上一个可用版本保留到编号更高的版本验证通过。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本，更新的版本通过验证后仍会自动可用。
+上一个可用版本保留到编号更高的版本激活。低分或无法评分的新 Recipe 也可以激活，评分留在测试详情中。显式复测仍按 Rubric 判断是否可以发布。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本。
 
 用 `rubrics_get(recipe_id, recipe_version_id=version_id)` 读取指定版本关联的评分标准。云端通过 `GET /v1/recipes/{recipe_id}/versions/{recipe_version_id}/rubrics` 查询。导入的 ZIP 版本若没有评分标准关联，查询返回 `not_found`。
 
@@ -236,14 +251,14 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 | `recipe_id` | `execution_create` 返回的关联 Recipe ID。尚未绑定 Recipe 的历史执行可能为 `null`。 |
 | `recipe_version_id`, `rubrics_version_id` | 候选版本和实际采用的评分标准版本，相应阶段完成前为 `null`。 |
 | `test_results[]` | 所有测试轮次的记录，可按 `input_revision` 选择本轮评分。 |
-| `result` | 流程结束后包含 `test_status`、`provisional` 和 `published`。`published` 表示完成时的发布结果，当前可用版本以 `recipe_list()` 为准。未完成时为 `null`。 |
+| `result` | 流程结束后包含 `test_status`、`provisional` 和 `published`。新生成的本地 Recipe 还返回 `score`，无法评分时为 `null`。`published` 表示完成时的发布结果，当前可用版本以 `recipe_list()` 为准。未完成时整项为 `null`。 |
 | `error` | 失败信息，含 `code`、`type`、`stage`，有上游状态时含 `upstream_status`。无错误时为 `null`。 |
 
-新版首次打开数据目录时，会在同一事务中将旧业务记录迁到 `executions`、`recipes`，删除废弃字段和通用的 `objects` 表。升级前先停止旧版本 Worker。升级后使用同一版本的 SDK 读取和写入该数据目录。Agent 从 Execution 顶层读取三个关联 ID，并用 `result.published` 展示完成时的发布结果。
+新版首次打开数据目录时，会在同一事务中将旧业务记录迁到 `executions`、`recipes`，删除废弃字段和通用的 `objects` 表。升级前先停止旧版本 Worker。升级后使用同一版本的 SDK 读取和写入该数据目录。查看生成状态时，从 Execution 顶层读取 `stage` 和当前输入对应的候选 `recipe_version_id`。如果追加过证据，可按版本查 Recipe，并核对 `selected_version.provenance` 中的 `execution_id` 和 `input_revision`。用 `result.published` 展示最终的发布结果。
 
 ### Execution 进度
 
-`execution_get` 和 `execution_list` 返回整数 `progress_percent`（0–100）。排队为 0%，分析为 10%。默认两轮设置下，首轮生成、测试和评分为 25%、40%、55%，第二轮为 65%、75%、90%。进度表示工作阶段，最终结果保存后为 100%。测试结果见 `result.test_status`。
+`execution_get` 和 `execution_list` 返回整数 `progress_percent`（0–100）。排队为 0%，分析为 10%，首轮生成、测试和评分为 25%、40%、55%。进度表示工作阶段，最终结果保存后为 100%。测试结果见 `result.test_status`。
 
 执行失败或取消时保留已记录的进度。Worker 恢复同一输入版本时，进度保持单调。追加证据或安排重测使 `input_revision` 递增时，新一轮进度随该输入版本重新计算。界面可在存在待回答的澄清问题时优先显示「待澄清」。
 
@@ -254,7 +269,7 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 - SDK 自动用 Recipe 重跑当前任务。创建时标为 `input` 的文件同时用于学习和测试。测试在独立工作区生成新产物，再按 Rubric 评分。上下文、历史参考、确认产物、反馈和 `recipe` 文件只用于学习。该得分衡量当前任务能否复现。
 - 当任务输入来自聊天时，宿主在创建 Execution 时提交重放所需的用户原文，保留数据、顺序和指定的输出文件名。Python 和 TypeScript 都可传 `evidence.input_text`，SDK 将它保存为独立的 UTF-8 `input` 快照。也可由宿主把原文保存成文件，以 `role: 'input'` 提交。完整聊天仍通过 `context_path` 提交。
 - `idempotency_key` 是本次提交的稳定非空字符串。同一操作重试保留原键和输入。旧接口已经提交的执行可按 ID 查询或恢复，使用旧提交的幂等键提交新格式会报冲突。
-- Worker 自动提炼并锁定 Recipe 名称、生成 Rubrics、保存候选及测试结果。自动学习最多两轮。
+- Worker 自动提炼并锁定 Recipe 名称、生成 Rubrics、保存候选及测试结果。新生成的 Recipe 回放一次。测试理由、澄清问题及选项使用当前任务的主要语言。
 - 如果宿主显式调用 `recipe_test` 改测另一个 Recipe，Execution 会切换到指定的测试目标。原先为这一条执行预建、尚无任何版本的 Recipe 会归档。
 
 ### 回放中运行脚本
@@ -288,7 +303,7 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 
 TS 和 Python 使用相同的表结构。查询时，`latest_version_id` 取版本号最大的一条，`active_version_id` 取唯一可用版本，`latest_qualified_version_id` 取可用及已归档版本中编号最大的一条。`recipe_list()` 行里的 `active_version_id` 与 `recipe_get()` 的同名字段取值相同。
 
-新版本验证通过并发布后，较早版本在同一事务中归档。手动归档当前可用版本后，可用版本 ID 为空。只允许恢复最近发布的版本。
+新版本发布后，较早版本在同一事务中归档。手动归档当前可用版本后，可用版本 ID 为空。只允许恢复最近发布的版本。
 
 初始化将旧库升级到 SQLite schema v10。迁移按根 Execution 补齐任务行，保留旧 ID 别名、上传回执和原产物路径。v8 已同步的记录从回执恢复正式 ID。v6 及更早的版本在原路径导出新格式的 `RECIPE.md`。升级前先停止使用同一数据库的旧版 Worker。
 

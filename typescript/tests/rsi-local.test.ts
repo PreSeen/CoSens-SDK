@@ -620,7 +620,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
             (entry: { role: string }) => entry.role === 'reference',
           ),
         );
-        assert.deepEqual(context.user_feedback, feedback);
+        assert.deepEqual(context.user_feedback, context.fixed_rubrics ? undefined : feedback);
         const needsAnswer = clarification && Object.keys(context.answers).length === 0;
         call = {
           name: 'Analysis',
@@ -1225,7 +1225,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
       }
     });
 
-    await t.test('recover with a retry key resumes a timed-out test on the same execution and candidate', async () => {
+    await t.test('recover with a retry key resumes a timed-out explicit retest of the same candidate', async () => {
       const { RSIClient: BuiltClient } = await import('cosens-sdk/rsi');
       const data_dir = join(directory, 'retry-timeout');
       const settings = {
@@ -1234,7 +1234,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
         base_url: client.config.model.base_url!,
         config: { credential_scope: 'retry-account', timeout: 1, max_tokens: 4096 },
       };
-      const original = new BuiltClient({ ...settings, api_key: 'timeout-a' });
+      const original = new BuiltClient({ ...settings, api_key: 'timeout-a', config: { ...settings.config, auto_start: false } });
       const freshSettings = {
         ...settings,
         base_url: settings.base_url + '/',
@@ -1260,9 +1260,32 @@ test('independent Node hooks enqueue work that persists and passes a file test a
           },
         };
         const created = await original.execution_create(request);
+        const recipe = reader.recipe_get(created.recipe_id!);
+        const candidate = reader.store.append(recipe, {
+          name: 'Write checked answers',
+          description: 'Write a validated answer',
+          instructions: 'Write the answer to answer.txt.',
+        });
+        const rubrics = reader.store.insert('rubrics', { name: 'Answer check', description: '', latest_version_id: null });
+        const rubricVersion = reader.store.append(rubrics, {
+          criteria: [
+            { id: 'answer', description: 'Write only the answer 42', source: 'agent_inference' },
+            {
+              id: 'negative-answer-format',
+              description: 'If the answer is negative, preserve the minus sign',
+              source: 'agent_inference',
+            },
+          ],
+        });
+        await original.recipe_test({
+          execution_id: created.id, recipe_id: recipe.id,
+          version_id: candidate.id, rubrics_version_id: rubricVersion.id,
+        });
+        await original.recover({ recipe_id: recipe.id });
         const failed = await reader.wait(created.id, { timeout: 15, poll_interval: 0.05 });
         assert.equal(failed.error?.code, 'timeout');
-        assert.ok(failed.recipe_id && failed.recipe_version_id);
+        assert.equal(failed.test_request?.version_id, candidate.id);
+        assert.ok(failed.recipe_id);
         const id = failed.recipe_id;
         const retry = { recipe_id: id, retry_key: 'retry-click' };
         assert.deepEqual(await refreshed.recover({ recipe_id: id }), { started: 0 });
@@ -1304,7 +1327,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
         const completed = await reader.wait(failed.id, { timeout: 15, poll_interval: 0.05 });
         assert.equal(completed.status, 'completed', JSON.stringify(completed.error));
         assert.equal(completed.result?.published, true);
-        assert.equal(completed.recipe_version_id, failed.recipe_version_id);
+        assert.equal(completed.recipe_version_id, candidate.id);
         assert.equal(completed.input_revision, failed.input_revision);
         assert.deepEqual(completed.material_ids, failed.material_ids);
         assert.equal(completed.runtime_config.model.base_url, settings.base_url);
@@ -2207,7 +2230,7 @@ test('recipe_list shows first-time learning and preserves the usable version dur
   }
 });
 
-test('current-case replay reads the user text without exposing the conversation or original artifact', async (t) => {
+test('current-case replay uses the task language and keeps scores advisory for new Recipes', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'cosens-rsi-text-replay-'));
   const base_url = 'http://127.0.0.1:1/v1';
   const model_id = 'text-replay-fixture';
@@ -2234,40 +2257,65 @@ test('current-case replay reads the user text without exposing the conversation 
   writeFileSync(context_path, conversation);
   writeFileSync(artifact, todo);
   const replayCatalogRoles: string[][] = [];
+  const analysisHasOriginalRequest: boolean[] = [];
   let replayText: string | undefined;
+  let requireClarification = false;
+  let interruptAssessment = false;
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     const input = JSON.parse(String(options.body));
-    const { evidence_catalog: catalog } = JSON.parse(input.messages[1].content);
+    const { context: modelContext, evidence_catalog: catalog } = JSON.parse(input.messages[1].content);
     const tools = new Set(input.tools.map((tool: { function: { name: string } }) => tool.function.name));
     const reads = input.messages.filter((message: { role: string }) => message.role === 'tool');
     let call: [string, object] | undefined;
     if (tools.has('FeedbackExtraction')) {
       call = ['FeedbackExtraction', { items: [] }];
     } else if (tools.has('Analysis')) {
+      assert.match(input.messages[0].content, /primary language of the user’s current task/);
       if (reads.length === 0) {
         const context = catalog.find((entry: { role: string }) => entry.role === 'context');
-        call = ['read_evidence', { locator: context.locator }];
+        const original = catalog.find((entry: { description: string }) =>
+          entry.description === 'Current user request');
+        analysisHasOriginalRequest.push(!!original);
+        call = ['read_evidence', { locator: (original ?? context).locator }];
       } else {
-        assert.equal(JSON.parse(reads[0].content).text, conversation);
+        assert.equal(JSON.parse(reads[0].content).text, analysisHasOriginalRequest.at(-1) ? input_text : conversation);
         call = ['Analysis', {
           recipe_name: 'Write ordered tasks',
-          sufficient_information: true,
+          sufficient_information: !requireClarification,
+          hypothesis: requireClarification ? '还需要确认需要保留哪些任务。' : null,
+          questions: requireClarification ? [{
+            id: 'completed',
+            question: '需要保留已完成的任务吗？',
+            options: [{ id: 'keep', label: '保留' }, { id: 'omit', label: '省略' }],
+            assumption: '暂时保留所有任务。',
+          }] : [],
+          task_presentation: {
+            language: 'zh-CN',
+            missing_task: '缺少重做任务所需的信息，暂时无法检查配方。',
+            no_output: '这次没有生成可以检查的文件。',
+            interrupted: '这次未能完成对配方的检查。',
+          },
           rubrics: {
             criteria: [{ id: 'todo', description: 'Preserve task order', source: 'agent_inference' }],
           },
         }];
       }
     } else if (tools.has('RecipeContent')) {
+      assert.equal('task_presentation' in modelContext.analysis, false);
       call = ['RecipeContent', {
         name: 'Write ordered tasks',
         description: 'Create task files',
         instructions: 'Put the supplied tasks into the requested file.',
       }];
     } else if (tools.has('Assessment')) {
+      assert.match(input.messages[0].content, /context\.task_language/);
+      assert.equal(modelContext.task_language, 'zh-CN');
+      assert.equal('task_presentation' in modelContext, false);
+      if (interruptAssessment) return new Response(null, { status: 503 });
       call = ['Assessment', {
         verifiable: true,
-        scores: [{ criterion_id: 'todo', score: 1, evidence: 'test/todo.md' }],
-        reason: 'Task order preserved',
+        scores: [{ criterion_id: 'todo', score: 0.25, evidence: 'test/todo.md' }],
+        reason: '生成了任务文件，但行顺序需要检查。',
       }];
     } else if (reads.length === 0) {
       replayCatalogRoles.push(catalog.map((entry: { role: string }) => entry.role));
@@ -2302,7 +2350,12 @@ test('current-case replay reads the user text without exposing the conversation 
   assert.equal(originalResult.status, 'completed', JSON.stringify(originalResult.error));
   const [missing] = originalResult.test_results;
   assert.equal(missing.status, 'unverifiable');
-  assert.equal(missing.reason, 'Recipe executor produced no verifiable output files');
+  assert.equal(missing.score, null);
+  assert.equal(missing.reason, '这次没有生成可以检查的文件。');
+  assert.deepEqual(originalResult.result, {
+    test_status: 'unverifiable', score: null, published: true, provisional: false,
+  });
+  assert.equal((await host.recipe_get(originalResult.recipe_id!)).active_version_id, originalResult.recipe_version_id);
 
   const request = { evidence: { ...evidence, input_text }, idempotency_key: 'with-user-text' };
   const withText = await host.execution_create(request);
@@ -2315,11 +2368,59 @@ test('current-case replay reads the user text without exposing the conversation 
   const result = await host.execution_get(withText.id);
   assert.equal(result.status, 'completed', JSON.stringify(result.error));
   assert.deepEqual(replayCatalogRoles, [[], ['input']]);
+  assert.deepEqual(analysisHasOriginalRequest, [false, true]);
   assert.equal(replayText, input_text);
   const [replayed] = result.test_results;
-  assert.equal(replayed.status, 'passed');
+  assert.equal(result.test_results.length, 1);
+  assert.equal(replayed.status, 'failed');
+  assert.equal(replayed.score, 0.25);
+  assert.equal(replayed.reason, '生成了任务文件，但行顺序需要检查。');
   assert.deepEqual(replayed.artifacts.map(({ locator }) => locator), ['test/todo.md']);
   assert.equal(readFileSync(replayed.artifacts[0].path, 'utf8'), todo);
+  assert.deepEqual(result.result, { test_status: 'failed', score: 0.25, published: true, provisional: false });
+  assert.equal((await host.recipe_get(result.recipe_id!)).active_version_id, result.recipe_version_id);
+  assert.equal(worker.recipe_list().find(({ recipe_id }) => recipe_id === result.recipe_id)?.status, 'completed');
+  assert.ok((await host.task_get(withText.id)).artifact);
+
+  const retest = await host.execution_create({ ...request, idempotency_key: 'manual-retest' });
+  await host.recipe_test({
+    execution_id: retest.id,
+    recipe_id: result.recipe_id!,
+    version_id: result.recipe_version_id!,
+    rubrics_version_id: result.rubrics_version_id!,
+  });
+  await worker.run_pending();
+  assert.deepEqual((await host.execution_get(retest.id)).result, {
+    test_status: 'failed', published: false, provisional: false,
+  });
+
+  interruptAssessment = true;
+  const interrupted = await host.execution_create({ ...request, idempotency_key: 'interrupted-assessment' });
+  await worker.run_pending();
+  const unscored = await host.execution_get(interrupted.id);
+  assert.equal(unscored.status, 'completed');
+  assert.equal(unscored.error, null);
+  assert.deepEqual(unscored.result, {
+    test_status: 'unverifiable', score: null, published: true, provisional: false,
+  });
+  assert.equal(unscored.test_results[0].reason, '这次未能完成对配方的检查。');
+  assert.equal(unscored.test_results[0].error?.code, 'model_unavailable');
+  assert.equal(unscored.test_results[0].error?.stage, 'evaluate');
+  interruptAssessment = false;
+
+  requireClarification = true;
+  const uncertain = await host.execution_create({ ...request, idempotency_key: 'needs-clarification' });
+  await worker.run_pending();
+  const provisional = await host.execution_get(uncertain.id);
+  assert.deepEqual(provisional.result, {
+    test_status: 'failed', score: 0.25, published: true, provisional: true,
+  });
+  assert.equal((await host.recipe_get(provisional.recipe_id!)).active_version_id, provisional.recipe_version_id);
+  assert.equal((await host.task_get(uncertain.id)).artifact, null);
+  const [question] = provisional.questions;
+  assert.equal(question.question, '需要保留已完成的任务吗？');
+  assert.equal(question.assumption, '暂时保留所有任务。');
+  assert.deepEqual(question.options.map(({ label }) => label), ['保留', '省略']);
 });
 
 test('direct model loop preserves tool order and correlates every response with its call', async (t) => {

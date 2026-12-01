@@ -224,6 +224,16 @@ RecipeName = Annotated[
 ]
 
 
+TaskReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=280)]
+
+
+class TaskPresentation(Contract):
+    language: str = Field(pattern=r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8}){0,5}$")
+    missing_task: TaskReason
+    no_output: TaskReason
+    interrupted: TaskReason | None = None
+
+
 class Analysis(Contract):
     recipe_name: RecipeName | None = None
     sufficient_information: bool
@@ -231,6 +241,7 @@ class Analysis(Contract):
     questions: list[Question] = Field(default_factory=list)
     rubrics: RubricsContent
     attribution: Attribution | None = None
+    task_presentation: TaskPresentation | None = None
 
     @model_validator(mode="after")
     def necessary_questions(self):

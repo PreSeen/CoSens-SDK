@@ -267,7 +267,8 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
       const trace = JSON.parse(readFileSync(attempt.trace_path!, 'utf8'));
       assert.doesNotMatch(JSON.stringify(trace), /prior\.csv|historic,5000/);
       if (mode === 'unverified' || mode === 'nonzero') {
-        assert.equal(complete.result?.published, false);
+        assert.equal(complete.result?.published, true);
+        assert.equal(complete.result?.score, null);
         assert.equal(attempt.status, 'unverifiable');
         if (mode === 'unverified') {
           assert.equal(assessments, 2);

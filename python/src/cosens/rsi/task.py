@@ -33,7 +33,6 @@ def is_approved(execution):
     result = execution.get("result") or {}
     return (
         execution["status"] == "completed"
-        and result.get("test_status") == "passed"
         and result.get("published") is True
         and result.get("provisional") is False
         and execution.get("recipe_id") is not None

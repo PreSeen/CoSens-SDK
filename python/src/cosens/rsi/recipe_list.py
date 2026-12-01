@@ -50,6 +50,7 @@ execution_activity AS (
         e.status AS execution_status,
         e.stage AS stage,
         json_extract(e.details, '$.result.test_status') AS test_status,
+        COALESCE(json_extract(e.details, '$.result.published'), json_extract(e.details, '$.result.activated')) AS published,
         e.updated_at AS activity_updated_at,
         e.archived_at AS archived_at,
         COALESCE(
@@ -73,6 +74,7 @@ activities AS (
             WHEN execution_status IN ('failed', 'cancelled') THEN execution_status
             WHEN unanswered > 0 THEN 'needs_clarification'
             WHEN execution_status = 'queued' THEN 'queued'
+            WHEN execution_status = 'completed' AND published = 1 THEN 'completed'
             WHEN execution_status = 'completed' THEN
                 CASE test_status
                     WHEN 'passed' THEN 'passed'
