@@ -34,9 +34,10 @@ from .models import (
 )
 
 _RSI_API_PREFIX = "/api/rsi"
-Region = Literal["CN", "US"]
+Region = Literal["CN", "CN-dev", "US"]
 _REGION_GATEWAYS: dict[Region, str] = {
     "CN": "https://friday-rsi-cn.stardust-ai.com",
+    "CN-dev": "https://friday-memeory-dev.rosettalab.top",
     "US": "https://cosens-rsi.corpintra.cosens.ai",
 }
 # The CoSens gateway accepts request bodies up to 10 MiB.
@@ -146,7 +147,7 @@ def _validate_virtual_user_id(value):
 
 def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None, required=True):
     if region is not None and (not isinstance(region, str) or region not in _REGION_GATEWAYS):
-        raise ValueError("region must be 'CN' or 'US'")
+        raise ValueError("region must be 'CN', 'CN-dev', or 'US'")
     if base_url is None:
         base_url = _REGION_GATEWAYS[region] if region is not None else os.environ.get("COSENS_RSI_BASE_URL") or None
     if base_url is None:

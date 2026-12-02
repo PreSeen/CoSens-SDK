@@ -80,7 +80,12 @@ def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch
     ]
 
 
-def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("region", "gateway"), [
+    ("CN", "https://friday-rsi-cn.stardust-ai.com"),
+    ("CN-dev", "https://friday-memeory-dev.rosettalab.top"),
+    ("US", "https://cosens-rsi.corpintra.cosens.ai"),
+])
+def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch, region, gateway):
     urls = []
 
     def handle(request):
@@ -91,16 +96,14 @@ def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_pa
     monkeypatch.setattr(
         "cosens.rsi.cloud.CloudRSIClient", lambda **options: CloudRSIClient(transport=transport, **options),
     )
-    with closing(RSIClient(api_key="k", region="CN")) as client:
+    with closing(RSIClient(api_key="k", region=region)) as client:
         client.execution_get("run")
-    with closing(CloudRSIClient(api_key="k", region="US", transport=transport)) as client:
+    with closing(CloudRSIClient(api_key="k", region=region, transport=transport)) as client:
         client.execution_get("run")
-    assert urls == [
-        "https://friday-rsi-cn.stardust-ai.com/api/rsi/executions/run",
-        "https://cosens-rsi.corpintra.cosens.ai/api/rsi/executions/run",
-    ]
-    with pytest.raises(ValueError, match="region must be 'CN' or 'US'"):
-        RSIClient(api_key="k", region="EU")
+    assert urls == [f"{gateway}/api/rsi/executions/run"] * 2
+    for invalid_region in ("EU", "CN-DEV", "cn-dev"):
+        with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
+            RSIClient(api_key="k", region=invalid_region)
     with pytest.raises(ValueError, match="region is for mode='cloud'"):
         RSIClient(data_dir=tmp_path, region="CN")
     with pytest.raises(ValueError, match="region.*base_url"):

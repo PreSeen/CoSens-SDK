@@ -23,7 +23,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ### Breaking
 
-- Cloud RSI constructors use `region` (`CN` or `US`) for gateway selection. Omit `region` to use `COSENS_RSI_BASE_URL`. Local Recipe downloads and uploads use `config.rsi_base_url` or the same environment variable. Configure the original gateway when resuming a pending upload.
+- Cloud RSI constructors use `region` (`CN`, `US`, or `CN-dev`) for gateway selection. Omit `region` to use `COSENS_RSI_BASE_URL`. Local Recipe downloads and uploads use `config.rsi_base_url` or the same environment variable. Configure the original gateway when resuming a pending upload.
 - Python and TypeScript `rubrics_get()` now take a Recipe ID and an exact Recipe version ID. The SDKs remove `rubrics_list()`.
 - Python and TypeScript `recipe_download()` now return a signed URL string from `POST /download-url`. Use that URL to download the ZIP.
 - Local Recipe replay runs Python and TypeScript with the Worker account's host permissions. Remove `test_python_image` and `test_script_mode` from new local client configurations. The Worker reads previously saved configurations and disregards the retired settings.

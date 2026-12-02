@@ -21,7 +21,7 @@ TS 可用 `new RSIClient({ mode: "cloud", region: "CN" })`，Python 可用 `RSIC
 | --- | --- | --- |
 | `mode` | TS 传云端配置对象时必填。Python 选填。 | 取值 `"cloud"`。无参构造默认选择云端。 |
 | `api_key` | 选填。有可用凭证才能发起调用。 | 非空字符串，省略时读取 `COSENS_API_KEY`。 |
-| `region` | 未设置 `COSENS_RSI_BASE_URL` 时必填。 | `"CN"` 使用 `https://friday-rsi-cn.stardust-ai.com/api/rsi`，`"US"` 使用 `https://cosens-rsi.corpintra.cosens.ai/api/rsi`。省略时读取 `COSENS_RSI_BASE_URL`。SDK 通过网关的 `/api/rsi` 前缀调用 `/executions` 等业务路由。 |
+| `region` | 未设置 `COSENS_RSI_BASE_URL` 时必填。 | `"CN"` 使用 `https://friday-rsi-cn.stardust-ai.com/api/rsi`，`"US"` 使用 `https://cosens-rsi.corpintra.cosens.ai/api/rsi`，`"CN-dev"` 使用 `https://friday-memeory-dev.rosettalab.top/api/rsi`。省略时读取 `COSENS_RSI_BASE_URL`。SDK 通过网关的 `/api/rsi` 前缀调用 `/executions` 等业务路由。 |
 
 TS 也可以直接 `new CloudClient({ api_key, region })`，Python 可以直接构造 `CloudRSIClient(api_key=..., region=..., timeout=..., transport=...)`。省略 `api_key` 或 `region` 时分别读取 `COSENS_API_KEY` 或 `COSENS_RSI_BASE_URL`。自定义网关应使用无内嵌凭证、查询参数或锚点的 HTTP(S) 地址。TS 的 `CloudClient` 提供 `request(method, path, options?)`，其中 HTTP 方法 `method` 和相对 API 路径 `path` 必填，`options.body` 和 `options.params` 选填。TS 云端请求超时为 60 秒。Python 的 `timeout` 默认 60 秒，`transport` 默认 `None`，可传自定义 HTTPX transport。
 

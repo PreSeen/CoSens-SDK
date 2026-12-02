@@ -14,13 +14,15 @@ import zipfile
 from pathlib import Path
 
 INTERNAL_NAMES = re.compile("fri" "day|star" "dust", re.IGNORECASE)
-CN_RSI_GATEWAY = "https://friday-rsi-cn.stardust-ai.com"
+ALLOWED_RSI_GATEWAYS = re.compile(
+    r"https://(?:friday-rsi-cn\.stardust-ai\.com|friday-memeory-dev\.rosettalab\.top)(?![\w.@:-])"
+)
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PYTHON_ROOT.parent
 
 
 def _hits(name, data):
-    text = data.decode("utf-8", errors="ignore").replace(CN_RSI_GATEWAY, "")
+    text = ALLOWED_RSI_GATEWAYS.sub("", data.decode("utf-8", errors="ignore"))
     return [f"{name}: {m.group(0)}" for m in INTERNAL_NAMES.finditer(text)]
 
 

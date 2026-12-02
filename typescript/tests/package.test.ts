@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const INTERNAL_NAMES = new RegExp('fri' + 'day|star' + 'dust', 'i');
 const CN_RSI_GATEWAY = 'https://friday-rsi-cn.stardust-ai.com';
+const CN_DEV_RSI_GATEWAY = /https:\/\/friday-memeory-dev\.rosettalab\.top(?=\/|['"]|\s|$)/g;
 
 let packed: string[] | undefined;
 
@@ -68,7 +69,9 @@ test('packed files contain no internal names', () => {
   const hits = packedFiles().filter(
     (path) =>
       INTERNAL_NAMES.test(path) ||
-      INTERNAL_NAMES.test(readFileSync(join(root, path), 'utf8').replaceAll(CN_RSI_GATEWAY, '')),
+      INTERNAL_NAMES.test(
+        readFileSync(join(root, path), 'utf8').replaceAll(CN_RSI_GATEWAY, '').replace(CN_DEV_RSI_GATEWAY, ''),
+      ),
   );
   assert.deepEqual(hits, []);
 });
