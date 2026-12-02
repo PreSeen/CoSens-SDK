@@ -14,6 +14,7 @@ from contextlib import closing
 from datetime import timezone
 from json import JSONDecodeError, dumps
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlsplit
 from urllib.request import url2pathname
 
@@ -32,7 +33,12 @@ from .models import (
     validate_task_input_text,
 )
 
-_CLOUD_API_VERSION = "/v1"
+_RSI_API_PREFIX = "/api/rsi"
+Region = Literal["CN", "US"]
+_REGION_GATEWAYS: dict[Region, str] = {
+    "CN": "https://friday-rsi-cn.stardust-ai.com",
+    "US": "https://cosens-rsi.corpintra.cosens.ai",
+}
 # The CoSens gateway accepts request bodies up to 10 MiB.
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
 MAX_RECIPE_ZIP_BYTES = 8 * 1024 * 1024
@@ -138,19 +144,21 @@ def _validate_virtual_user_id(value):
         raise ValueError("virtual_user_id must be a nonempty header value")
 
 
-def _cloud_base_url(base_url=None, *, option="base_url", required=True):
+def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None, required=True):
+    if region is not None and (not isinstance(region, str) or region not in _REGION_GATEWAYS):
+        raise ValueError("region must be 'CN' or 'US'")
     if base_url is None:
-        base_url = os.environ.get("COSENS_RSI_BASE_URL") or None
+        base_url = _REGION_GATEWAYS[region] if region is not None else os.environ.get("COSENS_RSI_BASE_URL") or None
     if base_url is None:
         if not required:
             return None
-        raise ValueError(f"set {option} or COSENS_RSI_BASE_URL to the RSI gateway URL")
+        raise ValueError(f"set {option or 'region'} or COSENS_RSI_BASE_URL for the RSI gateway")
     url = httpx.URL(base_url)
     value = str(url)
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or "?" in value or "#" in value:
-        raise ValueError(f"{option} must be an HTTP(S) address without embedded credentials, query or fragment")
-    base = value.rstrip("/")
-    return base if url.raw_path.rstrip(b"/").endswith(_CLOUD_API_VERSION.encode()) else base + _CLOUD_API_VERSION
+        raise ValueError(f"{option or 'COSENS_RSI_BASE_URL'} must be an HTTP(S) address without embedded credentials, query or fragment")
+    base = value.rstrip("/").removesuffix("/v1")
+    return base if base.endswith(_RSI_API_PREFIX) else base.removesuffix("/api") + _RSI_API_PREFIX
 
 
 def _recipe_destination(url, virtual_user_id):
@@ -158,8 +166,9 @@ def _recipe_destination(url, virtual_user_id):
 
 
 def _recipe_base_aliases(base_url):
-    # Older journals recorded the configured prefix before the API version was added.
-    return base_url, base_url[:-len(_CLOUD_API_VERSION)]
+    # Older journals recorded the configured prefix with or without the API version.
+    mount = base_url.removesuffix(_RSI_API_PREFIX)
+    return base_url, mount + "/api/v1", mount + "/api", mount + "/v1", mount
 
 
 def _matches_recipe_destination(recorded, current):
@@ -181,8 +190,8 @@ class CloudRSIClient:
     """Cloud mode of RSIClient, backed by the CoSens service."""
 
     def __init__(
-        self, *, api_key=None, base_url=None, timeout=60.0, transport=None,
-        virtual_user_id=None, _shared_headers=None,
+        self, *, api_key=None, region: Region | None = None, timeout=60.0, transport=None,
+        virtual_user_id=None, _shared_headers=None, _gateway_url=None,
     ):
         headers = httpx.Headers(_shared_headers, encoding="iso-8859-1")
         if not headers:
@@ -197,7 +206,7 @@ class CloudRSIClient:
         if virtual_user_id is not None:
             headers["X-Virtual-User-Id"] = virtual_user_id
         self._http = httpx.Client(
-            base_url=_cloud_base_url(base_url),
+            base_url=_cloud_base_url(_gateway_url, region=region),
             headers=headers,
             timeout=timeout,
             transport=transport,

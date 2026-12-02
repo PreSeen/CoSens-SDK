@@ -14,7 +14,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 - Local Python and TypeScript RSI activate newly generated Recipes after one replay regardless of score. Versions with pending clarification are provisional. The SDK freezes the final Task ZIP after clarification, and explicit retests use the Rubric to decide whether to publish.
 - Local RSI explains test results in plain language and uses the primary language of the current task for test reasons, clarification questions, and their options.
 - Local TypeScript RSI uses the Responses API for GPT-6.2 Sol and Astra tool calls. Model HTTP errors expose bounded upstream diagnostic fields in `error.upstream_error` when available.
-- Python and TypeScript cloud RSI requests, including local Recipe sync, use `/v1` under the configured gateway prefix.
+- Python and TypeScript cloud RSI requests, including local Recipe sync, use the gateway mount `/api/rsi`. Previously saved Recipe destinations still match the same gateway and Virtual User after the path change.
 - A local Task can publish its approved ZIP as a new version of a cloud Recipe that is already cached on the device.
 - Local `execution_create()` can download a missing published Recipe before queuing an update and keep its formal cloud identity. Local Recipe references can pin a version with `recipe_version_id`.
 - Local RSI in Python and TypeScript adds `task_list()`, `task_get()`, and `task_restart()` for task cards, clarification history, and execution restarts. Task details expose a ZIP for the final qualified Recipe version.
@@ -23,7 +23,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ### Breaking
 
-- Cloud RSI requires `base_url` or `COSENS_RSI_BASE_URL`. Local Recipe downloads and uploads require `config.rsi_base_url` or the same environment variable. Set the original gateway URL when resuming a pending upload.
+- Cloud RSI constructors use `region` (`CN` or `US`) for gateway selection. Omit `region` to use `COSENS_RSI_BASE_URL`. Local Recipe downloads and uploads use `config.rsi_base_url` or the same environment variable. Configure the original gateway when resuming a pending upload.
 - Python and TypeScript `rubrics_get()` now take a Recipe ID and an exact Recipe version ID. The SDKs remove `rubrics_list()`.
 - Python and TypeScript `recipe_download()` now return a signed URL string from `POST /download-url`. Use that URL to download the ZIP.
 - Local Recipe replay runs Python and TypeScript with the Worker account's host permissions. Remove `test_python_image` and `test_script_mode` from new local client configurations. The Worker reads previously saved configurations and disregards the retired settings.

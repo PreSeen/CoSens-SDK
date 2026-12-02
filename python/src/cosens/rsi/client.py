@@ -15,6 +15,7 @@ from pydantic import (
 
 from . import task
 from ._queue_client import RSIClient as QueueClient
+from .cloud import Region
 from .model_headers import (
     bind_model_headers,
     credential_scope_id,
@@ -78,8 +79,7 @@ _ARCHIVED = TypeAdapter(StrictBool)
 class RSIClient:
     """RSI atoms in cloud mode (default) or local mode.
 
-    `RSIClient()` uses the CoSens service configured by `COSENS_RSI_BASE_URL`
-    with `COSENS_API_KEY`.
+    `RSIClient(region="CN")` selects the CN gateway and uses `COSENS_API_KEY`.
     `RSIClient(data_dir=..., model_id=..., api_key=..., base_url=...)` runs
     the local Worker with your own model. Local Recipe reads include a
     storage_path relative to data_dir.
@@ -87,20 +87,24 @@ class RSIClient:
 
     def __new__(
         cls, *, mode=None, data_dir=None, config=None, model_id=None,
-        api_key=None, base_url=None, virtual_user_id=None,
+        api_key=None, base_url=None, virtual_user_id=None, region: Region | None = None,
     ):
         if mode is None:
             mode = "local" if any(value is not None for value in (data_dir, config, model_id)) else "cloud"
         if mode == "cloud":
             if any(value is not None for value in (data_dir, config, model_id)):
                 raise ValueError("data_dir, config and model_id are for mode='local'")
+            if base_url is not None:
+                raise ValueError("select a cloud gateway with region instead of base_url")
             from .cloud import CloudRSIClient
 
-            return CloudRSIClient(api_key=api_key, base_url=base_url, virtual_user_id=virtual_user_id)
+            return CloudRSIClient(api_key=api_key, region=region, virtual_user_id=virtual_user_id)
         if mode != "local":
             raise ValueError("mode must be 'cloud' or 'local'")
         if virtual_user_id is not None:
             raise ValueError("virtual_user_id is for mode='cloud'")
+        if region is not None:
+            raise ValueError("region is for mode='cloud'")
         if data_dir is None:
             raise ValueError("mode='local' needs data_dir")
         return super().__new__(cls)
@@ -109,7 +113,7 @@ class RSIClient:
 
     def __init__(
         self, *, mode=None, data_dir, config: dict | None = None, model_id=None,
-        api_key=None, base_url=None, virtual_user_id=None,
+        api_key=None, base_url=None, virtual_user_id=None, region: Region | None = None,
     ):
         settings = LocalOptions.model_validate(config if config is not None else {})
         endpoint_requested = any(value is not None for value in (model_id, api_key, base_url))
@@ -217,7 +221,7 @@ class RSIClient:
             if not self._upload_headers and not os.environ.get("COSENS_API_KEY"):
                 raise NotFound("recipe not found locally; configure CoSens credentials to fetch it")
             return CloudRSIClient(
-                base_url=base_url,
+                _gateway_url=base_url,
                 _shared_headers=self._upload_headers,
             )
 
@@ -317,7 +321,7 @@ class RSIClient:
             if not self._upload_headers:
                 raise InvalidState("configure CoSens request headers in local RSIClient config.headers to upload a Recipe")
             return CloudRSIClient(
-                base_url=destination["base_url"],
+                _gateway_url=destination["base_url"],
                 _shared_headers=self._upload_headers,
             )
 

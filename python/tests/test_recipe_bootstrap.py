@@ -62,11 +62,11 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
             return httpx.Response(200, content=archive)
         assert request.headers["Authorization"] == authorization
         assert request.url.host == "rsi.example"
-        if request.url.path == f"/api/v1/recipes/{RECIPE}/versions/{selected}/download-url":
+        if request.url.path == f"/api/rsi/recipes/{RECIPE}/versions/{selected}/download-url":
             assert request.method == "POST"
             return httpx.Response(200, json={"url": signed})
         if request.method == "POST":
-            assert request.url.path == "/api/v1/recipes_upsert"
+            assert request.url.path == "/api/rsi/recipes_upsert"
             message = BytesParser(policy=policy.default).parsebytes(
                 f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode() + request.content
             )
@@ -76,7 +76,7 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
             }
             assert fields["recipe_id"] == RECIPE.encode()
             return httpx.Response(200, json={"recipe_id": RECIPE, "recipe_version_id": NEXT_VERSION})
-        if request.url.path == f"/api/v1/recipes/{RECIPE}":
+        if request.url.path == f"/api/rsi/recipes/{RECIPE}":
             if metadata_barrier is not None:
                 metadata_barrier.wait(timeout=5)
             return httpx.Response(200, json={
@@ -112,7 +112,7 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(tmp_pat
     assert (directory / "helpers" / "snippet.txt").read_text() == "supporting data"
     assert Path(next(file["path"] for file in created["evidence"] if file["role"] == "recipe")).read_text() == MARKDOWN
     assert client.execution_create(**request)["id"] == created["id"]
-    with closing(cloud.CloudRSIClient(base_url=rsi_base_url, _shared_headers=client._upload_headers)) as service:
+    with closing(cloud.CloudRSIClient(_gateway_url=rsi_base_url, _shared_headers=client._upload_headers)) as service:
         with pytest.raises(InvalidState, match="already published"):
             upload_recipe(store, service, "already-published.zip", archive, RECIPE, VERSION, None)
 
@@ -162,7 +162,7 @@ def test_bootstrap_pinned_selection_requires_current_published_version(tmp_path,
     request["recipe_reference"]["recipe_version_id"] = VERSION
     with pytest.raises(Conflict, match="no longer active"):
         client.execution_create(**request)
-    assert calls == [("GET", f"/api/v1/recipes/{RECIPE}", VERSION)]
+    assert calls == [("GET", f"/api/rsi/recipes/{RECIPE}", VERSION)]
     assert client.task_list() == []
     assert client.recipe_list() == []
 

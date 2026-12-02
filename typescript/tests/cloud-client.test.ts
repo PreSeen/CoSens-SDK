@@ -73,9 +73,14 @@ async function withService(
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+  const priorBaseUrl = process.env.COSENS_RSI_BASE_URL;
+  process.env.COSENS_RSI_BASE_URL = baseUrl;
   try {
-    await run(`http://127.0.0.1:${port}/api`, seen);
+    await run(baseUrl, seen);
   } finally {
+    if (priorBaseUrl === undefined) delete process.env.COSENS_RSI_BASE_URL;
+    else process.env.COSENS_RSI_BASE_URL = priorBaseUrl;
     server.close();
   }
 }
@@ -83,7 +88,7 @@ async function withService(
 test('new RSIClient() is cloud; data_dir selects local', (t) => {
   setTestEnv(t, 'COSENS_API_KEY', 'k');
   setTestEnv(t, 'COSENS_RSI_BASE_URL', undefined);
-  assert.throws(() => new RSIClient(), /base_url.*COSENS_RSI_BASE_URL/);
+  assert.throws(() => new RSIClient(), /region.*COSENS_RSI_BASE_URL/);
   process.env.COSENS_RSI_BASE_URL = 'https://gateway.example/api';
   const dir = mkdtempSync(join(tmpdir(), 'rsi-mode-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -92,6 +97,7 @@ test('new RSIClient() is cloud; data_dir selects local', (t) => {
   const local = new RSIClient({ data_dir: dir, config: null });
   assert.equal(local.mode, 'local');
   local.close();
+  assert.throws(() => new RSIClient({ data_dir: dir, region: 'CN' } as never), /region/);
   const uploadOnly = new RSIClient({ data_dir: dir, config: { headers: { 'X-Test-Auth': 'fixture' } } });
   assert.equal(uploadOnly.mode, 'local');
   uploadOnly.close();
@@ -107,27 +113,40 @@ test('new RSIClient() is cloud; data_dir selects local', (t) => {
   }
 });
 
-test('cloud RSI requires a configured address and versions the base prefix once', async (t) => {
+test('cloud RSI selects a regional gateway or normalizes its configured address to /api/rsi', async (t) => {
   setTestEnv(t, 'COSENS_RSI_BASE_URL', undefined);
   const seen: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL) => {
     seen.push(url.href);
     return Response.json({});
   });
-  assert.throws(() => new CloudClient({ api_key: 'fixture' }), /base_url.*COSENS_RSI_BASE_URL/);
-  process.env.COSENS_RSI_BASE_URL = 'https://stage.example/api/';
-  await new CloudClient({ api_key: 'fixture' }).execution_get('run');
-  await new CloudClient({ api_key: 'fixture', base_url: 'https://direct.example/' }).execution_get('run');
-  await new CloudClient({ api_key: 'fixture', base_url: 'https://stage.example/mounted/' }).execution_get('run');
-  await new CloudClient({ api_key: 'fixture', base_url: 'https://stage.example/mounted/v1/' })
-    .request('GET', '/v1/recipes/recipe_1');
+  assert.throws(() => new CloudClient({ api_key: 'fixture' }), /region.*COSENS_RSI_BASE_URL/);
+  await new RSIClient({ mode: 'cloud', api_key: 'fixture', region: 'CN' }).execution_get('run');
+  process.env.COSENS_RSI_BASE_URL = 'https://unused.example/';
+  await new CloudClient({ api_key: 'fixture', region: 'US' }).execution_get('run');
+  for (const path of ['', '/api', '/v1', '/api/v1', '/api/rsi']) {
+    process.env.COSENS_RSI_BASE_URL = `https://stage.example/mounted${path}/`;
+    await new CloudClient({ api_key: 'fixture' }).execution_get('run');
+  }
+  await new CloudClient({ api_key: 'fixture' }).request('GET', '/v1/recipes/recipe_1');
+  process.env.COSENS_RSI_BASE_URL = 'https://direct.example/';
+  await new CloudClient({ api_key: 'fixture' }).request('GET', '/api/rsi/recipes/recipe_2');
+  for (const region of ['EU', 'cn', 'toString', null]) {
+    assert.throws(() => new CloudClient({ api_key: 'fixture', region: region as never }), /region/);
+  }
+  const removed = { api_key: 'fixture', base_url: 'https://removed.example' };
+  assert.throws(() => new CloudClient(removed), /base_url.*region/);
+  assert.throws(() => new RSIClient({ mode: 'cloud', ...removed }), /base_url.*region/);
   for (const marker of ['?', '#']) {
-    assert.throws(() => new CloudClient({ api_key: 'fixture', base_url: `https://stage.example/api${marker}` }), /base_url/);
+    process.env.COSENS_RSI_BASE_URL = `https://stage.example/api${marker}`;
+    assert.throws(() => new CloudClient({ api_key: 'fixture' }), /COSENS_RSI_BASE_URL/);
   }
   assert.deepEqual(seen, [
-    'https://stage.example/api/v1/executions/run',
-    'https://direct.example/v1/executions/run', 'https://stage.example/mounted/v1/executions/run',
-    'https://stage.example/mounted/v1/recipes/recipe_1',
+    'https://friday-rsi-cn.stardust-ai.com/api/rsi/executions/run',
+    'https://cosens-rsi.corpintra.cosens.ai/api/rsi/executions/run',
+    ...Array<string>(5).fill('https://stage.example/mounted/api/rsi/executions/run'),
+    'https://stage.example/mounted/api/rsi/recipes/recipe_1',
+    'https://direct.example/api/rsi/recipes/recipe_2',
   ]);
 });
 
@@ -138,8 +157,8 @@ test('cloud create uploads only the named files', async () => {
   writeFileSync(join(dir, 'chart.png'), Buffer.from([0x89, 0x50, 0x00, 0xff]));
   writeFileSync(join(dir, 'RECIPE.md'), 'Group sales by region.');
   writeFileSync(join(dir, 'unrelated.txt'), 'stays local');
-  await withService({}, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', api_key: 'k', base_url });
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
     await client.execution_create({
       evidence: {
         context_path: join(dir, 'context.txt'),
@@ -153,7 +172,7 @@ test('cloud create uploads only the named files', async () => {
     });
     const [request] = seen;
     assert.equal(request.method, 'POST');
-    assert.equal(request.url, '/api/v1/executions');
+    assert.equal(request.url, '/api/rsi/executions');
     assert.equal(request.headers.authorization, 'Bearer k');
     assert.match(String(request.headers['user-agent']), /^cosens-sdk-typescript\//);
     assert.deepEqual(request.body.context, {
@@ -188,8 +207,8 @@ test('cloud create uploads user text as a replay input', async (t) => {
   writeFileSync(contextPath, context);
   writeFileSync(artifactPath, 'delivered output');
 
-  await withService({}, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', api_key: 'k', base_url });
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
     await client.execution_create({
       evidence: {
         context_path: contextPath,
@@ -214,14 +233,14 @@ test('cloud reads map to routes and errors keep their codes', async () => {
   const rubrics = { id: 'rubrics_1', selected_version: { id: 'rubrics_version_1' } };
   await withService(
     {
-      'GET /api/v1/recipes/r1/versions/v1/rubrics': [200, rubrics],
-      'GET /api/v1/executions/missing': [
+      'GET /api/rsi/recipes/r1/versions/v1/rubrics': [200, rubrics],
+      'GET /api/rsi/executions/missing': [
         404,
         { error: { code: 'not_found', message: 'not found' } },
       ],
     },
-    async (base_url, seen) => {
-      const client = new RSIClient({ mode: 'cloud', api_key: 'k', base_url });
+    async (_baseUrl, seen) => {
+      const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
       await client.execution_list({ execution_ids: ['a', 'b'] });
       await client.recipe_get('r1', 'active');
       assert.deepEqual(await client.rubrics_get('r1', 'v1'), rubrics);
@@ -234,10 +253,10 @@ test('cloud reads map to routes and errors keep their codes', async () => {
       assert.deepEqual(
         seen.map((s) => `${s.method} ${s.url}`),
         [
-          'GET /api/v1/executions?execution_ids=a%2Cb',
-          'GET /api/v1/recipes/r1?version=active',
-          'GET /api/v1/recipes/r1/versions/v1/rubrics',
-          'PUT /api/v1/recipes/r1/versions/v1/archived',
+          'GET /api/rsi/executions?execution_ids=a%2Cb',
+          'GET /api/rsi/recipes/r1?version=active',
+          'GET /api/rsi/recipes/r1/versions/v1/rubrics',
+          'PUT /api/rsi/recipes/r1/versions/v1/archived',
         ],
       );
       assert.deepEqual(await client.recover(), { started: 0 });
@@ -263,7 +282,7 @@ test('virtual user selection is isolated per cloud client', async (t) => {
     seen.push(new Headers(init?.headers).get('x-virtual-user-id'));
     return Response.json({});
   });
-  const options = { mode: 'cloud', api_key: 'k', base_url: 'https://gateway.example/api' } as const;
+  const options = { mode: 'cloud', api_key: 'k', region: 'US' } as const;
   const a = new RSIClient({ ...options, virtualUserId: 'vu_a' });
   const b = new RSIClient({ ...options, virtualUserId: 'vu_b' });
   const ordinary = new RSIClient(options);
@@ -293,9 +312,9 @@ test('virtual_user_id is rejected before any request; only virtualUserId sets th
 });
 
 test('cloud clients expose ZIP upsert without Markdown insert or local Task upload', async () => {
-  await withService({}, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', api_key: 'k', base_url });
-    const cloud = new CloudClient({ api_key: 'k', base_url });
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
+    const cloud = new CloudClient({ api_key: 'k' });
     assert.equal('recipe_insert' in client, false);
     assert.equal('recipe_insert' in cloud, false);
     await assert.rejects(client.recipes_upsert({ task_id: 'execution_local' }), /requires a ZIP path/);
@@ -307,7 +326,7 @@ test('cloud clients expose ZIP upsert without Markdown insert or local Task uplo
   });
 });
 
-test('cloud timeout is in seconds and must be positive', async () => {
+test('cloud timeout is in seconds and must be positive', async (t) => {
   assert.throws(
     () => new RSIClient({ mode: 'cloud', api_key: 'k', timeout: 0 }),
     /timeout must be a positive number of seconds/,
@@ -316,11 +335,11 @@ test('cloud timeout is in seconds and must be positive', async () => {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', `http://127.0.0.1:${port}/api`);
   try {
     const client = new RSIClient({
       mode: 'cloud',
       api_key: 'k',
-      base_url: `http://127.0.0.1:${port}/api`,
       timeout: 0.2,
     });
     await assert.rejects(client.execution_get('slow'), {
@@ -341,8 +360,8 @@ test('cloud recipes_upsert uploads ZIP bytes from a local path and file URI', as
   const reply = { recipe_id: 'recipe_1', recipe_version_id: 'version_1' };
   const materialId = `material_${'0'.repeat(32)}`;
   const criterion = { id: 'output', description: 'Write the output', source: 'task' as const, required: true };
-  await withService({ 'POST /api/v1/recipes_upsert': [200, reply] }, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', api_key: 'k', base_url });
+  await withService({ 'POST /api/rsi/recipes_upsert': [200, reply] }, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
     await assert.rejects(client.recipes_upsert(path, {
       recipe_id: 'recipe_1', expected_latest_version_id: 'version_0',
     } as never), /accepts only recipe_id, idempotency_key and rubrics/);
@@ -355,7 +374,7 @@ test('cloud recipes_upsert uploads ZIP bytes from a local path and file URI', as
     assert.equal(seen.length, 2);
     for (const request of seen) {
       assert.equal(request.method, 'POST');
-      assert.equal(request.url, '/api/v1/recipes_upsert');
+      assert.equal(request.url, '/api/rsi/recipes_upsert');
       assert.equal(request.headers.authorization, 'Bearer k');
       assert.match(String(request.headers['content-type']), /^multipart\/form-data; boundary=/);
       const file = request.body.get('file') as File;
@@ -378,12 +397,12 @@ test('cloud recipe_download returns the signed URL without fetching it', async (
   await withService({}, async (storageBase, storageRequests) => {
     const signedUrl = new URL('/signed-recipe.zip?signature=a%2Bb%2Fc', storageBase).href;
     await withService({
-      'POST /api/v1/recipes/recipe_1/versions/version_1/download-url': [200, { url: signedUrl }],
-      'POST /api/v1/recipes/recipe_1/versions/version_other/download-url': [
+      'POST /api/rsi/recipes/recipe_1/versions/version_1/download-url': [200, { url: signedUrl }],
+      'POST /api/rsi/recipes/recipe_1/versions/version_other/download-url': [
         404, { error: { code: 'not_found', message: 'missing version' } },
       ],
-    }, async (base_url, seen) => {
-      const client = new CloudClient({ base_url }, new Headers({
+    }, async (_baseUrl, seen) => {
+      const client = new CloudClient({}, new Headers({
         Authorization: 'Bearer k', Cookie: 'session=fixture',
         'X-Auth-Type': 'api_key', 'X-Virtual-User-Id': 'vu_fixture', 'Idempotency-Key': 'fixture',
       }));
@@ -392,8 +411,8 @@ test('cloud recipe_download returns the signed URL without fetching it', async (
         code: 'not_found', status: 404,
       });
       assert.deepEqual(seen.map(({ method, url }) => `${method} ${url}`), [
-        'POST /api/v1/recipes/recipe_1/versions/version_1/download-url',
-        'POST /api/v1/recipes/recipe_1/versions/version_other/download-url',
+        'POST /api/rsi/recipes/recipe_1/versions/version_1/download-url',
+        'POST /api/rsi/recipes/recipe_1/versions/version_other/download-url',
       ]);
       assert.equal(seen[0].headers.authorization, 'Bearer k');
       assert.equal(seen[0].headers.cookie, 'session=fixture');
@@ -408,7 +427,8 @@ test('cloud recipe_download validates signed URLs', async (t) => {
     assert.equal(url.host, 'gateway.example');
     return Response.json({ url: signedUrl });
   });
-  const client = new RSIClient({ mode: 'cloud', api_key: 'k', base_url: 'https://gateway.example/api' });
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', 'https://gateway.example/api');
+  const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
   assert.equal(await client.recipe_download('recipe_1', 'version_1'), signedUrl);
 
   for (const url of ['/relative.zip', 'https:storage.example/file', 'file:///local.zip', 'https://user:pass@storage.example/file']) {
@@ -457,13 +477,13 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
       id: versionId, object_id: recipeId, publication_state: 'published', package_sha256: digest,
     },
   };
-  const get = `GET /api/v1/recipes/${recipeId}`;
-  const download = `POST /api/v1/recipes/${recipeId}/versions/${versionId}/download-url`;
+  const get = `GET /api/rsi/recipes/${recipeId}`;
+  const download = `POST /api/rsi/recipes/${recipeId}/versions/${versionId}/download-url`;
   const receipt = { recipe_id: recipeId, recipe_version_id: 'version_next' };
   const replies: Record<string, [number, unknown]> = {
     [get]: [200, { ...metadata, selected_version: { ...metadata.selected_version, package_sha256: '0'.repeat(64) } }],
     'GET /signed-recipe.zip': [200, archive],
-    'POST /api/v1/recipes_upsert': [200, receipt],
+    'POST /api/rsi/recipes_upsert': [200, receipt],
   };
   const request = {
     evidence: { context_path, files: [] },
@@ -489,7 +509,7 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
       ...request, recipe_reference: { ...request.recipe_reference, recipe_version_id: 'version_old' },
     }), /no longer active/);
     assert.deepEqual(await local.execution_list(), []);
-    const cloud = new RSIClient({ mode: 'cloud', api_key: 'fixture', base_url });
+    const cloud = new RSIClient({ mode: 'cloud', api_key: 'fixture' });
     await assert.rejects(cloud.execution_create(request), /requires local mode/);
 
     const [first, duplicate] = await Promise.all([local.execution_create(request), local.execution_create(request)]);
@@ -562,7 +582,7 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
       ...metadata, active_version_id: otherVersion,
       selected_version: { ...metadata.selected_version, id: otherVersion },
     }];
-    replies[`POST /api/v1/recipes/${recipeId}/versions/${otherVersion}/download-url`] = [200, { url: signedUrl }];
+    replies[`POST /api/rsi/recipes/${recipeId}/versions/${otherVersion}/download-url`] = [200, { url: signedUrl }];
     const otherRequest = {
       ...request, idempotency_key: 'cloud-version-from-other-device',
       recipe_reference: { ...request.recipe_reference, recipe_version_id: otherVersion },
@@ -627,9 +647,8 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
   });
   const first = { recipe_id: 'recipe_cloud', recipe_version_id: 'version_cloud_1' };
   const second = { recipe_id: 'recipe_cloud', recipe_version_id: 'version_cloud_2' };
-  const replies: Record<string, [number, unknown]> = { 'POST /api/v1/recipes_upsert': [200, first] };
+  const replies: Record<string, [number, unknown]> = { 'POST /api/rsi/recipes_upsert': [200, first] };
   await withService(replies, async (base_url, seen) => {
-    setTestEnv(t, 'COSENS_RSI_BASE_URL', base_url);
     setTestEnv(t, 'COSENS_API_KEY', 'fixture-ambient-key');
     const initial = { base_url, local_recipe_id: recipe.id, local_recipe_version_id: firstLocalVersion };
     const selectedUpload = { task_id: execution.id };
@@ -688,7 +707,7 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
     writeFileSync(repackedZip, repacked);
     await assert.rejects(uploadVersion(repackedZip, initial), /frozen Task Recipe ZIP/);
     assert.equal(seen.length, 0);
-    replies['POST /api/v1/recipes_upsert'] = [503, { error: { code: 'unavailable', message: 'retry Task upload' } }];
+    replies['POST /api/rsi/recipes_upsert'] = [503, { error: { code: 'unavailable', message: 'retry Task upload' } }];
     delete process.env.COSENS_RSI_BASE_URL;
     await assert.rejects(local.recipes_upsert(selectedUpload), /config\.rsi_base_url.*COSENS_RSI_BASE_URL/);
     assert.equal(seen.length, 0);
@@ -702,10 +721,10 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
     assert.equal(seen.length, 1);
     const pendingKey = seen[0].headers['idempotency-key'];
     uploadStore.db.prepare("UPDATE idempotency SET request=json_set(request, '$.base_url', ?) WHERE scope=?")
-      .run(base_url, 'recipe_cloud_upload_pending');
+      .run(base_url + '/v1', 'recipe_cloud_upload_pending');
     seen.length = 0;
     rmSync(task.artifact.zip_path);
-    replies['POST /api/v1/recipes_upsert'] = [200, first];
+    replies['POST /api/rsi/recipes_upsert'] = [200, first];
     process.env.COSENS_RSI_BASE_URL = base_url + '/wrong';
     const uploadOnly = new RSIClient({ data_dir, config: { headers, rsi_base_url: base_url } });
     try {
@@ -753,7 +772,7 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
     uploadStore.db.prepare("UPDATE idempotency SET request=json_set(request, '$.base_url', ?) WHERE scope IN (?,?)")
       .run(base_url, 'recipe_cloud_upload_receipt', 'recipe_cloud_identity');
     writeFileSync(nextZip, buildRecipePackage(join(data_dir, recipe.storage_path, secondLocalVersion)));
-    replies['POST /api/v1/recipes_upsert'] = [200, second];
+    replies['POST /api/rsi/recipes_upsert'] = [200, second];
     assert.deepEqual(await uploadVersion(nextZip, {
       ...initial, local_recipe_version_id: secondLocalVersion,
     }), second);
@@ -858,12 +877,11 @@ test('local publication can bind an explicit cloud target and safely resume that
   const other = await approve('other');
   const target = 'recipe_shared_cloud';
   const receipt = { recipe_id: target, recipe_version_id: 'version_bound_cloud' };
-  const endpoint = 'POST /api/v1/recipes_upsert';
+  const endpoint = 'POST /api/rsi/recipes_upsert';
   const replies: Record<string, [number, unknown]> = {
     [endpoint]: [503, { error: { code: 'unavailable', message: 'retry the target' } }],
   };
-  await withService(replies, async (base_url, seen) => {
-    setTestEnv(t, 'COSENS_RSI_BASE_URL', base_url);
+  await withService(replies, async (_baseUrl, seen) => {
     const upload = { task_id: first.task_id };
     await assert.rejects(client.recipes_upsert({ ...upload, recipe_id: target }), /retry the target/);
     assert.equal(seen[0].body.get('recipe_id'), target);
@@ -1027,14 +1045,14 @@ test('failed local ZIP upload retains a retry only for the same bytes and destin
   writeFileSync(alternate, archive(markdown));
   writeFileSync(mismatch, archive(markdown + 'Wrong version.\n'));
   const replies: Record<string, [number, unknown]> = {
-    'POST /api/v1/recipes_upsert': [422, { error: { code: 'invalid_request', message: 'ZIP invalid' } }],
+    'POST /api/rsi/recipes_upsert': [422, { error: { code: 'invalid_request', message: 'ZIP invalid' } }],
   };
   await withService(replies, async (base_url, seen) => {
     const options = { base_url, api_key: 'k', local_recipe_id: recipe.id, local_recipe_version_id: recipe.active_version_id! };
     await assert.rejects(uploadLocalRecipe(store, mismatch, options), /match/i);
     assert.equal(seen.length, 0);
     await assert.rejects(uploadLocalRecipe(store, alternate, options), /ZIP invalid/);
-    replies['POST /api/v1/recipes_upsert'] = [503, { error: { code: 'unavailable', message: 'try again' } }];
+    replies['POST /api/rsi/recipes_upsert'] = [503, { error: { code: 'unavailable', message: 'try again' } }];
     await assert.rejects(uploadLocalRecipe(store, zip, options), /try again/);
     assert.equal((await local.recipe_get(recipe.id)).id, recipe.id);
     await assert.rejects(uploadLocalRecipe(store, alternate, options), /another upload is pending/);
@@ -1043,7 +1061,7 @@ test('failed local ZIP upload retains a retry only for the same bytes and destin
     await assert.rejects(uploadLocalRecipe(store, zip, { ...options, local_recipe_version_id: 'version_missing' }), /version does not belong/);
     assert.equal(seen.length, 2);
     const receipt = { recipe_id: 'recipe_cloud', recipe_version_id: 'version_cloud' };
-    replies['POST /api/v1/recipes_upsert'] = [200, receipt];
+    replies['POST /api/rsi/recipes_upsert'] = [200, receipt];
     assert.deepEqual(await uploadLocalRecipe(store, zip, { ...options, api_key: 'rotated-key' }), receipt);
     assert.equal(seen[2].headers['idempotency-key'], seen[1].headers['idempotency-key']);
     assert.equal(seen[2].headers.authorization, 'Bearer rotated-key');
@@ -1105,8 +1123,7 @@ test('local upload rejects provisional versions and an approved low-score versio
   legacy.writeUInt16LE(1, original.length - 2);
   writeFileSync(zip, legacy);
   const receipt = { recipe_id: 'recipe_cloud', recipe_version_id: 'version_cloud' };
-  await withService({ 'POST /api/v1/recipes_upsert': [200, receipt] }, async (base_url, seen) => {
-    setTestEnv(t, 'COSENS_RSI_BASE_URL', base_url);
+  await withService({ 'POST /api/rsi/recipes_upsert': [200, receipt] }, async (base_url, seen) => {
     setTestEnv(t, 'COSENS_API_KEY', 'fixture-ambient-key');
     await assert.rejects(local.recipes_upsert({ task_id: run.id }), /config.headers/);
     assert.equal(seen.length, 0);
@@ -1131,8 +1148,8 @@ test('cloud create and append forward only an explicitly supplied original time'
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const context_path = join(dir, 'context.txt');
   writeFileSync(context_path, 'synthetic');
-  await withService({}, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'fixture' });
     for (const created_at of [undefined, '2026-11-23T09:00:00+08:00', '2026-11-23T09:00+08:00']) {
       const evidence = { context_path, files: [], ...(created_at === undefined ? {} : { created_at }) };
       await client.execution_create({ evidence, idempotency_key: 'first' });
@@ -1151,8 +1168,8 @@ test('cloud sends the time validated before reading the evidence files', async (
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const context_path = join(dir, 'context.txt');
   writeFileSync(context_path, 'synthetic');
-  await withService({}, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'fixture' });
     const initial = '2026-11-23T09:00:00Z';
     const evidence = { context_path, files: [], created_at: initial };
     const created = client.execution_create({ evidence, idempotency_key: 'first' });
@@ -1171,8 +1188,8 @@ test('cloud rejects invalid evidence times before sending a request', async (t) 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const context_path = join(dir, 'context.txt');
   writeFileSync(context_path, 'synthetic');
-  await withService({}, async (base_url, seen) => {
-    const client = new RSIClient({ mode: 'cloud', base_url, api_key: 'fixture' });
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'fixture' });
     for (const created_at of [
       '20261123', '2026-11-23T09:00:00', '2026-02-30T09:00:00Z',
       '0000-01-01T00:00:00Z', '0000-12-31T23:30:00-01:00',

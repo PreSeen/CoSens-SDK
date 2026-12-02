@@ -8,19 +8,21 @@ npm install cosens-sdk
 
 The package is an ES module. CommonJS code can load it with `require('cosens-sdk/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens-sdk` (everything), `cosens-sdk/rsi` and `cosens-sdk/memory`.
 
-Cloud mode is the default. `new RSIClient()` uses `COSENS_API_KEY` for authentication and `COSENS_RSI_BASE_URL` for the gateway address. It uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
+Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
 import { RSIClient } from 'cosens-sdk/rsi';
 
-const cloud = new RSIClient();
+const cloud = new RSIClient({ mode: 'cloud', region: 'CN' });
 const run = await cloud.execution_create({
   evidence: { context_path: 'context.txt', files: [{ path: 'sales.csv', role: 'input' }] },
   idempotency_key: 'delivery-42',
 });
 ```
 
-All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `base_url`, `timeout` in seconds (default 60) and `virtualUserId`. Set `base_url` to override `COSENS_RSI_BASE_URL`. The SDK appends `/v1` to a configured gateway prefix when needed. Service errors are `RSIError` with the service's `code` and the HTTP `status`. For local mode, pass `data_dir` and your own model as below.
+All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `region`, `timeout` in seconds (default 60), and `virtualUserId`. Service errors are `RSIError` with the service's `code` and the HTTP `status`.
+
+Use `region: 'CN'` for `https://friday-rsi-cn.stardust-ai.com/api/rsi` or `region: 'US'` for `https://cosens-rsi.corpintra.cosens.ai/api/rsi`. If you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway URL. The SDK resolves the RSI API under `/api/rsi` for each gateway.
 
 To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the constructor. GPT-6.2 Sol and Astra use Responses for tool calls. A `base_url` ending in `/responses` also selects that protocol for a custom model ID. Other model configurations use Chat Completions with tool calls. For an upstream HTTP error, `execution_get()` can expose the provider's error code, type, parameter, and request ID in `error.upstream_error`.
 

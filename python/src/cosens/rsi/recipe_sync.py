@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from json import dumps
 
 from .cloud import (
     _matches_recipe_destination,
@@ -146,10 +147,10 @@ def _plan_upload(
         if conn.execute(
             """SELECT 1 FROM idempotency WHERE scope IN (?,?,?)
                AND json_extract(request,'$.idempotency_key')=?
-               AND json_extract(request,'$.base_url') IN (?,?)
+               AND json_extract(request,'$.base_url') IN (SELECT value FROM json_each(?))
                AND json_extract(request,'$.virtual_user_id') IS ? LIMIT 1""",
             (PENDING, TASK_RECEIPT, RECEIPT, key,
-             *_recipe_base_aliases(destination["base_url"]), destination["virtual_user_id"]),
+             dumps(_recipe_base_aliases(destination["base_url"])), destination["virtual_user_id"]),
         ).fetchone():
             raise Conflict("idempotency key is already used by another Recipe upload")
     if key is None:

@@ -78,7 +78,7 @@ def _transport(monkeypatch, handler, *, authorization="Bearer fixture-key"):
     calls = []
 
     def receive(request):
-        assert request.method == "POST" and request.url.path == "/api/v1/recipes_upsert"
+        assert request.method == "POST" and request.url.path == "/api/rsi/recipes_upsert"
         assert request.headers["Authorization"] == authorization
         message = BytesParser(policy=policy.default).parsebytes(
             f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode()
@@ -105,7 +105,8 @@ def _upload(client, recipe_id, version_id, path, **kw):
     key = kw.pop("idempotency_key", None)
     service = cloud.CloudRSIClient(
         _shared_headers=client._upload_headers,
-        **{"api_key": "fixture-key", "base_url": "https://rsi.example/api", **kw},
+        _gateway_url=kw.pop("base_url", RSI_URL),
+        **{"api_key": "fixture-key", **kw},
     )
     try:
         return upload_recipe(client._queue.store, service, filename, data, recipe_id, version_id, key)
@@ -303,8 +304,9 @@ def test_local_upload_promotes_primary_keys_and_replays_old_version(
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.parametrize("recorded_gateway", [RSI_URL, RSI_URL + "/v1"])
 def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, recorded_gateway
 ):
     client, first = _fixture_recipe(tmp_path)
     recipe_id, version_id = first["id"], first["active_version_id"]
@@ -324,7 +326,7 @@ def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
     with client._queue.store.transaction() as conn:
         conn.execute(
             "UPDATE idempotency SET request=json_set(request,'$.base_url',?) WHERE scope='recipe_cloud_upload_pending'",
-            (RSI_URL,),
+            (recorded_gateway,),
         )
     reopened = RSIClient(data_dir=tmp_path)
     with pytest.raises(Conflict, match="same version, ZIP and idempotency key"):

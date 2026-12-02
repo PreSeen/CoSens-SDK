@@ -130,11 +130,14 @@ export type ClarificationAnswer = z.input<typeof answer>;
 export type RecipeTest = z.input<typeof recipeTest>;
 
 /** Host API for the local RSI worker. Persisted records retain their storage format. */
-export type LocalOptions = z.input<typeof localExecutionOptions> | (z.input<typeof localReadOptions> & {
-  model_id?: never;
-  api_key?: never;
-  base_url?: never;
-});
+export type LocalOptions = (
+  z.input<typeof localExecutionOptions>
+  | (z.input<typeof localReadOptions> & {
+    model_id?: never;
+    api_key?: never;
+    base_url?: never;
+  })
+) & { mode?: never; region?: never };
 export type RSIClientOptions = LocalOptions | ({ mode: 'cloud' } & CloudOptions);
 
 /**

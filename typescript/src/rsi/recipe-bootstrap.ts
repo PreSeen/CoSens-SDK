@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import {
-  CloudClient, DEFAULT_CLOUD_TIMEOUT_SECONDS, MAX_RECIPE_ZIP_BYTES,
+  createRecipeCloudClient, DEFAULT_CLOUD_TIMEOUT_SECONDS, MAX_RECIPE_ZIP_BYTES,
   recipeCloudBaseAliases, recipeCloudDestination, type RecipeCloudDestination,
 } from './cloud.js';
 import { fail, RSIError, type Recipe, type RecipeContent, type Version } from './models.js';
@@ -117,9 +117,9 @@ export async function fetchCloudRecipeBase(
     return fail('not_found', 'recipe not found in local SQLite; configure CoSens credentials to fetch it');
   const recipeId = identifier.parse(store.resolveRecipeId(base.id));
   const requested = base.version_id ? identifier.parse(store.resolveVersionId(base.version_id)) : undefined;
-  const destination = recipeCloudDestination({ base_url: rsiBaseUrl }, headers, 'config.rsi_base_url');
+  const destination = recipeCloudDestination({}, headers, rsiBaseUrl, 'config.rsi_base_url');
   replayDestination(store, recipeIdentityScope, recipeId, destination);
-  const cloud = new CloudClient({ base_url: destination.base_url }, headers);
+  const cloud = createRecipeCloudClient(destination, {}, headers);
   const response = cloudRecipe.safeParse(await cloud.recipe_get(recipeId, requested ?? 'active'));
   if (!response.success || response.data.id !== recipeId)
     return fail('invalid_response', 'CoSens returned invalid cloud Recipe metadata');
@@ -200,9 +200,11 @@ export function installCloudRecipeBase(store: Store, bootstrap: Bootstrap): Loca
   const imported = replayDestination(store, bootstrapScope, versionId, request);
   const uploaded = row && !imported && store.db.prepare(`
     SELECT 1 FROM idempotency WHERE scope=? AND key=?
-      AND json_extract(request, '$.base_url') IN (?,?) AND json_extract(request, '$.virtual_user_id') IS ?
+      AND json_extract(request, '$.base_url') IN (SELECT value FROM json_each(?))
+      AND json_extract(request, '$.virtual_user_id') IS ?
       AND json_extract(request, '$.zip_sha256')=? AND json_extract(result, '$.recipe_id')=?
-  `).get(uploadReceiptScope, versionId, ...recipeCloudBaseAliases(destination.base_url), destination.virtual_user_id, sha256, recipeId);
+  `).get(uploadReceiptScope, versionId, encode(recipeCloudBaseAliases(destination.base_url)),
+    destination.virtual_user_id, sha256, recipeId);
   if (row && (row.recipe_id !== recipeId || (!imported && !uploaded)))
     return fail('conflict', 'cloud Recipe version ID already belongs to a local version');
   const recipe = existing ?? store.insert<Recipe>('recipe', { id: recipeId, name: content.name });

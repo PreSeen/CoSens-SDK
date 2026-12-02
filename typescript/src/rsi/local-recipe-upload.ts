@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-  CloudClient,
   configuredRsiBaseUrl,
+  createRecipeCloudClient,
   matchesRecipeCloudDestination,
   openRecipeZip,
   recipeCloudBaseAliases,
@@ -11,6 +11,7 @@ import {
   serializeUploadRubrics,
   uploadRecipeZip,
   validateRecipeUpsertOptions,
+  type CloudClient,
   type RecipeCloudDestination,
   type RecipeUpsertResult,
 } from './cloud.js';
@@ -142,11 +143,12 @@ function assertAvailableTaskUploadKey(store: Store, taskId: string, request: Upl
   if (request.idempotency_key === undefined) return;
   const used = store.db.prepare(`
     SELECT 1 FROM idempotency WHERE scope IN (?,?,?)
-      AND json_extract(request, '$.base_url') IN (?,?) AND json_extract(request, '$.virtual_user_id') IS ?
+      AND json_extract(request, '$.base_url') IN (SELECT value FROM json_each(?))
+      AND json_extract(request, '$.virtual_user_id') IS ?
       AND json_extract(request, '$.idempotency_key')=? AND json_extract(request, '$.task_id') IS NOT ?
     LIMIT 1
   `).get(pendingUploadScope, taskUploadReceiptScope, uploadReceiptScope,
-    ...recipeCloudBaseAliases(request.base_url), request.virtual_user_id, request.idempotency_key, taskId);
+    encode(recipeCloudBaseAliases(request.base_url)), request.virtual_user_id, request.idempotency_key, taskId);
   if (used) fail('conflict', 'idempotency key is already used by another Recipe upload');
 }
 
@@ -213,7 +215,7 @@ export async function uploadLocalTaskRecipe(
       return fail('invalid_state', 'set config.rsi_base_url or COSENS_RSI_BASE_URL to upload a Recipe');
     // A saved receipt can be checked locally without a configured gateway.
     const destination = recipeCloudDestination(
-      { base_url: configuredBaseUrl ?? saved?.request.base_url }, uploadHeaders, 'config.rsi_base_url',
+      {}, uploadHeaders, configuredBaseUrl ?? saved?.request.base_url, 'config.rsi_base_url',
     );
     const selection = { ...ids, ...destination, idempotency_key };
     if (saved) {
@@ -247,9 +249,11 @@ export async function uploadLocalRecipe(
   uploadHeaders?: Headers,
   task?: TaskSelection,
 ): Promise<RecipeUpsertResult> {
-  const { local_recipe_id, local_recipe_version_id, recipe_id, idempotency_key, ...cloudOptions } = versionOptionsSchema.parse(options);
+  const {
+    local_recipe_id, local_recipe_version_id, recipe_id, idempotency_key, base_url, ...cloudOptions
+  } = versionOptionsSchema.parse(options);
   validateRecipeUpsertOptions({ recipe_id, idempotency_key });
-  const destination = recipeCloudDestination(cloudOptions, uploadHeaders);
+  const destination = recipeCloudDestination(cloudOptions, uploadHeaders, base_url, 'base_url');
   const { file, filename } = await openRecipeZip(path);
   // Send the same immutable bytes used to derive the idempotency key.
   const bytes = await file.arrayBuffer();
@@ -298,7 +302,7 @@ export async function uploadLocalRecipe(
     `).get(taskRecipePackageScope, version.id, zip_sha256, linkedTaskId ?? null, linkedTaskId ?? null);
     if (mismatchedArtifact) return fail('conflict', 'upload must use the frozen Task Recipe ZIP');
     assertRecipeIdle(store, recipe.id);
-    const cloud = new CloudClient({ ...cloudOptions, base_url: destination.base_url }, uploadHeaders);
+    const cloud = createRecipeCloudClient(destination, cloudOptions, uploadHeaders);
     const keyParts = [recipe.id, version.id, zip_sha256];
     if (target.id !== null) keyParts.push(target.id);
     if (linkedTaskId !== undefined) keyParts.push(linkedTaskId);

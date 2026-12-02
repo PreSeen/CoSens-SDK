@@ -2,6 +2,7 @@
 
 import base64
 import json
+from contextlib import closing
 from email import policy
 from email.parser import BytesParser
 from zipfile import ZipFile
@@ -10,6 +11,11 @@ import httpx
 import pytest
 
 from cosens.rsi import CloudRSIClient, Conflict, InvalidState, NotFound, RSIClient, RSIError
+
+
+@pytest.fixture(autouse=True)
+def rsi_gateway(monkeypatch):
+    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api")
 
 
 def recording(responses=None):
@@ -37,7 +43,7 @@ def test_default_is_cloud_and_data_dir_selects_local(tmp_path, monkeypatch):
         RSIClient()
 
 
-def test_cloud_api_requires_url_and_versions_environment_and_explicit_prefixes_once(monkeypatch):
+def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch):
     urls = []
 
     def handle(request):
@@ -46,27 +52,61 @@ def test_cloud_api_requires_url_and_versions_environment_and_explicit_prefixes_o
             return httpx.Response(200, json={"url": "https://objects.example/recipe.zip?signature=value"})
         return httpx.Response(200, json={})
 
-    def client(base_url=None):
-        return CloudRSIClient(api_key="k", base_url=base_url, transport=httpx.MockTransport(handle))
+    def client():
+        return CloudRSIClient(api_key="k", transport=httpx.MockTransport(handle))
 
     monkeypatch.delenv("COSENS_RSI_BASE_URL", raising=False)
-    with pytest.raises(ValueError, match="base_url or COSENS_RSI_BASE_URL"):
+    with pytest.raises(ValueError, match="region or COSENS_RSI_BASE_URL"):
         client()
-    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://stage.example/api/")
-    with pytest.raises(ValueError, match="base_url"):
-        client("")
-    client().execution_get("run")
-    client("https://direct.example/").execution_get("run")
-    client("https://stage.example/mounted/").execution_get("run")
-    client("https://stage.example/mounted/v1/").recipe_download("recipe_1", recipe_version_id="version_1")
+    for gateway in (
+        "https://stage.example/api/", "https://stage.example/api/v1/", "https://direct.example/",
+        "https://stage.example/mounted/v1/",
+    ):
+        monkeypatch.setenv("COSENS_RSI_BASE_URL", gateway)
+        with closing(client()) as service:
+            service.execution_get("run")
+    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://stage.example/mounted/api/rsi/")
+    with closing(client()) as service:
+        service.recipe_download("recipe_1", recipe_version_id="version_1")
     for marker in ("?", "#"):
-        with pytest.raises(ValueError, match="base_url"):
-            client(f"https://stage.example/api{marker}")
+        monkeypatch.setenv("COSENS_RSI_BASE_URL", f"https://stage.example/api{marker}")
+        with pytest.raises(ValueError, match="COSENS_RSI_BASE_URL"):
+            client()
     assert urls == [
-        "https://stage.example/api/v1/executions/run",
-        "https://direct.example/v1/executions/run", "https://stage.example/mounted/v1/executions/run",
-        "https://stage.example/mounted/v1/recipes/recipe_1/versions/version_1/download-url",
+        "https://stage.example/api/rsi/executions/run",
+        "https://stage.example/api/rsi/executions/run", "https://direct.example/api/rsi/executions/run",
+        "https://stage.example/mounted/api/rsi/executions/run",
+        "https://stage.example/mounted/api/rsi/recipes/recipe_1/versions/version_1/download-url",
     ]
+
+
+def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch):
+    urls = []
+
+    def handle(request):
+        urls.append(str(request.url))
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(
+        "cosens.rsi.cloud.CloudRSIClient", lambda **options: CloudRSIClient(transport=transport, **options),
+    )
+    with closing(RSIClient(api_key="k", region="CN")) as client:
+        client.execution_get("run")
+    with closing(CloudRSIClient(api_key="k", region="US", transport=transport)) as client:
+        client.execution_get("run")
+    assert urls == [
+        "https://friday-rsi-cn.stardust-ai.com/api/rsi/executions/run",
+        "https://cosens-rsi.corpintra.cosens.ai/api/rsi/executions/run",
+    ]
+    with pytest.raises(ValueError, match="region must be 'CN' or 'US'"):
+        RSIClient(api_key="k", region="EU")
+    with pytest.raises(ValueError, match="region is for mode='cloud'"):
+        RSIClient(data_dir=tmp_path, region="CN")
+    with pytest.raises(ValueError, match="region.*base_url"):
+        RSIClient(api_key="k", base_url="https://old.example")
+    with pytest.raises(TypeError, match="base_url"):
+        CloudRSIClient(api_key="k", base_url="https://old.example")
 
 
 @pytest.mark.parametrize("input_text", [None, "  按区域汇总。\n输出 weekly.csv。\n"])
@@ -77,7 +117,7 @@ def test_create_uploads_only_declared_evidence(tmp_path, input_text):
     (tmp_path / "RECIPE.md").write_text("Group sales by region.")
     (tmp_path / "unrelated.txt").write_text("stays local")
     transport, seen = recording()
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example/api", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     client.execution_create(
         evidence={
             "context_path": str(tmp_path / "context.txt"),
@@ -91,7 +131,7 @@ def test_create_uploads_only_declared_evidence(tmp_path, input_text):
         recipe_reference={"path": str(tmp_path / "RECIPE.md"), "recipe_id": "recipe_1"},
     )
     request = seen[0]
-    assert (request["method"], request["path"]) == ("POST", "/api/v1/executions")
+    assert (request["method"], request["path"]) == ("POST", "/api/rsi/executions")
     assert request["headers"]["authorization"] == "Bearer k"
     assert request["headers"]["user-agent"].startswith("cosens-sdk-python/")
     body = request["body"]
@@ -124,7 +164,7 @@ def test_create_uploads_only_declared_evidence(tmp_path, input_text):
 @pytest.mark.parametrize("input_text", [None, 42, "", " \t\n", "a\x00b"])
 def test_create_rejects_invalid_input_text_before_upload(tmp_path, input_text):
     transport, seen = recording()
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     evidence = {"context_path": str(tmp_path / "context.txt"), "input_text": input_text}
     with pytest.raises(ValueError, match="input_text"):
         client.execution_create(evidence=evidence, idempotency_key="delivery-1")
@@ -134,7 +174,7 @@ def test_create_rejects_invalid_input_text_before_upload(tmp_path, input_text):
 @pytest.mark.parametrize("input_text", [None, "Summarize by region."])
 def test_append_rejects_input_text_before_upload(tmp_path, input_text):
     transport, seen = recording()
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     evidence = {"context_path": str(tmp_path / "context.txt"), "input_text": input_text}
     with pytest.raises(ValueError, match="input_text requires execution_create"):
         client.execution_append_evidence("e1", evidence=evidence)
@@ -144,10 +184,10 @@ def test_append_rejects_input_text_before_upload(tmp_path, input_text):
 def test_reads_and_queries_map_to_routes():
     rubric = {"id": "rubrics_1", "selected_version": {"id": "b1", "object_id": "rubrics_1"}}
     transport, seen = recording({
-        ("GET", "/api/v1/recipes"): (200, [{"recipe_id": "r1", "status": "active"}]),
-        ("GET", "/api/v1/recipes/r1/versions/v1/rubrics"): (200, rubric),
+        ("GET", "/api/rsi/recipes"): (200, [{"recipe_id": "r1", "status": "active"}]),
+        ("GET", "/api/rsi/recipes/r1/versions/v1/rubrics"): (200, rubric),
     })
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example/api", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     client.execution_get("e/1")
     client.execution_list(query={"execution_ids": ["a", "b"]})
     assert client.recipe_list() == [{"recipe_id": "r1"}]
@@ -158,14 +198,14 @@ def test_reads_and_queries_map_to_routes():
     client.execution_clarification_answer("e1", question_id="q", question_revision=1, answer=["opt"])
     client.recipe_test(execution_id="e1", recipe_id="r1", version_id="v1", rubrics_version_id="b1")
     assert [(s["method"], s["path"]) for s in seen] == [
-        ("GET", "/api/v1/executions/e%2F1"),
-        ("GET", "/api/v1/executions"),
-        ("GET", "/api/v1/recipes"),
-        ("GET", "/api/v1/recipes/r1"),
-        ("GET", "/api/v1/recipes/r1/versions/v1/rubrics"),
-        ("PUT", "/api/v1/recipes/r1/versions/v1/archived"),
-        ("POST", "/api/v1/executions/e1/clarifications"),
-        ("POST", "/api/v1/executions/e1/recipe-tests"),
+        ("GET", "/api/rsi/executions/e%2F1"),
+        ("GET", "/api/rsi/executions"),
+        ("GET", "/api/rsi/recipes"),
+        ("GET", "/api/rsi/recipes/r1"),
+        ("GET", "/api/rsi/recipes/r1/versions/v1/rubrics"),
+        ("PUT", "/api/rsi/recipes/r1/versions/v1/archived"),
+        ("POST", "/api/rsi/executions/e1/clarifications"),
+        ("POST", "/api/rsi/executions/e1/recipe-tests"),
     ]
     assert seen[1]["params"] == {"execution_ids": "a,b"}
     assert seen[3]["params"] == {"version": "active"}
@@ -181,12 +221,12 @@ def test_reads_and_queries_map_to_routes():
 def test_service_errors_keep_their_codes():
     transport, _ = recording(
         {
-            ("GET", "/api/v1/executions/missing"): (404, {"error": {"code": "not_found", "message": "not found"}}),
-            ("POST", "/api/v1/executions/e1/cancel"): (409, {"error": {"code": "conflict", "message": "done"}}),
-            ("GET", "/api/v1/recipes/bad"): (422, {"error": {"code": "invalid_request", "message": "bad version"}}),
+            ("GET", "/api/rsi/executions/missing"): (404, {"error": {"code": "not_found", "message": "not found"}}),
+            ("POST", "/api/rsi/executions/e1/cancel"): (409, {"error": {"code": "conflict", "message": "done"}}),
+            ("GET", "/api/rsi/recipes/bad"): (422, {"error": {"code": "invalid_request", "message": "bad version"}}),
         }
     )
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example/api", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     with pytest.raises(NotFound):
         client.execution_get("missing")
     with pytest.raises(Conflict):
@@ -199,7 +239,7 @@ def test_uploads_over_the_gateway_limit_fail_before_sending(tmp_path):
     (tmp_path / "context.txt").write_text("c")
     (tmp_path / "big.bin").write_bytes(b"\xff" * (8 * 1024 * 1024))
     transport, seen = recording()
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example/api", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     with pytest.raises(ValueError, match="10 MiB"):
         client.execution_create(
             evidence={"context_path": str(tmp_path / "context.txt"), "files": [{"path": str(tmp_path / "big.bin"), "role": "input"}]},
@@ -210,22 +250,22 @@ def test_uploads_over_the_gateway_limit_fail_before_sending(tmp_path):
 
 def test_virtual_user_is_instance_scoped_and_rejected_in_local_mode(tmp_path):
     transport, seen = recording()
-    options = {"api_key": "k", "base_url": "https://rsi.example/api"}
-    a = CloudRSIClient(**options, transport=transport, virtual_user_id="vu_a")
-    b = CloudRSIClient(**options, transport=transport, virtual_user_id="vu_b")
-    ordinary = CloudRSIClient(**options, transport=transport)
+    options = {"api_key": "k", "transport": transport}
+    a = CloudRSIClient(**options, virtual_user_id="vu_a")
+    b = CloudRSIClient(**options, virtual_user_id="vu_b")
+    ordinary = CloudRSIClient(**options)
     a.execution_get("a")
     b.execution_get("b")
     ordinary.execution_get("c")
     assert [r["headers"].get("x-virtual-user-id") for r in seen] == ["vu_a", "vu_b", None]
-    assert isinstance(RSIClient(**options, virtual_user_id="vu_a"), CloudRSIClient)
+    assert isinstance(RSIClient(api_key="k", virtual_user_id="vu_a"), CloudRSIClient)
     with pytest.raises(ValueError):
         RSIClient(data_dir=tmp_path, virtual_user_id="vu_a")
 
 
 def test_recipe_insert_is_not_public_in_either_mode(tmp_path):
     assert not hasattr(RSIClient(data_dir=tmp_path), "recipe_insert")
-    assert not hasattr(CloudRSIClient(api_key="k", base_url="https://rsi.example/api"), "recipe_insert")
+    assert not hasattr(CloudRSIClient(api_key="k"), "recipe_insert")
 
 
 def test_recipes_upsert_uploads_zip_from_path_and_file_uri(tmp_path):
@@ -238,7 +278,7 @@ def test_recipes_upsert_uploads_zip_from_path_and_file_uri(tmp_path):
 
     def handle(request):
         assert request.method == "POST"
-        assert request.url.path == "/api/v1/recipes_upsert"
+        assert request.url.path == "/api/rsi/recipes_upsert"
         assert request.headers["authorization"] == "Bearer k"
         content_type = request.headers["content-type"]
         assert content_type.startswith("multipart/form-data; boundary=")
@@ -253,7 +293,7 @@ def test_recipes_upsert_uploads_zip_from_path_and_file_uri(tmp_path):
         seen.append((parts.get("recipe_id").get_content() if parts else None, request.headers.get("idempotency-key")))
         return httpx.Response(200, json={"recipe_id": "recipe_1", "recipe_version_id": f"version_{len(seen)}"})
 
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example/api", transport=httpx.MockTransport(handle))
+    client = CloudRSIClient(api_key="k", transport=httpx.MockTransport(handle))
     assert client.recipes_upsert(path) == {"recipe_id": "recipe_1", "recipe_version_id": "version_1"}
     assert client.recipes_upsert(path.as_uri(), recipe_id="recipe_1", idempotency_key="update-1") == {
         "recipe_id": "recipe_1", "recipe_version_id": "version_2"
@@ -263,7 +303,7 @@ def test_recipes_upsert_uploads_zip_from_path_and_file_uri(tmp_path):
 
 def test_recipes_upsert_rejects_remote_file_uri_and_over_limit_zip(tmp_path):
     transport, seen = recording()
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example/api", transport=transport)
+    client = CloudRSIClient(api_key="k", transport=transport)
     with pytest.raises(ValueError, match="local path"):
         client.recipes_upsert("file://remote.example/recipe.zip")
     path = tmp_path / "too-large.zip"
@@ -291,7 +331,7 @@ def test_recipe_download_returns_exact_url_and_keeps_service_errors():
             assert "idempotency-key" not in request.headers
             return httpx.Response(200, content=zip_bytes, headers={"Content-Type": "application/zip"})
         assert request.method == "POST"
-        assert request.url.path.startswith("/api/v1/recipes/recipe_1/versions/")
+        assert request.url.path.startswith("/api/rsi/recipes/recipe_1/versions/")
         assert request.headers["authorization"] == "Bearer k"
         assert request.headers["x-virtual-user-id"] == "vu_a"
         if request.url.path.endswith("/version_1/download-url"):
@@ -299,7 +339,7 @@ def test_recipe_download_returns_exact_url_and_keeps_service_errors():
         return httpx.Response(404, json={"error": {"code": "not_found", "message": "missing version"}})
 
     client = CloudRSIClient(
-        api_key="k", base_url="https://rsi.example/api", timeout=7,
+        api_key="k", timeout=7,
         virtual_user_id="vu_a", transport=httpx.MockTransport(handle),
     )
     assert client.recipe_download("recipe_1", recipe_version_id="version_1") == signed
@@ -326,7 +366,7 @@ def test_recipe_download_rejects_invalid_signed_urls(url):
         assert request.method == "POST"
         return httpx.Response(200, json={"url": url})
 
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example", transport=httpx.MockTransport(handle))
+    client = CloudRSIClient(api_key="k", transport=httpx.MockTransport(handle))
     with pytest.raises(RSIError, match="invalid Recipe download URL"):
         client.recipe_download("recipe_1", recipe_version_id="version_1")
     assert calls == ["POST"]
@@ -345,7 +385,7 @@ def test_internal_recipe_zip_download_rejects_redirects_and_oversized_streams(ob
             return httpx.Response(302, headers={"Location": "https://redirect.example/recipe.zip"})
         return httpx.Response(200, stream=httpx.ByteStream(b"x" * (8 * 1024 * 1024 + 1)))
 
-    client = CloudRSIClient(api_key="k", base_url="https://rsi.example", transport=httpx.MockTransport(handle))
+    client = CloudRSIClient(api_key="k", transport=httpx.MockTransport(handle))
     signed = client.recipe_download("recipe_1", recipe_version_id="version_1")
     with pytest.raises(RSIError, match="HTTP 302" if object_status == 302 else "8 MiB") as error:
         client._download_recipe_zip(signed)
@@ -361,7 +401,7 @@ def test_cloud_evidence_forwards_only_an_explicit_creation_time(tmp_path, create
     if created_at is not None:
         evidence["created_at"] = created_at
     transport, seen = recording()
-    client = CloudRSIClient(api_key="fixture", base_url="https://rsi.example", transport=transport)
+    client = CloudRSIClient(api_key="fixture", transport=transport)
     client.execution_create(evidence=evidence, idempotency_key="first")
     client.execution_append_evidence("first", evidence=evidence)
     for request in seen:
@@ -381,7 +421,7 @@ def test_cloud_rejects_invalid_evidence_time_before_sending(tmp_path, created_at
     context.write_text("synthetic input", encoding="utf-8")
     evidence = {"context_path": str(context), "files": [], "created_at": created_at}
     transport, seen = recording()
-    client = CloudRSIClient(api_key="fixture", base_url="https://rsi.example", transport=transport)
+    client = CloudRSIClient(api_key="fixture", transport=transport)
     with pytest.raises(ValueError, match="created_at"):
         client.execution_create(evidence=evidence, idempotency_key="first")
     with pytest.raises(ValueError, match="created_at"):

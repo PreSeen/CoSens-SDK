@@ -15,15 +15,15 @@ Agent 启动 → recover()
 
 ### 云端模式（默认）
 
-TS 可用 `new RSIClient()` 或 `new RSIClient({ mode: "cloud", api_key, base_url })`。Python 可用 `RSIClient()` 或 `RSIClient(mode="cloud", api_key=..., base_url=...)`。
+TS 可用 `new RSIClient({ mode: "cloud", region: "CN" })`，Python 可用 `RSIClient(region="CN")`。无参构造从环境变量读取网关和凭证。
 
 | 参数 | 必填条件 | 类型、默认值和用途 |
 | --- | --- | --- |
 | `mode` | TS 传云端配置对象时必填。Python 选填。 | 取值 `"cloud"`。无参构造默认选择云端。 |
-| `api _key` | 选填。有可用凭证才能发起调用。 | 非空字符串，省略时读取 `COSENS_API_KEY`。 |
-| `base_url` | 未设置 `COSENS_RSI_BASE_URL` 时必填。 | RSI 网关的 API 前缀。显式配置优先，SDK 会为尚未带 `/v1` 的前缀补上该后缀。 |
+| `api_key` | 选填。有可用凭证才能发起调用。 | 非空字符串，省略时读取 `COSENS_API_KEY`。 |
+| `region` | 未设置 `COSENS_RSI_BASE_URL` 时必填。 | `"CN"` 使用 `https://friday-rsi-cn.stardust-ai.com/api/rsi`，`"US"` 使用 `https://cosens-rsi.corpintra.cosens.ai/api/rsi`。省略时读取 `COSENS_RSI_BASE_URL`。SDK 通过网关的 `/api/rsi` 前缀调用 `/executions` 等业务路由。 |
 
-TS 也可以直接 `new CloudClient({ api_key, base_url })`，Python 可以直接构造 `CloudRSIClient(api_key=..., base_url=..., timeout=..., transport=...)`。省略 `api_key` 或 `base_url` 时分别读取 `COSENS_API_KEY` 或 `COSENS_RSI_BASE_URL`，构造客户端时需要有效凭证和 HTTP(S) 网关地址。地址不能包含内嵌凭证、查询参数或锚点。TS 的 `CloudClient` 提供 `request(method, path, options?)`，其中 HTTP 方法 `method` 和相对 API 路径 `path` 必填，`options.body` 和 `options.params` 选填。TS 云端请求超时为 60 秒。Python 的 `timeout` 默认 60 秒，`transport` 默认 `None`，可传自定义 HTTPX transport。
+TS 也可以直接 `new CloudClient({ api_key, region })`，Python 可以直接构造 `CloudRSIClient(api_key=..., region=..., timeout=..., transport=...)`。省略 `api_key` 或 `region` 时分别读取 `COSENS_API_KEY` 或 `COSENS_RSI_BASE_URL`。自定义网关应使用无内嵌凭证、查询参数或锚点的 HTTP(S) 地址。TS 的 `CloudClient` 提供 `request(method, path, options?)`，其中 HTTP 方法 `method` 和相对 API 路径 `path` 必填，`options.body` 和 `options.params` 选填。TS 云端请求超时为 60 秒。Python 的 `timeout` 默认 60 秒，`transport` 默认 `None`，可传自定义 HTTPX transport。
 
 学习由 CoSens 服务端执行。SDK 上传 `evidence` 中列出的文件和选填的 `recipe_reference` 文件，单次编码后 JSON 请求体上限为 10 MiB。
 
@@ -39,7 +39,7 @@ TS 用 `new RSIClient({ data_dir, model_id, api_key, base_url, config })`。Pyth
 | `base_url` | 运行本地 Execution 时必填。 | 支持工具调用的 OpenAI 兼容模型服务地址。 |
 | `config` | 选填。 | 本地运行和 Recipe 云端读写选项。 |
 | `config.headers` | 选填，省略等同 `{}`。 | 本地 SDK 查找、下载和上传云端 Recipe 时使用的 HTTP 请求头，键和值都是字符串。 |
-| `config.rsi_base_url` | 需要访问云端 Recipe 且未设置 `COSENS_RSI_BASE_URL` 时必填。 | RSI 网关的 API 前缀。显式配置优先，SDK 会自动补齐 `/v1`。 |
+| `config.rsi_base_url` | 需要访问云端 Recipe 且未设置 `COSENS_RSI_BASE_URL` 时必填。 | RSI 网关地址。显式配置优先，SDK 会将地址规范为 `/api/rsi` 前缀。 |
 | `config.credential_scope` | 选填。需要在 token 刷新后自动匹配同账号任务时传入。 | 宿主为已认证账号指定的稳定非空标识。同账号刷新 token 时沿用该值，共用 `data_dir` 的不同账号使用不同值。SQLite 保存标识的哈希。 |
 | `config.auto_start` | 选填，默认 `true`。 | 为 `true` 时入队后自动调度 Worker，为 `false` 时由宿主调用 `recover()`。 |
 | `config.max_tokens` | 选填。 | 正整数，限制单次模型调用的输出。省略时由模型服务决定。 |
@@ -231,7 +231,7 @@ recipe_file = (
 
 上一个可用版本保留到编号更高的版本激活。低分或无法评分的新 Recipe 也可以激活，评分留在测试详情中。显式复测仍按 Rubric 判断是否可以发布。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本。
 
-用 `rubrics_get(recipe_id, recipe_version_id=version_id)` 读取指定版本关联的评分标准。云端通过 `GET /v1/recipes/{recipe_id}/versions/{recipe_version_id}/rubrics` 查询。导入的 ZIP 版本若没有评分标准关联，查询返回 `not_found`。
+用 `rubrics_get(recipe_id, recipe_version_id=version_id)` 读取指定版本关联的评分标准。云端通过 `GET /api/rsi/recipes/{recipe_id}/versions/{recipe_version_id}/rubrics` 查询。导入的 ZIP 版本若没有评分标准关联，查询返回 `not_found`。
 
 ### 按 ID 查询 Execution
 

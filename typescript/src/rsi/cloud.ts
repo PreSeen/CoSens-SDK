@@ -16,7 +16,12 @@ import {
   type RubricsContent,
 } from './models.js';
 
-const CLOUD_API_VERSION = '/v1';
+const CLOUD_API_PATH = '/api/rsi';
+const CLOUD_GATEWAYS = {
+  CN: 'https://friday-rsi-cn.stardust-ai.com',
+  US: 'https://cosens-rsi.corpintra.cosens.ai',
+};
+const RECIPE_GATEWAY = Symbol('Recipe cloud gateway');
 /** The CoSens gateway accepts request bodies up to 10 MiB. */
 export const MAX_CLOUD_REQUEST_BYTES = 10 * 1024 * 1024;
 export const MAX_RECIPE_ZIP_BYTES = 8 * 1024 * 1024;
@@ -24,7 +29,7 @@ export const DEFAULT_CLOUD_TIMEOUT_SECONDS = 60;
 
 export type CloudOptions = {
   api_key?: string;
-  base_url?: string;
+  region?: keyof typeof CLOUD_GATEWAYS;
   /** Request timeout in seconds (default 60). */
   timeout?: number;
 } & VirtualUserSelection;
@@ -36,36 +41,54 @@ export type RecipeUpsertOptions = {
 type RecipeUploadFields = Omit<RecipeUpsertOptions, 'rubrics'> & { rubrics?: string };
 export type RecipeUpsertResult = { recipe_id: string; recipe_version_id: string };
 
-type BaseUrlOption = 'base_url' | 'config.rsi_base_url';
+type BaseUrlOption = 'base_url' | 'config.rsi_base_url' | 'COSENS_RSI_BASE_URL';
 
 export function configuredRsiBaseUrl(baseUrl?: string) {
   return baseUrl ?? (process.env.COSENS_RSI_BASE_URL || undefined);
 }
 
-function cloudBase(options: CloudOptions, optionName: BaseUrlOption = 'base_url') {
-  const address = configuredRsiBaseUrl(options.base_url);
+function regionGateway(region: CloudOptions['region']) {
+  if (region === undefined) return;
+  if (typeof region !== 'string' || !Object.hasOwn(CLOUD_GATEWAYS, region))
+    throw new TypeError('region must be CN or US');
+  return CLOUD_GATEWAYS[region];
+}
+
+function cloudBase(address: string | undefined, optionName: BaseUrlOption = 'COSENS_RSI_BASE_URL') {
   if (address === undefined)
-    throw new TypeError(`set ${optionName} or COSENS_RSI_BASE_URL to the RSI gateway URL`);
+    throw new TypeError(optionName === 'COSENS_RSI_BASE_URL'
+      ? 'set region or COSENS_RSI_BASE_URL to select the RSI gateway'
+      : `set ${optionName} or COSENS_RSI_BASE_URL to the RSI gateway URL`);
   const base = URL.parse(address);
   if (!base || !['http:', 'https:'].includes(base.protocol) || base.href !== base.origin + base.pathname)
     throw new TypeError(`${optionName} must be an HTTP(S) address without embedded credentials, query or fragment`);
-  const prefix = base.pathname.replace(/\/+$/, '');
-  base.pathname = prefix.endsWith(CLOUD_API_VERSION) ? prefix : prefix + CLOUD_API_VERSION;
+  const prefix = base.pathname.replace(/\/+$/u, '').replace(/\/(?:api\/rsi|api(?:\/v1)?|v1)$/u, '');
+  base.pathname = prefix + CLOUD_API_PATH;
   return base.href;
 }
 
-export function recipeCloudDestination(options: CloudOptions, sharedHeaders?: Headers, optionName?: BaseUrlOption) {
+export function recipeCloudDestination(
+  options: VirtualUserSelection, sharedHeaders?: Headers, baseUrl?: string, optionName?: BaseUrlOption,
+) {
   return {
-    base_url: cloudBase(options, optionName),
+    base_url: cloudBase(configuredRsiBaseUrl(baseUrl), optionName),
     virtual_user_id: selectedVirtualUser(options) ?? sharedHeaders?.get('X-Virtual-User-Id') ?? null,
   };
 }
 
 export type RecipeCloudDestination = ReturnType<typeof recipeCloudDestination>;
 
-// Older journals recorded the configured prefix before the API version was added.
-export function recipeCloudBaseAliases(baseUrl: string): readonly [string, string] {
-  return [baseUrl, baseUrl.slice(0, -CLOUD_API_VERSION.length)];
+export function createRecipeCloudClient(
+  destination: RecipeCloudDestination, options: CloudOptions, sharedHeaders?: Headers,
+) {
+  const internalOptions = { ...options, [RECIPE_GATEWAY]: destination.base_url };
+  return new CloudClient(internalOptions, sharedHeaders);
+}
+
+// Older journals used either /v1 or the gateway prefix without a version.
+export function recipeCloudBaseAliases(baseUrl: string) {
+  const mount = baseUrl.slice(0, -CLOUD_API_PATH.length);
+  return [baseUrl, `${mount}/api/v1`, `${mount}/api`, `${mount}/v1`, mount];
 }
 
 export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, current: RecipeCloudDestination) {
@@ -208,7 +231,10 @@ export class CloudClient {
   readonly #headers: Headers;
   readonly #timeoutMs: number;
 
-  constructor(options: CloudOptions = {}, sharedHeaders?: Headers) {
+  constructor(options?: CloudOptions, sharedHeaders?: Headers);
+  constructor(options: CloudOptions & { [RECIPE_GATEWAY]?: string } = {}, sharedHeaders?: Headers) {
+    if ('base_url' in options)
+      throw new TypeError('base_url has been removed from cloud options. Select a gateway with region.');
     this.#headers = new Headers(sharedHeaders);
     if (this.#headers.keys().next().done) {
       const key = options.api_key ?? process.env.COSENS_API_KEY;
@@ -226,7 +252,7 @@ export class CloudClient {
     if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0)
       throw new TypeError('timeout must be a positive number of seconds');
     this.#timeoutMs = timeout * 1000;
-    this.#base = cloudBase(options);
+    this.#base = options[RECIPE_GATEWAY] ?? cloudBase(regionGateway(options.region) ?? configuredRsiBaseUrl());
   }
 
   async request(
@@ -247,9 +273,8 @@ export class CloudClient {
       throw new TypeError(
         'upload exceeds the 10 MiB cloud request limit; send fewer or smaller files, or use local mode',
       );
-    // Backend metadata can contain paths relative to its own /v1 mount.
-    const route = path === CLOUD_API_VERSION || path.startsWith(`${CLOUD_API_VERSION}/`)
-      ? path.slice(CLOUD_API_VERSION.length) : path;
+    // Accept routes relative to the API and paths carrying the current or legacy prefix.
+    const route = path.replace(/^\/(?:api\/rsi|v1)(?=\/|$)/u, '');
     const url = new URL(this.#base + route);
     for (const [key, value] of Object.entries(params ?? {}))
       url.searchParams.set(key, value);
