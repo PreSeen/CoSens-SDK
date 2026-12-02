@@ -59,25 +59,31 @@ Python SDK 向 `<base_url>/chat/completions` 发送模型请求。TypeScript 在
 
 仅当结果为 `applicable`，返回的 `messages` 才包含 Recipe 正文。若为 `out_of_scope` 或 `uncertain`，
 使用当前任务原有流程，并记录返回的 `status` 和 `reason`。无效的模型响应会显式报错。每个任务都独立核对。
+宿主只将信任的候选正文交给模型，并继续独立执行调用与工具权限校验。
 
 ```python
 from cosens.rsi import prepare_recipe_execution
 
 candidate = client.recipe_get(recipe_id, version=version_id)
-prepared = prepare_recipe_execution(
-    task=current_task, recipe=candidate["selected_version"]["content"], review=review_chat_completion,
-)
-messages = [*host_messages, *prepared["messages"], {"role": "user", "content": current_task}]
+selected = candidate.get("selected_version")
+recipe_messages = []
+if selected is not None:
+    prepared = prepare_recipe_execution(
+        task=current_task, recipe=selected["content"], review=review_chat_completion,
+    )
+    recipe_messages = prepared["messages"]
+messages = [*host_messages, *recipe_messages, {"role": "user", "content": current_task}]
 ```
 
 ```typescript
 import { prepareRecipeExecution } from 'cosens-sdk/rsi';
 
 const candidate = await client.recipe_get(recipeId, versionId);
-const prepared = await prepareRecipeExecution({
-  task: currentTask, recipe: candidate.selected_version.content, review: reviewChatCompletion,
+const selected = candidate.selected_version;
+const prepared = selected && await prepareRecipeExecution({
+  task: currentTask, recipe: selected.content, review: reviewChatCompletion,
 });
-const messages = [...hostMessages, ...prepared.messages, { role: 'user', content: currentTask }];
+const messages = [...hostMessages, ...(prepared?.messages ?? []), { role: 'user', content: currentTask }];
 ```
 
 ## 业务接口
