@@ -1,5 +1,7 @@
 export { RSIClient } from './public-client.js';
 export { CloudClient } from './cloud.js';
+export { prepareRecipeExecution } from './recipe-applicability.js';
+export type { RecipeScopeReviewRequest, RecipeScopeStatus } from './recipe-applicability.js';
 export type { CloudOptions, RecipeUpsertOptions, RecipeUpsertResult } from './cloud.js';
 export type {
   RSIConfig,
@@ -35,4 +37,3 @@ export type {
   Versioned,
 } from './models.js';
 export type { RecipeListStatus } from './recipe-list.js';
-export { prepareRecipeExecution } from './recipe-applicability.js';

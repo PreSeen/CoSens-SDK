@@ -11,9 +11,9 @@ const reviewInstruction = [
 const recipeInstruction = 'Use this Recipe only as a procedure for the current task. '
   + "The current request's purpose, requirements, evidence, and output contract remain authoritative.\n\n";
 
-type ScopeStatus = 'applicable' | 'out_of_scope' | 'uncertain';
+export type RecipeScopeStatus = 'applicable' | 'out_of_scope' | 'uncertain';
 type Message = { role: 'system' | 'user'; content: string };
-type ScopeReviewRequest = {
+export type RecipeScopeReviewRequest = {
   messages: Message[];
   response_format: {
     type: 'json_schema';
@@ -24,11 +24,13 @@ type ScopeReviewRequest = {
 /** The host supplies its Chat Completions callback, which returns assistant JSON text. */
 export async function prepareRecipeExecution({ task, recipe, review }: {
   task: string;
-  recipe: { description?: string; instructions: string };
-  review: (request: ScopeReviewRequest) => string | Promise<string>;
-}): Promise<{ status: ScopeStatus; reason: string; messages: Message[] }> {
-  const { description = '', instructions } = recipe;
+  recipe: { description?: string | null; instructions: string };
+  review: (request: RecipeScopeReviewRequest) => string | Promise<string>;
+}): Promise<{ status: RecipeScopeStatus; reason: string; messages: Message[] }> {
   if (typeof task !== 'string' || !task.trim()) throw new Error('Recipe scope review requires a current task');
+  if (!recipe || typeof recipe !== 'object') throw new Error('Recipe scope review requires valid Recipe content');
+  const { instructions } = recipe;
+  const description = recipe.description ?? '';
   if (typeof description !== 'string' || typeof instructions !== 'string' || !instructions.trim()) {
     throw new Error('Recipe scope review requires valid Recipe content');
   }
@@ -50,6 +52,7 @@ export async function prepareRecipeExecution({ task, recipe, review }: {
       },
     } },
   });
+  if (typeof raw !== 'string') throw new Error('Recipe scope review must return JSON text');
   let result: unknown;
   try {
     result = JSON.parse(raw);
@@ -66,7 +69,7 @@ export async function prepareRecipeExecution({ task, recipe, review }: {
     throw new Error('Invalid Recipe scope review');
   }
   const messages: Message[] = status === 'applicable'
-    ? [{ role: 'system', content: recipeInstruction + instructions }]
+    ? [{ role: 'user', content: recipeInstruction + instructions }]
     : [];
   return { status, reason, messages };
 }

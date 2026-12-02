@@ -4,6 +4,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Unreleased
 
+- Python and TypeScript hosts can check a learned Recipe's applicability to the current task before passing its procedure to the executor.
 - Python service workers can request metadata for the `read_evidence` text ranges the feedback model received. Each receipt binds the page hashes to the accepted feedback result.
 - Python emits feedback receipts only after the feedback operation completes successfully. TypeScript local execution inputs reject the cloud-only `created_at` evidence field.
 - Python and TypeScript cloud execution creation and evidence append accept an optional original evidence time in `created_at` and reject ambiguous dates or times without a timezone.

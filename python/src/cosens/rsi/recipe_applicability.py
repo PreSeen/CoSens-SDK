@@ -37,10 +37,14 @@ def prepare_recipe_execution(
     The host supplies a Chat Completions callback returning the assistant's JSON text.
     Only an applicable result carries Recipe instructions. Invalid reviews raise ValueError.
     """
-    instructions = recipe.get("instructions")
-    description = recipe.get("description", "")
     if not isinstance(task, str) or not task.strip():
         raise ValueError("Recipe scope review requires a current task")
+    if not isinstance(recipe, Mapping):
+        raise ValueError("Recipe scope review requires valid Recipe content")
+    instructions = recipe.get("instructions")
+    description = recipe.get("description")
+    if description is None:
+        description = ""
     if not isinstance(instructions, str) or not instructions.strip() or not isinstance(description, str):
         raise ValueError("Recipe scope review requires valid Recipe content")
 
@@ -55,6 +59,8 @@ def prepare_recipe_execution(
             "name": "recipe_applicability", "strict": True, "schema": _ScopeReview.model_json_schema(),
         }},
     })
+    if not isinstance(raw, str):
+        raise ValueError("Recipe scope review must return JSON text")
     try:
         assessment = _ScopeReview.model_validate_json(raw, strict=True)
     except ValidationError as exc:
@@ -64,5 +70,5 @@ def prepare_recipe_execution(
 
     messages = []
     if assessment.status == "applicable":
-        messages.append({"role": "system", "content": _RECIPE_INSTRUCTION + instructions})
+        messages.append({"role": "user", "content": _RECIPE_INSTRUCTION + instructions})
     return {"status": assessment.status, "reason": assessment.reason, "messages": messages}

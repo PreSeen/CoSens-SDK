@@ -20,6 +20,7 @@ for (const status of ['applicable', 'out_of_scope', 'uncertain']) {
     assert.equal(prepared.status, status);
     if (status === 'applicable') {
       assert.equal(prepared.messages.length, 1);
+      assert.equal(prepared.messages[0].role, 'user');
       assert.ok(prepared.messages[0].content.includes(recipe.instructions));
     } else {
       assert.deepEqual(prepared.messages, []);
@@ -33,4 +34,16 @@ test('recipe execution context rejects an invalid review', async () => {
     recipe,
     review: async () => '{"status":"applicable","reason":" "}',
   }), /scope review/i);
+});
+
+test('recipe scope review supports a missing description', async () => {
+  const result = await prepareRecipeExecution({
+    task: 'Draft',
+    recipe: { ...recipe, description: null },
+    review: ({ messages }) => {
+      assert.equal(JSON.parse(messages[1].content).recipe.description, '');
+      return '{"status":"uncertain","reason":"Scope not established"}';
+    },
+  });
+  assert.deepEqual(result.messages, []);
 });

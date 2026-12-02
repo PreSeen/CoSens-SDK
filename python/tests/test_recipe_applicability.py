@@ -24,6 +24,7 @@ def test_recipe_is_included_only_after_positive_scope_review(status):
     assert json.loads(seen[0]["messages"][1]["content"]) == {"task": "Prepare the audited handover.", "recipe": RECIPE}
     if status == "applicable":
         assert len(prepared["messages"]) == 1
+        assert prepared["messages"][0]["role"] == "user"
         assert RECIPE["instructions"] in prepared["messages"][0]["content"]
     else:
         assert prepared["messages"] == []
@@ -31,8 +32,19 @@ def test_recipe_is_included_only_after_positive_scope_review(status):
 
 @pytest.mark.parametrize("output", [
     "true", '{"status":"applicable","reason":" "}', '{"status":"maybe","reason":"unclear"}',
-    '{"status":"applicable","reason":"reason","instructions":"surprise"}',
+    '{"status":"applicable","reason":"reason","instructions":"surprise"}', None, {"status": "applicable"},
 ])
 def test_recipe_review_rejects_invalid_output(output):
     with pytest.raises(ValueError):
         prepare_recipe_execution(task="Draft", recipe=RECIPE, review=lambda _: output)
+
+
+def test_missing_description_is_allowed_and_invalid_recipe_is_rejected():
+    def review(request):
+        assert json.loads(request["messages"][1]["content"])["recipe"]["description"] == ""
+        return '{"status":"uncertain","reason":"Scope not established"}'
+
+    prepared = prepare_recipe_execution(task="Draft", recipe={**RECIPE, "description": None}, review=review)
+    assert prepared["messages"] == []
+    with pytest.raises(ValueError, match="Recipe content"):
+        prepare_recipe_execution(task="Draft", recipe=None, review=review)
