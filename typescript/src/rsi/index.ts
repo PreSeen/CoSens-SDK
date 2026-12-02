@@ -35,3 +35,4 @@ export type {
   Versioned,
 } from './models.js';
 export type { RecipeListStatus } from './recipe-list.js';
+export { prepareRecipeExecution } from './recipe-applicability.js';

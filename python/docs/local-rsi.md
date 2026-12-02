@@ -4,7 +4,7 @@
 
 ```text
 Agent 启动 → recover()
-任务开始 → recipe_list() → Agent 选择可用版本 → recipe_get(recipe_id, version_id)
+任务开始 → recipe_list() → 读取候选版本 → recipe_get(recipe_id, version_id) → 判断适用范围 → 执行
 交付确认 → execution_create（上下文和文件）
 查看任务卡片 → task_list() → task_get(task_id)
 新 Recipe 生成并回放 → SDK 激活本地版本
@@ -50,6 +50,35 @@ Python SDK 向 `<base_url>/chat/completions` 发送模型请求。TypeScript 在
 两版 SDK 使用 `Authorization: Bearer <api_key>`、`Content-Type: application/json` 和 SDK 的 `User-Agent`。模型 Key 只在 Client 和 Worker 进程使用，SQLite 只保存匹配标识。
 
 更换模型 Key 后，用原 `data_dir` 和 `config.credential_scope`、新的 `api_key` 创建 Client，再调用 `recover()`。Worker 接手时使用本次 Client 的模型、地址、凭证、超时和输出预算。历史上依赖 `RSI_MODEL_API_KEY` 的执行仍可通过原环境变量恢复。TS 可通过 `RSI_NODE_EXECUTABLE` 指定 Worker 的 Node 可执行文件。
+
+## 执行前核对 Recipe 适用范围
+
+`recipe_get()` 返回候选版本。Python 宿主可用 `cosens.rsi.prepare_recipe_execution`，TypeScript 宿主可用
+`cosens-sdk/rsi` 的 `prepareRecipeExecution`，对当前任务和 `selected_version.content` 做一次适用范围核对。
+宿主提供 Chat Completions 回调，补充模型和生成参数，并返回 assistant 的 JSON 正文。
+
+仅当结果为 `applicable`，返回的 `messages` 才包含 Recipe 正文。若为 `out_of_scope` 或 `uncertain`，
+使用当前任务原有流程，并记录返回的 `status` 和 `reason`。无效的模型响应会显式报错。每个任务都独立核对。
+
+```python
+from cosens.rsi import prepare_recipe_execution
+
+candidate = client.recipe_get(recipe_id, version=version_id)
+prepared = prepare_recipe_execution(
+    task=current_task, recipe=candidate["selected_version"]["content"], review=review_chat_completion,
+)
+messages = [*host_messages, *prepared["messages"], {"role": "user", "content": current_task}]
+```
+
+```typescript
+import { prepareRecipeExecution } from 'cosens-sdk/rsi';
+
+const candidate = await client.recipe_get(recipeId, versionId);
+const prepared = await prepareRecipeExecution({
+  task: currentTask, recipe: candidate.selected_version.content, review: reviewChatCompletion,
+});
+const messages = [...hostMessages, ...prepared.messages, { role: 'user', content: currentTask }];
+```
 
 ## 业务接口
 

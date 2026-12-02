@@ -4,4 +4,6 @@ from .client import RSIClient
 from .cloud import CloudRSIClient
 from .models import Conflict, InvalidState, NotFound, RSIError
 
-__all__ = ["CloudRSIClient", "Conflict", "InvalidState", "NotFound", "RSIClient", "RSIError"]
+from .recipe_applicability import prepare_recipe_execution
+
+__all__ = ["CloudRSIClient", "Conflict", "InvalidState", "NotFound", "RSIClient", "RSIError", "prepare_recipe_execution"]
