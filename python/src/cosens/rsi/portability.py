@@ -21,10 +21,10 @@ class LearningLiterals:
             if filename_patterns else None
         )
         self.ids = set()
-        paths = set()
+        self.paths = set()
         self.rows = set()
         for file in files:
-            paths.update((file["path"], file["snapshot"]))
+            self.paths.update((file["path"], file["snapshot"]))
             if Path(file["path"]).suffix.lower() not in {".csv", ".tsv"}:
                 continue
             try:
@@ -38,7 +38,6 @@ class LearningLiterals:
                     key = re.split(r"[,\t]", line, maxsplit=1)[0].strip().strip('"')
                     if _RECORD_ID.fullmatch(key):
                         self.ids.add(key.lower())
-        self.paths = re.compile("|".join(re.escape(path) for path in sorted(paths))) if paths else None
 
     @staticmethod
     def normalize_row(row):
@@ -46,7 +45,9 @@ class LearningLiterals:
 
     def found_in(self, fields, *, check_csv_rows=True):
         for field in fields:
-            if _MATERIAL_LOCATOR.search(field) or (self.paths and self.paths.search(field)):
+            if _MATERIAL_LOCATOR.search(field) or any(
+                path in field for path in self.paths
+            ):
                 return True
             if self.filenames and self.filenames.search(field):
                 return True
