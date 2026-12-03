@@ -1662,6 +1662,35 @@ def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     assert client.recipe_list(query={"recipe_ids": recipe_ids}) == expected
 
 
+def test_recipe_retries_copied_csv_example_with_field_specific_feedback(client, tmp_path):
+    context = tmp_path / "context.md"
+    context.write_text("Learn how to total quantities by item.")
+    sample = tmp_path / "inventory.csv"
+    sample.write_text("item,quantity\napple,2\npear,1\napple,3\n")
+    evidence = client.material_create(manifest={
+        "context_path": str(context),
+        "files": [{"path": str(sample), "role": "input"}],
+    })
+    execution = run(client, evidence["id"])
+
+    class ExampleCopyingRuntime(FileRuntime):
+        def generate(self, context, files, trace_path):
+            candidate = super().generate(context, files, trace_path)
+            feedback = context.get("portability_feedback", "")
+            assert "apple,2" not in feedback
+            if "instructions" not in feedback or "worked examples" not in feedback:
+                candidate["instructions"] += "\nWorked example: apple,2; pear,1; apple,3."
+            return candidate
+
+    client.run_pending(runtime=ExampleCopyingRuntime())
+
+    completed = client.execution_get(execution["id"])
+    assert completed["status"] == "completed", completed.get("error")
+    assert completed["result"]["published"]
+    content = client.store.version(completed["recipe_id"], completed["recipe_version_id"])["content"]
+    assert content["instructions"] == "Write 42 into answer.txt"
+
+
 def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(client, tmp_path):
     from cosens.rsi.engine import Engine
     from cosens.rsi.worker import drain

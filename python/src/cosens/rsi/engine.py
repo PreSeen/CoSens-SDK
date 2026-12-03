@@ -15,7 +15,12 @@ from .models import (
     RecipeContent,
     parse_stored_rubrics,
 )
-from .portability import LearningLiterals, recipe_rule_text, rubric_rule_text
+from .portability import (
+    LearningLiterals,
+    recipe_rule_fields,
+    recipe_rule_text,
+    rubric_rule_text,
+)
 from .recipe_package import (
     describe_recipe_resources,
     read_recipe_version_resources,
@@ -326,13 +331,21 @@ class Engine:
                 raise ModelOutputError(
                     "Recipe resources exceed the configured file limits"
                 )
-            if not literals.found_in(recipe_rule_text(content)):
+            blocked_fields = [
+                name
+                for name, value in recipe_rule_fields(content)
+                if literals.found_in((value,))
+            ]
+            if not blocked_fields:
                 break
             if attempt == 2:
                 raise ModelOutputError("Recipe rules contain learning-only literals")
             context["portability_feedback"] = (
-                "Rewrite the Recipe as reusable rules for any future input. "
-                "Express the procedure without copying details or references specific to past executions. Refer to input roles instead of naming learning source files."
+                f"The previous submission copied learning-only material into {', '.join(blocked_fields)}. "
+                "Remove case-specific records and references from those fields, including worked examples, "
+                "sample rows, and expected outputs copied from the evidence. Use placeholders for input "
+                "and output formats, and refer to input roles instead of evidence filenames. "
+                "Keep the general procedure and fixed requirements."
             )
         version = self.store.publish_candidate(
             self.execution_id,

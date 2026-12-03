@@ -589,6 +589,8 @@ class ChatRuntime:
             "Distinguish required execution methods from incidental tools used in a prior execution. Leave the choice of method open when the requirements permit it. "
             "Parameterize details supplied at execution time. A future executor must be able to apply the Recipe using the inputs available to that execution. "
             "Abstract evidence into rules and applicability conditions without copying case-specific details, evidence references or secrets. "
+            "Use placeholders to show input or output formats. Omit worked examples, sample rows and expected outputs taken from learning evidence. "
+            "When context.portability_feedback is present, revise the identified fields before submitting the complete Recipe. "
             "Treat uncertain causes as hypotheses and use conditional checks where the evidence supports them."
             + bundle_instruction,
         )
