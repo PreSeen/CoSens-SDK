@@ -5,6 +5,10 @@ export function cloudRegionOptions() {
   new CloudClient({ region: 'CN-dev' });
   new RSIClient({ mode: 'cloud', region: 'CN' });
   new RSIClient({ mode: 'cloud', region: 'CN-dev' });
+  new RSIClient({ data_dir: 'test', region: 'US' });
+  new RSIClient({
+    data_dir: 'test', region: 'CN-dev', model_id: 'model', api_key: 'key', base_url: 'https://model.example',
+  });
 
   // @ts-expect-error Cloud options use region for gateway selection.
   new CloudClient({ base_url: 'https://gateway.example' });
@@ -14,6 +18,6 @@ export function cloudRegionOptions() {
   new RSIClient({ mode: 'cloud', region: 'EU' });
   // @ts-expect-error Region names are case-sensitive.
   new CloudClient({ region: 'cn-dev' });
-  // @ts-expect-error Region applies to cloud clients.
-  new RSIClient({ data_dir: 'test', region: 'US' });
+  // @ts-expect-error Local clients use the same case-sensitive regions.
+  new RSIClient({ data_dir: 'test', region: 'cn-dev' });
 }

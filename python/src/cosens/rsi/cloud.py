@@ -145,15 +145,23 @@ def _validate_virtual_user_id(value):
         raise ValueError("virtual_user_id must be a nonempty header value")
 
 
-def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None, required=True):
-    if region is not None and (not isinstance(region, str) or region not in _REGION_GATEWAYS):
+def _region_gateway(region: Region | None) -> str | None:
+    if region is None:
+        return None
+    if not isinstance(region, str) or region not in _REGION_GATEWAYS:
         raise ValueError("region must be 'CN', 'CN-dev', or 'US'")
+    return _REGION_GATEWAYS[region]
+
+
+def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None, required=True):
+    gateway = _region_gateway(region)
     if base_url is None:
-        base_url = _REGION_GATEWAYS[region] if region is not None else os.environ.get("COSENS_RSI_BASE_URL") or None
+        base_url = gateway or os.environ.get("COSENS_RSI_BASE_URL") or None
     if base_url is None:
         if not required:
             return None
-        raise ValueError(f"set {option or 'region'} or COSENS_RSI_BASE_URL for the RSI gateway")
+        options = f"{option}, region, or COSENS_RSI_BASE_URL" if option else "region or COSENS_RSI_BASE_URL"
+        raise ValueError(f"set {options} for the RSI gateway")
     url = httpx.URL(base_url)
     value = str(url)
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or "?" in value or "#" in value:

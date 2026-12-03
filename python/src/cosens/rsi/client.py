@@ -15,7 +15,7 @@ from pydantic import (
 
 from . import task
 from ._queue_client import RSIClient as QueueClient
-from .cloud import Region
+from .cloud import Region, _region_gateway
 from .model_headers import (
     bind_model_headers,
     credential_scope_id,
@@ -81,7 +81,8 @@ class RSIClient:
 
     `RSIClient(region="CN")` selects the CN gateway and uses `COSENS_API_KEY`.
     `RSIClient(data_dir=..., model_id=..., api_key=..., base_url=...)` runs
-    the local Worker with your own model. Local Recipe reads include a
+    the local Worker with your own model. Set `region` to select the gateway
+    for local Recipe uploads and downloads. Local Recipe reads include a
     storage_path relative to data_dir.
     """
 
@@ -103,8 +104,6 @@ class RSIClient:
             raise ValueError("mode must be 'cloud' or 'local'")
         if virtual_user_id is not None:
             raise ValueError("virtual_user_id is for mode='cloud'")
-        if region is not None:
-            raise ValueError("region is for mode='cloud'")
         if data_dir is None:
             raise ValueError("mode='local' needs data_dir")
         return super().__new__(cls)
@@ -116,6 +115,7 @@ class RSIClient:
         api_key=None, base_url=None, virtual_user_id=None, region: Region | None = None,
     ):
         settings = LocalOptions.model_validate(config if config is not None else {})
+        region_gateway = _region_gateway(region)
         endpoint_requested = any(value is not None for value in (model_id, api_key, base_url))
         worker_settings = settings.model_fields_set - {"headers", "rsi_base_url"}
         endpoint = (
@@ -135,7 +135,7 @@ class RSIClient:
             else None
         )
         self._upload_headers = normalize_request_headers(settings.headers)
-        self._rsi_base_url = settings.rsi_base_url
+        self._rsi_base_url = settings.rsi_base_url or region_gateway
         self._queue = QueueClient(
             data_dir=data_dir,
             config={

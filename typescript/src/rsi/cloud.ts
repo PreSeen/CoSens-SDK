@@ -2,6 +2,7 @@ import { openAsBlob } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.js';
 import { USER_AGENT } from './chat-completions.js';
 import {
@@ -22,6 +23,11 @@ const CLOUD_GATEWAYS = {
   'CN-dev': 'https://friday-memeory-dev.rosettalab.top',
   US: 'https://cosens-rsi.corpintra.cosens.ai',
 };
+const REGION_ERROR = 'region must be CN, CN-dev or US';
+export const regionBaseUrl = z.enum(
+  Object.keys(CLOUD_GATEWAYS) as (keyof typeof CLOUD_GATEWAYS)[],
+  REGION_ERROR,
+).transform((region) => CLOUD_GATEWAYS[region]);
 const RECIPE_GATEWAY = Symbol('Recipe cloud gateway');
 /** The CoSens gateway accepts request bodies up to 10 MiB. */
 export const MAX_CLOUD_REQUEST_BYTES = 10 * 1024 * 1024;
@@ -30,7 +36,7 @@ export const DEFAULT_CLOUD_TIMEOUT_SECONDS = 60;
 
 export type CloudOptions = {
   api_key?: string;
-  region?: keyof typeof CLOUD_GATEWAYS;
+  region?: z.input<typeof regionBaseUrl>;
   /** Request timeout in seconds (default 60). */
   timeout?: number;
 } & VirtualUserSelection;
@@ -50,16 +56,20 @@ export function configuredRsiBaseUrl(baseUrl?: string) {
 
 function regionGateway(region: CloudOptions['region']) {
   if (region === undefined) return;
-  if (typeof region !== 'string' || !Object.hasOwn(CLOUD_GATEWAYS, region))
-    throw new TypeError('region must be CN, CN-dev or US');
-  return CLOUD_GATEWAYS[region];
+  const result = regionBaseUrl.safeParse(region);
+  if (!result.success) throw new TypeError(REGION_ERROR);
+  return result.data;
 }
 
 function cloudBase(address: string | undefined, optionName: BaseUrlOption = 'COSENS_RSI_BASE_URL') {
-  if (address === undefined)
-    throw new TypeError(optionName === 'COSENS_RSI_BASE_URL'
-      ? 'set region or COSENS_RSI_BASE_URL to select the RSI gateway'
-      : `set ${optionName} or COSENS_RSI_BASE_URL to the RSI gateway URL`);
+  if (address === undefined) {
+    const options = {
+      COSENS_RSI_BASE_URL: 'region or COSENS_RSI_BASE_URL',
+      'config.rsi_base_url': 'config.rsi_base_url, region or COSENS_RSI_BASE_URL',
+      base_url: 'base_url or COSENS_RSI_BASE_URL',
+    };
+    throw new TypeError(`set ${options[optionName]} to select the RSI gateway`);
+  }
   const base = URL.parse(address);
   if (!base || !['http:', 'https:'].includes(base.protocol) || base.href !== base.origin + base.pathname)
     throw new TypeError(`${optionName} must be an HTTP(S) address without embedded credentials, query or fragment`);

@@ -21,7 +21,7 @@ NEXT_VERSION = "version_official_next"
 MARKDOWN = "---\nname: Confirm balances\ndescription: Verify the balance\n---\n\nUse the published baseline.\n"
 
 
-def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None):
+def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None, region=None):
     context = tmp_path / "context.txt"
     context.write_text("Check the balance.")
     payload = tmp_path / "payload"
@@ -39,7 +39,7 @@ def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None):
     }
     client = RSIClient(
         data_dir=tmp_path / "local", model_id="local-model", api_key="fixture-model-key",
-        base_url="https://model.example/v1", config=options,
+        base_url="https://model.example/v1", config=options, region=region,
     )
     request = {
         "evidence": {"context_path": str(context), "files": []},
@@ -50,7 +50,7 @@ def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None):
 
 
 def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published="published", sha256=None,
-           authorization="Bearer fixture-cloud-token", metadata_barrier=None):
+           authorization="Bearer fixture-cloud-token", metadata_barrier=None, host="rsi.example"):
     calls = []
     signed = f"https://objects.example/{selected}.zip?signature=fixture"
 
@@ -61,7 +61,7 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
             assert "Authorization" not in request.headers
             return httpx.Response(200, content=archive)
         assert request.headers["Authorization"] == authorization
-        assert request.url.host == "rsi.example"
+        assert request.url.host == host
         if request.url.path == f"/api/rsi/recipes/{RECIPE}/versions/{selected}/download-url":
             assert request.method == "POST"
             return httpx.Response(200, json={"url": signed})
@@ -94,11 +94,18 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
     return calls
 
 
-def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(tmp_path, monkeypatch):
-    rsi_base_url = "https://rsi.example/api/v1/"
-    client, request, archive = _setup(tmp_path, monkeypatch, rsi_base_url=rsi_base_url)
+@pytest.mark.parametrize(("region", "rsi_base_url", "host"), [
+    ("CN", None, "friday-rsi-cn.stardust-ai.com"),
+    ("CN-dev", None, "friday-memeory-dev.rosettalab.top"),
+    ("US", None, "cosens-rsi.corpintra.cosens.ai"),
+    ("CN", "https://rsi.example/api/v1/", "rsi.example"),
+])
+def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(
+    tmp_path, monkeypatch, region, rsi_base_url, host,
+):
+    client, request, archive = _setup(tmp_path, monkeypatch, rsi_base_url=rsi_base_url, region=region)
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://ignored.example/api")
-    calls = _cloud(monkeypatch, archive)
+    calls = _cloud(monkeypatch, archive, host=host)
     created = client.execution_create(**request)
     assert created["recipe_id"] == RECIPE
     assert [(method, selector) for method, _, selector in calls] == [("GET", "active"), ("POST", None), ("GET", None)]
@@ -112,7 +119,9 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(tmp_pat
     assert (directory / "helpers" / "snippet.txt").read_text() == "supporting data"
     assert Path(next(file["path"] for file in created["evidence"] if file["role"] == "recipe")).read_text() == MARKDOWN
     assert client.execution_create(**request)["id"] == created["id"]
-    with closing(cloud.CloudRSIClient(_gateway_url=rsi_base_url, _shared_headers=client._upload_headers)) as service:
+    with closing(cloud.CloudRSIClient(
+        region=region, _gateway_url=rsi_base_url, _shared_headers=client._upload_headers,
+    )) as service:
         with pytest.raises(InvalidState, match="already published"):
             upload_recipe(store, service, "already-published.zip", archive, RECIPE, VERSION, None)
 
@@ -142,7 +151,11 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(tmp_pat
             "test": {"status": "failed", "score": 0}, "rubrics_version_id": "version_rubrics",
         }, freeze_task_artifact=True, publish_generated_recipe=True,
     )
-    assert client.recipes_upsert(execution_id, idempotency_key="publish-update") == {
+    publisher = RSIClient(
+        data_dir=client.data_dir, region=region,
+        config={"rsi_base_url": rsi_base_url, "headers": client._upload_headers},
+    )
+    assert publisher.recipes_upsert(execution_id, idempotency_key="publish-update") == {
         "recipe_id": RECIPE, "recipe_version_id": NEXT_VERSION,
     }
 
@@ -275,6 +288,6 @@ def test_missing_local_recipe_requires_rsi_gateway(tmp_path, monkeypatch):
     monkeypatch.delenv("COSENS_RSI_BASE_URL")
     monkeypatch.setattr(cloud, "CloudRSIClient", lambda **_: pytest.fail("unexpected cloud request"))
 
-    with pytest.raises(ValueError, match=r"config\.rsi_base_url or COSENS_RSI_BASE_URL"):
+    with pytest.raises(ValueError, match=r"config\.rsi_base_url, region, or COSENS_RSI_BASE_URL"):
         client.execution_create(**request)
     assert client.task_list() == []

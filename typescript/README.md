@@ -26,13 +26,14 @@ Use `region: 'CN'` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region:
 
 To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the constructor. GPT-6.2 Sol and Astra use Responses for tool calls. A `base_url` ending in `/responses` also selects that protocol for a custom model ID. Other model configurations use Chat Completions with tool calls. For an upstream HTTP error, `execution_get()` can expose the provider's error code, type, parameter, and request ID in `error.upstream_error`.
 
-Local clients use `config.rsi_base_url` or `COSENS_RSI_BASE_URL` for Recipe uploads and downloads of missing published Recipes. Use `config.headers` for gateway authentication. Local reads and updates with a cached Recipe require no gateway address. Use `recipe_reference.recipe_version_id` to pin the baseline of an update. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
+For Recipe uploads and downloads of missing published Recipes, local clients select the gateway from `config.rsi_base_url`, the top-level `region` (`CN`, `CN-dev`, or `US`), or `COSENS_RSI_BASE_URL`, in that order. Use `config.headers` for gateway authentication. Local reads and updates with a cached Recipe require no gateway address. Use `recipe_reference.recipe_version_id` to pin the baseline of an update. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
 
 ```ts
 import { RSIClient } from 'cosens-sdk/rsi';
 
 const rsi = new RSIClient({
   data_dir: './rsi-data',
+  region: 'CN',
   model_id: 'your-model-id',
   api_key: process.env.RSI_MODEL_API_KEY!,
   base_url: 'http://127.0.0.1:8000/v1',
@@ -76,7 +77,7 @@ Pass just `data_dir` for read-only clients. After rotating the model key, create
 
 To restart a local task, call `task_restart(taskId, { idempotency_key: requestId, evidence })`. Omit `evidence` to run with the existing materials. The task keeps its card ID and starts a new Execution. Reuse the key when resending the same restart request.
 
-`await rsi.task_get(taskId)` returns `recipe_version_id` and `recipe_zip_path` once the final ZIP is ready. Publish the task with `rsi.recipes_upsert({ task_id: taskId })`. Pass `recipe_id` in the options to target an existing cloud Recipe. For uploads from a client without a model, pass `data_dir` and `config` with the same gateway settings. A cloud client takes a ZIP path with `cloud.recipes_upsert(path)`.
+`await rsi.task_get(taskId)` returns `recipe_version_id` and `recipe_zip_path` once the final ZIP is ready. Publish the task with `rsi.recipes_upsert({ task_id: taskId })`. Pass `recipe_id` in the options to target an existing cloud Recipe. For uploads from a client without a model, pass `data_dir`, `config.headers`, and the same gateway selection. A cloud client takes a ZIP path with `cloud.recipes_upsert(path)`.
 
 Task publication includes the Rubrics used to evaluate that version, when available, and omits local evidence references. A cloud ZIP upload can supply Rubrics explicitly with `cloud.recipes_upsert(path, { rubrics })`. A pending local upload retains the Rubrics for retries. Retry it with the original gateway URL. A completed upload's receipt can be read offline.
 

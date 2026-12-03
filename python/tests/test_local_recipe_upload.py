@@ -721,7 +721,7 @@ def test_local_only_requires_rsi_url_for_a_new_upload(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud, "CloudRSIClient", lambda **_: pytest.fail("unexpected cloud client"))
 
     assert client.task_get(task_id)["recipe_id"] == recipe["id"]
-    with pytest.raises(InvalidState, match=r"config\.rsi_base_url or COSENS_RSI_BASE_URL"):
+    with pytest.raises(InvalidState, match=r"config\.rsi_base_url, region, or COSENS_RSI_BASE_URL"):
         client.recipes_upsert(task_id)
     with client._queue.store.connect() as conn:
         assert not conn.execute("SELECT 1 FROM idempotency WHERE scope=?", (PENDING,)).fetchone()

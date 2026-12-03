@@ -212,7 +212,7 @@ export async function uploadLocalTaskRecipe(
     const task = { task_id, execution_id: execution.id };
     const saved = publishedUpload(store, ids.local_recipe_version_id, task);
     if (configuredBaseUrl === undefined && !saved)
-      return fail('invalid_state', 'set config.rsi_base_url or COSENS_RSI_BASE_URL to upload a Recipe');
+      return fail('invalid_state', 'set config.rsi_base_url, region or COSENS_RSI_BASE_URL to upload a Recipe');
     // A saved receipt can be checked locally without a configured gateway.
     const destination = recipeCloudDestination(
       {}, uploadHeaders, configuredBaseUrl ?? saved?.request.base_url, 'config.rsi_base_url',

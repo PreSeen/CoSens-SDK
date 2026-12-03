@@ -104,8 +104,8 @@ def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_pa
     for invalid_region in ("EU", "CN-DEV", "cn-dev"):
         with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
             RSIClient(api_key="k", region=invalid_region)
-    with pytest.raises(ValueError, match="region is for mode='cloud'"):
-        RSIClient(data_dir=tmp_path, region="CN")
+    with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
+        RSIClient(data_dir=tmp_path, region="EU", config={"rsi_base_url": "https://rsi.example"})
     with pytest.raises(ValueError, match="region.*base_url"):
         RSIClient(api_key="k", base_url="https://old.example")
     with pytest.raises(TypeError, match="base_url"):

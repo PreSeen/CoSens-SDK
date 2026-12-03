@@ -239,7 +239,7 @@ def upload_task(store, task_id, key, destination, cloud_factory, *, target_recip
         if receipt is not None:
             return receipt
         if destination["base_url"] is None:
-            raise InvalidState("set config.rsi_base_url or COSENS_RSI_BASE_URL to upload a Recipe")
+            raise InvalidState("set config.rsi_base_url, region, or COSENS_RSI_BASE_URL to upload a Recipe")
         pending = journal_entry(conn, PENDING, recipe_id)
         pending_sha256 = None
         if pending:

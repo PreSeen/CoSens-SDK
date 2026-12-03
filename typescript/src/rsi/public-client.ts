@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { RSIClient as QueueClient, type RecoverResult } from './client.js';
-import { CloudClient, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
+import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
   EvidenceCreatedAtSchema,
   fail,
@@ -30,6 +30,7 @@ const config = localCloudConfig.extend({
 });
 const localExecutionOptions = z.strictObject({
   data_dir: text,
+  region: regionBaseUrl.optional(),
   model_id: connectionValue,
   api_key: connectionValue,
   base_url: connectionValue,
@@ -37,6 +38,7 @@ const localExecutionOptions = z.strictObject({
 });
 const localReadOptions = z.strictObject({
   data_dir: text,
+  region: regionBaseUrl.optional(),
   config: localCloudConfig.nullish(),
 });
 const versionArchive = z.strictObject({
@@ -137,7 +139,7 @@ export type LocalOptions = (
     api_key?: never;
     base_url?: never;
   })
-) & { mode?: never; region?: never };
+) & { mode?: never };
 export type RSIClientOptions = LocalOptions | ({ mode: 'cloud' } & CloudOptions);
 
 /**
@@ -167,8 +169,8 @@ export class RSIClient {
     this.mode = 'local';
     const hasModel = 'model_id' in options || 'api_key' in options || 'base_url' in options;
     const connection = hasModel ? localExecutionOptions.parse(options) : undefined;
-    const { data_dir, config: settings } = connection ?? localReadOptions.parse(options);
-    this.#rsiBaseUrl = settings?.rsi_base_url;
+    const { data_dir, config: settings, region: regionalBaseUrl } = connection ?? localReadOptions.parse(options);
+    this.#rsiBaseUrl = settings?.rsi_base_url ?? regionalBaseUrl;
     try {
       this.#uploadHeaders = new Headers(settings?.headers);
     } catch {

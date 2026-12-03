@@ -97,7 +97,14 @@ test('new RSIClient() is cloud; data_dir selects local', (t) => {
   const local = new RSIClient({ data_dir: dir, config: null });
   assert.equal(local.mode, 'local');
   local.close();
-  assert.throws(() => new RSIClient({ data_dir: dir, region: 'CN' } as never), /region/);
+  for (const region of ['CN', 'CN-dev', 'US'] as const) {
+    const regional = new RSIClient({ data_dir: dir, region });
+    assert.equal(regional.mode, 'local');
+    regional.close();
+  }
+  assert.throws(() => new RSIClient({
+    data_dir: dir, region: 'cn-dev', config: { rsi_base_url: 'https://gateway.example' },
+  } as never), /region must be CN, CN-dev or US/);
   const uploadOnly = new RSIClient({ data_dir: dir, config: { headers: { 'X-Test-Auth': 'fixture' } } });
   assert.equal(uploadOnly.mode, 'local');
   uploadOnly.close();
@@ -493,9 +500,18 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
     recipe_reference: { path: callerPath, recipe_id: recipeId, recipe_version_id: versionId },
   };
 
-  await assert.rejects(offlineClient.execution_create(request), /config\.rsi_base_url.*COSENS_RSI_BASE_URL/);
+  await assert.rejects(offlineClient.execution_create(request), /config\.rsi_base_url.*region.*COSENS_RSI_BASE_URL/);
   await withService(replies, async (base_url, seen) => {
-    const local = new RSIClient({ ...localOptions, config: { ...localOptions.config, rsi_base_url: base_url } });
+    const regionalRequests: string[] = [];
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, init) => {
+      if (url instanceof URL && url.origin === 'https://friday-memeory-dev.rosettalab.top') {
+        regionalRequests.push(url.pathname);
+        return fetch(new URL(url.pathname + url.search, base_url), init);
+      }
+      return fetch(url, init);
+    });
+    const local = new RSIClient({ ...localOptions, region: 'CN-dev' });
     t.after(() => local.close());
     process.env.COSENS_RSI_BASE_URL = base_url + '/wrong';
     const signedUrl = new URL('/signed-recipe.zip', base_url).href;
@@ -572,7 +588,17 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
     assert.ok(recipe_version_id);
     assert.equal(recipe_version_id, task.artifact.recipe_version_id);
     assert.equal(task.recipe_zip_path, task.artifact.zip_path);
-    assert.deepEqual(await local.recipes_upsert({ task_id: task.task_id }), receipt);
+    const uploadOnly = new RSIClient({
+      data_dir, region: 'CN-dev', config: { headers: localOptions.config.headers },
+    });
+    try {
+      assert.deepEqual(await uploadOnly.recipes_upsert({ task_id: task.task_id }), receipt);
+    } finally {
+      uploadOnly.close();
+    }
+    assert.ok(regionalRequests.includes(`/api/rsi/recipes/${recipeId}`));
+    assert.ok(regionalRequests.includes(`/api/rsi/recipes/${recipeId}/versions/${versionId}/download-url`));
+    assert.equal(regionalRequests.at(-1), '/api/rsi/recipes_upsert');
     assert.equal(seen.at(-1)?.body.get('recipe_id'), recipeId);
     assert.equal((await local.task_get(first.id)).recipe_version_id, receipt.recipe_version_id);
 
@@ -728,7 +754,9 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
     rmSync(task.artifact.zip_path);
     replies['POST /api/rsi/recipes_upsert'] = [200, first];
     process.env.COSENS_RSI_BASE_URL = base_url + '/wrong';
-    const uploadOnly = new RSIClient({ data_dir, config: { headers, rsi_base_url: base_url } });
+    const uploadOnly = new RSIClient({
+      data_dir, region: 'US', config: { headers, rsi_base_url: base_url },
+    });
     try {
       assert.deepEqual(await uploadOnly.recipes_upsert(selectedUpload), first);
     } finally {
