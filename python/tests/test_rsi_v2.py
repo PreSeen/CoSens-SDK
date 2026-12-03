@@ -1693,6 +1693,9 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     feedbacks = []
 
     def reply(settings, headers, messages, tools):
+        instructions = messages[0]["content"]
+        assert "fixed across executions" in instructions
+        assert "expected results specific to a prior execution" in instructions
         request = json.loads(messages[1]["content"])
         feedback = request["context"].get("portability_feedback", "")
         assert "apple,2" not in feedback
@@ -1712,6 +1715,7 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
             and "In the same rewrite" in feedback
             and "all resource contents" in feedback
             and "worked examples" in feedback
+            and "fixed output values, and required formats" in feedback
         )
         for section in sections:
             if rewrite:

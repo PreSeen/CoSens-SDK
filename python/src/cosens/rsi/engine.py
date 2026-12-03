@@ -343,9 +343,9 @@ class Engine:
                 f"Copied learning material detected in: {blocked_field}. "
                 "In the same rewrite, review the name, description, instructions, all resource paths, and all "
                 "resource contents. Remove case-specific records and references throughout, including worked examples, "
-                "sample rows, and expected outputs copied from the evidence. Use placeholders for input "
-                "and output formats, and refer to input roles instead of evidence filenames. "
-                "Keep the general procedure and fixed requirements."
+                "sample rows, and expected results specific to a past execution. Use placeholders for case-specific "
+                "inputs and outputs, and refer to input roles instead of evidence filenames. "
+                "Keep the general procedure, fixed output values, and required formats."
             )
         version = self.store.publish_candidate(
             self.execution_id,
