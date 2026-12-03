@@ -1790,6 +1790,29 @@ def test_recipe_retry_limits_only_expensive_csv_row_diagnostics(
     assert claimed_fields == ("description, instructions" if has_filename else "description")
 
 
+@pytest.mark.parametrize(
+    ("output", "blocked"),
+    [
+        ("Read `INVENTORY.CSV`.", True),
+        ("Read old-inventory.csv and inventory.csv.bak.", False),
+        ("Read /inputs/inventory.csv.bak.", True),
+        ("Read `allowed.csv`.", False),
+    ],
+)
+def test_recipe_portability_preserves_filename_and_path_boundaries(output, blocked):
+    from cosens.rsi.portability import LearningLiterals
+
+    check = LearningLiterals(
+        [
+            {"path": "/inputs/inventory.csv", "snapshot": "/snapshots/0.csv"},
+            {"path": "/inputs/inventory", "snapshot": "/snapshots/1"},
+            {"path": "/inputs/allowed.csv", "snapshot": "/snapshots/2.csv"},
+        ],
+        ["/fresh/allowed.csv"],
+    )
+    assert check.found_in([output], check_csv_rows=False) is blocked
+
+
 def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(client, tmp_path):
     from cosens.rsi.engine import Engine
     from cosens.rsi.worker import drain

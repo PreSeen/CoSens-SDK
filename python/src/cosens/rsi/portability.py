@@ -15,15 +15,16 @@ class LearningLiterals:
     def __init__(self, files, allowed_paths):
         allowed_names = {Path(path).name.lower() for path in allowed_paths}
         names = {Path(file["path"]).name.lower() for file in files}
-        self.filenames = [
-            re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", re.IGNORECASE)
-            for name in sorted(names - allowed_names - {""})
-        ]
+        filename_patterns = "|".join(re.escape(name) for name in sorted(names - allowed_names - {""}))
+        self.filenames = (
+            re.compile(r"(?<![\w.-])(?:" + filename_patterns + r")(?![\w.-])", re.IGNORECASE)
+            if filename_patterns else None
+        )
         self.ids = set()
-        self.paths = set()
+        paths = set()
         self.rows = set()
         for file in files:
-            self.paths.update((file["path"], file["snapshot"]))
+            paths.update((file["path"], file["snapshot"]))
             if Path(file["path"]).suffix.lower() not in {".csv", ".tsv"}:
                 continue
             try:
@@ -37,6 +38,7 @@ class LearningLiterals:
                     key = re.split(r"[,\t]", line, maxsplit=1)[0].strip().strip('"')
                     if _RECORD_ID.fullmatch(key):
                         self.ids.add(key.lower())
+        self.paths = re.compile("|".join(re.escape(path) for path in sorted(paths))) if paths else None
 
     @staticmethod
     def normalize_row(row):
@@ -44,11 +46,9 @@ class LearningLiterals:
 
     def found_in(self, fields, *, check_csv_rows=True):
         for field in fields:
-            if _MATERIAL_LOCATOR.search(field) or any(
-                path in field for path in self.paths
-            ):
+            if _MATERIAL_LOCATOR.search(field) or (self.paths and self.paths.search(field)):
                 return True
-            if any(name.search(field) for name in self.filenames):
+            if self.filenames and self.filenames.search(field):
                 return True
             if self.ids.intersection(_RECORD_ID.findall(field.lower())):
                 return True
