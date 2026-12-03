@@ -1741,7 +1741,10 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert content["resources"][1]["content"] == generic_contents
 
 
-def test_recipe_retry_skips_expensive_diagnostics_after_rejecting_candidate(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize("has_filename", [False, True])
+def test_recipe_retry_limits_only_expensive_csv_row_diagnostics(
+    client, tmp_path, monkeypatch, has_filename
+):
     from cosens.rsi.portability import LearningLiterals
 
     context = tmp_path / "context.md"
@@ -1754,13 +1757,17 @@ def test_recipe_retry_skips_expensive_diagnostics_after_rejecting_candidate(clie
     })
     execution = run(client, evidence["id"])
     oversized_diagnostic = "generic troubleshooting guidance\n" * 2500
+    if has_filename:
+        oversized_diagnostic = "Copied filename: `inventory.csv`.\n" + oversized_diagnostic
     scanned = []
+    feedbacks = []
     original = LearningLiterals.found_in
 
-    def record(self, fields):
+    def record(self, fields, **options):
         values = tuple(fields)
-        scanned.extend(value for value in values if value.endswith(oversized_diagnostic))
-        return original(self, values)
+        if options.get("check_csv_rows", True):
+            scanned.extend(value for value in values if value.endswith(oversized_diagnostic))
+        return original(self, values, **options)
 
     monkeypatch.setattr(LearningLiterals, "found_in", record)
 
@@ -1770,6 +1777,8 @@ def test_recipe_retry_skips_expensive_diagnostics_after_rejecting_candidate(clie
             if not context.get("portability_feedback"):
                 result["description"] = "Example: item100,100"
                 result["instructions"] += "\n" + oversized_diagnostic
+            else:
+                feedbacks.append(context["portability_feedback"])
             return result
 
     client.run_pending(runtime=LargeDraftRuntime())
@@ -1777,6 +1786,8 @@ def test_recipe_retry_skips_expensive_diagnostics_after_rejecting_candidate(clie
     completed = client.execution_get(execution["id"])
     assert completed["result"]["published"]
     assert scanned == []
+    claimed_fields = feedbacks[0].removeprefix("Copied learning material detected in: ").split(".", 1)[0]
+    assert claimed_fields == ("description, instructions" if has_filename else "description")
 
 
 def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(client, tmp_path):

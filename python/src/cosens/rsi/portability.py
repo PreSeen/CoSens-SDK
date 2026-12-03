@@ -42,7 +42,7 @@ class LearningLiterals:
     def normalize_row(row):
         return re.sub(r"[ \t]*([,\t])[ \t]*", r"\1", row.strip().lower())
 
-    def found_in(self, fields):
+    def found_in(self, fields, *, check_csv_rows=True):
         for field in fields:
             if _MATERIAL_LOCATOR.search(field) or any(
                 path in field for path in self.paths
@@ -52,9 +52,10 @@ class LearningLiterals:
                 return True
             if self.ids.intersection(_RECORD_ID.findall(field.lower())):
                 return True
-            normalized = self.normalize_row(field)
-            if any(row in normalized for row in self.rows):
-                return True
+            if check_csv_rows and self.rows:
+                normalized = self.normalize_row(field)
+                if any(row in normalized for row in self.rows):
+                    return True
         return False
 
 

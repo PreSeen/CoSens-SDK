@@ -340,12 +340,13 @@ class Engine:
             for name, value in recipe_rule_fields(content):
                 if name in blocked_fields:
                     continue
+                check_csv_rows = True
                 if blocked_fields:
-                    scan_cost = len(value) * max(1, len(literals.rows))
-                    if scan_cost > feedback_scan_budget:
-                        continue
-                    feedback_scan_budget -= scan_cost
-                if not literals.found_in((value,)):
+                    scan_cost = len(value) * len(literals.rows)
+                    check_csv_rows = scan_cost <= feedback_scan_budget
+                    if check_csv_rows:
+                        feedback_scan_budget -= scan_cost
+                if not literals.found_in((value,), check_csv_rows=check_csv_rows):
                     continue
                 if attempt == 2:
                     raise ModelOutputError("Recipe rules contain learning-only literals")
