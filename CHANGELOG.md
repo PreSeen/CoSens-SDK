@@ -50,12 +50,12 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ### Breaking
 
-- Cloud RSI constructors use `region` (`CN`, `US`, or `CN-dev`) for gateway selection. Omit `region` to use `COSENS_RSI_BASE_URL`. Configure the original gateway when resuming a pending local upload.
+- Cloud `RSIClient` no longer accepts `base_url=` or supplies a default gateway. If you previously set only `COSENS_API_KEY`, also pass `region=` (`CN`, `US`, or `CN-dev`) or set `COSENS_RSI_BASE_URL`. For a custom gateway, remove `base_url=` and set `COSENS_RSI_BASE_URL` to its URL. Use the original gateway when resuming a pending local upload.
 - Python `rubrics_get()` now takes a Recipe ID and an exact Recipe version ID. The SDK removes `rubrics_list()`.
 - Python `recipe_download()` now returns a signed URL string from `POST /download-url`. Use that URL to download the ZIP.
 - Local Recipe replay runs Python and TypeScript scripts with the Worker account's host permissions. Remove `test_python_image` and `test_script_mode` from new local client configurations. The Worker reads previously saved configurations and disregards the retired settings.
 - `recipe_list()` no longer returns `status`. Use `task_list()` or `task_get()` for local task status and `active_version_id` to find the available Recipe version.
-- The Python SDK removes `recipe_insert()`. Local `recipes_upsert()` takes a `task_id` and finds the task's final ZIP. An optional `recipe_id` publishes a new version of that cloud Recipe. The upload uses `config.headers` for authentication. Both modes accept `idempotency_key`; cloud clients pass a ZIP path.
+- The Python SDK removes `recipe_insert()`. Local `recipes_upsert()` takes a `task_id` and finds the task's final ZIP. An optional `recipe_id` publishes a new version of that cloud Recipe. The upload uses `config.headers` for authentication. Both modes accept `idempotency_key`; cloud clients pass a ZIP path. In the return value, replace `id` with `recipe_id` and `active_version_id` with `recipe_version_id`.
 - Local `RSIClient` now requires `model_id`, `api_key`, and `base_url` as constructor arguments when configured to run an Execution. Move the model ID and URL out of `config` and supply the model key as `api_key`. The SDK sends the key as a Bearer token to the OpenAI-compatible model endpoint. `config.headers` carries CoSens authentication for local Recipe downloads and uploads.
 
 ## TypeScript 0.10.1
