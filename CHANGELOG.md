@@ -4,33 +4,58 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Unreleased
 
-- Python Recipe generation retries identify the first field that copied learning evidence and ask the model to check the whole draft for copied examples while preserving fixed requirements.
-- Local Python and TypeScript RSI clients accept `region` (`CN`, `CN-dev`, or `US`) for cloud Recipe uploads and downloads. Gateway selection uses `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`.
-- Python service workers can request metadata for the `read_evidence` text ranges the feedback model received. Each receipt binds the page hashes to the accepted feedback result.
-- Python emits feedback receipts only after the feedback operation completes successfully. TypeScript local execution inputs reject the cloud-only `created_at` evidence field.
-- Python and TypeScript cloud execution creation and evidence append accept an optional original evidence time in `created_at` and reject ambiguous dates or times without a timezone.
-
-- Python: a service engine declares `runs_replay_scripts = False`, and its Recipe replay then offers no `run_python` or `run_typescript` tool and runs no model-written code; checks that need execution stay unverified. Local replay is unchanged. A service that replays Recipes on a shared host must declare this in the same change that moves it to this version.
-- Python and TypeScript preserve the Rubrics associated with a published Task version and send its criteria with the ZIP. The service assigns the next version number when uploading to an existing Recipe.
-- Python and TypeScript `execution_create()` accept `evidence.input_text` as a replay input for tasks whose request comes from chat.
-- Local Python and TypeScript RSI activate newly generated Recipes after one replay regardless of score. Versions with pending clarification are provisional. The SDK freezes the final Task ZIP after clarification, and explicit retests use the Rubric to decide whether to publish.
+- Local TypeScript RSI clients accept `region` (`CN`, `CN-dev`, or `US`) for cloud Recipe uploads and downloads. Gateway selection uses `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`.
+- TypeScript local execution inputs reject the cloud-only `created_at` evidence field.
+- TypeScript cloud execution creation and evidence append accept an optional original evidence time in `created_at` and reject ambiguous dates or times without a timezone.
+- The TypeScript SDK preserves the Rubrics associated with a published Task version and sends its criteria with the ZIP. The service assigns the next version number when uploading to an existing Recipe.
+- TypeScript `execution_create()` accepts `evidence.input_text` as a replay input for tasks whose request comes from chat.
+- Local TypeScript RSI activates newly generated Recipes after one replay regardless of score. Versions with pending clarification are provisional. The SDK freezes the final Task ZIP after clarification, and explicit retests use the Rubric to decide whether to publish.
 - Local RSI explains test results in plain language and uses the primary language of the current task for test reasons, clarification questions, and their options.
 - Local TypeScript RSI uses the Responses API for GPT-6.2 Sol and Astra tool calls. Model HTTP errors expose bounded upstream diagnostic fields in `error.upstream_error` when available.
-- Python and TypeScript cloud RSI requests, including local Recipe sync, use the gateway mount `/api/rsi`. Previously saved Recipe destinations still match the same gateway and Virtual User after the path change.
+- TypeScript cloud RSI requests, including local Recipe sync, use the gateway mount `/api/rsi`. Previously saved Recipe destinations still match the same gateway and Virtual User after the path change.
 - A local Task can publish its approved ZIP as a new version of a cloud Recipe that is already cached on the device.
 - Local `execution_create()` can download a missing published Recipe before queuing an update and keep its formal cloud identity. Local Recipe references can pin a version with `recipe_version_id`.
-- Local RSI in Python and TypeScript adds `task_list()`, `task_get()`, and `task_restart()` for task cards, clarification history, and execution restarts. Task details expose a ZIP for the final qualified Recipe version.
+- Local RSI in TypeScript adds `task_list()`, `task_get()`, and `task_restart()` for task cards, clarification history, and execution restarts. Task details expose a ZIP for the final qualified Recipe version.
 - Local SQLite schema v10 stores one row per Task in `recipes`, including its root Execution ID, Recipe and version IDs, and ZIP path. The migration preserves existing execution history, Recipe files and upload receipts.
 - Local `task_get()` returns the current `recipe_id`, final `recipe_version_id`, and `recipe_zip_path` at the top level. The version and path are null until the final artifact is ready.
 
 ### Breaking
 
 - Cloud RSI constructors use `region` (`CN`, `US`, or `CN-dev`) for gateway selection. Omit `region` to use `COSENS_RSI_BASE_URL`. Configure the original gateway when resuming a pending local upload.
-- Python and TypeScript `rubrics_get()` now take a Recipe ID and an exact Recipe version ID. The SDKs remove `rubrics_list()`.
-- Python and TypeScript `recipe_download()` now return a signed URL string from `POST /download-url`. Use that URL to download the ZIP.
-- Local Recipe replay runs Python and TypeScript with the Worker account's host permissions. Remove `test_python_image` and `test_script_mode` from new local client configurations. The Worker reads previously saved configurations and disregards the retired settings.
+- TypeScript `rubrics_get()` now takes a Recipe ID and an exact Recipe version ID. The SDK removes `rubrics_list()`.
+- TypeScript `recipe_download()` now returns a signed URL string from `POST /download-url`. Use that URL to download the ZIP.
+- Local Recipe replay runs Python and TypeScript scripts with the Worker account's host permissions. Remove `test_python_image` and `test_script_mode` from new local client configurations. The Worker reads previously saved configurations and disregards the retired settings.
 - `recipe_list()` no longer returns `status`. Use `task_list()` or `task_get()` for local task status and `active_version_id` to find the available Recipe version.
-- The Python and TypeScript SDKs remove `recipe_insert()`. Local `recipes_upsert()` takes a `task_id` and finds the task's final ZIP. An optional `recipe_id` publishes a new version of that cloud Recipe. The upload uses `config.headers` for authentication. Both modes accept `idempotency_key`; cloud clients pass a ZIP path.
+- The TypeScript SDK removes `recipe_insert()`. Local `recipes_upsert()` takes a `task_id` and finds the task's final ZIP. An optional `recipe_id` publishes a new version of that cloud Recipe. The upload uses `config.headers` for authentication. Both modes accept `idempotency_key`; cloud clients pass a ZIP path.
+- Local `RSIClient` now requires `model_id`, `api_key`, and `base_url` as constructor arguments when configured to run an Execution. Move the model ID and URL out of `config` and supply the model key as `api_key`. The SDK sends the key as a Bearer token to the OpenAI-compatible model endpoint. `config.headers` carries CoSens authentication for local Recipe downloads and uploads.
+
+## Python 0.11.0
+
+- Python Recipe generation retries identify the first field that copied learning evidence and ask the model to check the whole draft for copied examples while preserving fixed requirements.
+- Local Python RSI clients accept `region` (`CN`, `CN-dev`, or `US`) for cloud Recipe uploads and downloads. Gateway selection uses `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`.
+- Python service workers can request metadata for the `read_evidence` text ranges the feedback model received. Each receipt binds the page hashes to the accepted feedback result.
+- Python emits feedback receipts only after the feedback operation completes successfully.
+- Python cloud execution creation and evidence append accept an optional original evidence time in `created_at` and reject ambiguous dates or times without a timezone.
+- Python: a service engine declares `runs_replay_scripts = False`, and its Recipe replay then offers no `run_python` or `run_typescript` tool and runs no model-written code; checks that need execution stay unverified. Local replay is unchanged. A service that replays Recipes on a shared host must declare this in the same change that moves it to this version.
+- The Python SDK preserves the Rubrics associated with a published Task version and sends its criteria with the ZIP. The service assigns the next version number when uploading to an existing Recipe.
+- Python `execution_create()` accepts `evidence.input_text` as a replay input for tasks whose request comes from chat.
+- Local Python RSI activates newly generated Recipes after one replay regardless of score. Versions with pending clarification are provisional. The SDK freezes the final Task ZIP after clarification, and explicit retests use the Rubric to decide whether to publish.
+- Local RSI explains test results in plain language and uses the primary language of the current task for test reasons, clarification questions, and their options.
+- Python cloud RSI requests, including local Recipe sync, use the gateway mount `/api/rsi`. Previously saved Recipe destinations still match the same gateway and Virtual User after the path change.
+- A local Task can publish its approved ZIP as a new version of a cloud Recipe that is already cached on the device.
+- Local `execution_create()` can download a missing published Recipe before queuing an update and keep its formal cloud identity. Local Recipe references can pin a version with `recipe_version_id`.
+- Local RSI in Python adds `task_list()`, `task_get()`, and `task_restart()` for task cards, clarification history, and execution restarts. Task details expose a ZIP for the final qualified Recipe version.
+- Local SQLite schema v10 stores one row per Task in `recipes`, including its root Execution ID, Recipe and version IDs, and ZIP path. The migration preserves existing execution history, Recipe files and upload receipts.
+- Local `task_get()` returns the current `recipe_id`, final `recipe_version_id`, and `recipe_zip_path` at the top level. The version and path are null until the final artifact is ready.
+
+### Breaking
+
+- Cloud RSI constructors use `region` (`CN`, `US`, or `CN-dev`) for gateway selection. Omit `region` to use `COSENS_RSI_BASE_URL`. Configure the original gateway when resuming a pending local upload.
+- Python `rubrics_get()` now takes a Recipe ID and an exact Recipe version ID. The SDK removes `rubrics_list()`.
+- Python `recipe_download()` now returns a signed URL string from `POST /download-url`. Use that URL to download the ZIP.
+- Local Recipe replay runs Python and TypeScript scripts with the Worker account's host permissions. Remove `test_python_image` and `test_script_mode` from new local client configurations. The Worker reads previously saved configurations and disregards the retired settings.
+- `recipe_list()` no longer returns `status`. Use `task_list()` or `task_get()` for local task status and `active_version_id` to find the available Recipe version.
+- The Python SDK removes `recipe_insert()`. Local `recipes_upsert()` takes a `task_id` and finds the task's final ZIP. An optional `recipe_id` publishes a new version of that cloud Recipe. The upload uses `config.headers` for authentication. Both modes accept `idempotency_key`; cloud clients pass a ZIP path.
 - Local `RSIClient` now requires `model_id`, `api_key`, and `base_url` as constructor arguments when configured to run an Execution. Move the model ID and URL out of `config` and supply the model key as `api_key`. The SDK sends the key as a Bearer token to the OpenAI-compatible model endpoint. `config.headers` carries CoSens authentication for local Recipe downloads and uploads.
 
 ## TypeScript 0.10.1
