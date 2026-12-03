@@ -61,11 +61,11 @@ class LearningLiterals:
 def recipe_rule_fields(recipe):
     for key in ("name", "description", "instructions"):
         yield key, recipe[key]
-    for index, resource in enumerate(recipe.get("resources", [])):
-        for key in ("path", "content"):
+    for resource in recipe.get("resources", []):
+        for key, label in (("path", "all resource paths"), ("content", "all resource contents")):
             value = resource.get(key)
             if isinstance(value, str):
-                yield f"resources[{index}].{key}", value
+                yield label, value
 
 
 def recipe_rule_text(recipe):

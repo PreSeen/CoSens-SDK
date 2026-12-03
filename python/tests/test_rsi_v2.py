@@ -1662,7 +1662,15 @@ def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     assert client.recipe_list(query={"recipe_ids": recipe_ids}) == expected
 
 
-def test_recipe_retries_copied_csv_example_with_field_specific_feedback(client, tmp_path):
+@pytest.mark.parametrize("section", ["instructions", "all resource contents"])
+def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
+    client, tmp_path, monkeypatch, section
+):
+    from cosens.rsi import runtime as chat_runtime
+    from cosens.rsi.chat_completions import Assistant
+    from cosens.rsi.engine import Engine
+    from cosens.rsi.worker import drain
+
     context = tmp_path / "context.md"
     context.write_text("Learn how to total quantities by item.")
     sample = tmp_path / "inventory.csv"
@@ -1672,23 +1680,54 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(client, 
         "files": [{"path": str(sample), "role": "input"}],
     })
     execution = run(client, evidence["id"])
+    chat = chat_runtime.ChatRuntime(client, "fixture-model", lambda: None)
+    example = "Worked example: apple,2; pear,1; apple,3."
+    generic_contents = "Use the quantity column from the submitted inventory."
+
+    def reply(settings, headers, messages, tools):
+        request = json.loads(messages[1]["content"])
+        feedback = request["context"].get("portability_feedback", "")
+        assert "apple,2" not in feedback
+        candidate = {
+            "name": "Answer writer",
+            "description": "Write a fixed task answer",
+            "instructions": "Write 42 into answer.txt",
+            "resources": [
+                {"path": "templates/report.txt", "content": "Report format"},
+                {"path": "references/recipe.txt", "content": generic_contents},
+            ],
+        }
+        if section not in feedback or "worked examples" not in feedback:
+            if section == "instructions":
+                candidate["instructions"] += "\n" + example
+            else:
+                candidate["resources"][1]["content"] = example
+        return Assistant.model_validate({
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "recipe", "type": "function",
+                "function": {"name": "RecipeContent", "arguments": json.dumps(candidate)},
+            }],
+        })
+
+    monkeypatch.setattr(chat_runtime, "request_completion", reply)
+    monkeypatch.setenv(client.config.model.api_key_env, "fixture-key")
+
+    class PackagedEngine(Engine):
+        package_recipes = True
 
     class ExampleCopyingRuntime(FileRuntime):
         def generate(self, context, files, trace_path):
-            candidate = super().generate(context, files, trace_path)
-            feedback = context.get("portability_feedback", "")
-            assert "apple,2" not in feedback
-            if "instructions" not in feedback or "worked examples" not in feedback:
-                candidate["instructions"] += "\nWorked example: apple,2; pear,1; apple,3."
-            return candidate
+            return chat.generate(context, files, trace_path)
 
-    client.run_pending(runtime=ExampleCopyingRuntime())
+    drain(client, runtime=ExampleCopyingRuntime(), engine_class=PackagedEngine)
 
     completed = client.execution_get(execution["id"])
     assert completed["status"] == "completed", completed.get("error")
     assert completed["result"]["published"]
     content = client.store.version(completed["recipe_id"], completed["recipe_version_id"])["content"]
     assert content["instructions"] == "Write 42 into answer.txt"
+    assert content["resources"][1]["content"] == generic_contents
 
 
 def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(client, tmp_path):
