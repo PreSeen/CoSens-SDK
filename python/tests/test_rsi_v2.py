@@ -1662,9 +1662,16 @@ def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     assert client.recipe_list(query={"recipe_ids": recipe_ids}) == expected
 
 
-@pytest.mark.parametrize("section", ["instructions", "all resource contents"])
+@pytest.mark.parametrize(
+    "sections",
+    [
+        ("instructions",),
+        ("all resource contents",),
+        ("description", "instructions", "all resource contents"),
+    ],
+)
 def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
-    client, tmp_path, monkeypatch, section
+    client, tmp_path, monkeypatch, sections
 ):
     from cosens.rsi import runtime as chat_runtime
     from cosens.rsi.chat_completions import Assistant
@@ -1697,11 +1704,13 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
                 {"path": "references/recipe.txt", "content": generic_contents},
             ],
         }
-        if section not in feedback or "worked examples" not in feedback:
-            if section == "instructions":
-                candidate["instructions"] += "\n" + example
-            else:
+        for section in sections:
+            if section in feedback and "worked examples" in feedback:
+                continue
+            if section == "all resource contents":
                 candidate["resources"][1]["content"] = example
+            else:
+                candidate[section] += "\n" + example
         return Assistant.model_validate({
             "role": "assistant",
             "tool_calls": [{
@@ -1726,6 +1735,7 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert completed["status"] == "completed", completed.get("error")
     assert completed["result"]["published"]
     content = client.store.version(completed["recipe_id"], completed["recipe_version_id"])["content"]
+    assert content["description"] == "Write a fixed task answer"
     assert content["instructions"] == "Write 42 into answer.txt"
     assert content["resources"][1]["content"] == generic_contents
 

@@ -341,7 +341,8 @@ class Engine:
                 raise ModelOutputError("Recipe rules contain learning-only literals")
             context["portability_feedback"] = (
                 f"Recheck {blocked_field}: the previous submission included learning-only material there. "
-                "Remove case-specific records and references throughout the Recipe, including worked examples, "
+                "In the same rewrite, review the name, description, instructions, all resource paths, and all "
+                "resource contents. Remove case-specific records and references throughout, including worked examples, "
                 "sample rows, and expected outputs copied from the evidence. Use placeholders for input "
                 "and output formats, and refer to input roles instead of evidence filenames. "
                 "Keep the general procedure and fixed requirements."
