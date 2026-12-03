@@ -29,10 +29,6 @@ from .recipe_package import (
 from .store import uid
 
 
-# Once a candidate is rejected, bound extra CSV substring checks made for feedback.
-_RECIPE_FEEDBACK_SCAN_BUDGET = 4 * 1024 * 1024
-
-
 class State(TypedDict, total=False):
     execution_id: str
     input_revision: int
@@ -335,26 +331,16 @@ class Engine:
                 raise ModelOutputError(
                     "Recipe resources exceed the configured file limits"
                 )
-            blocked_fields = set()
-            feedback_scan_budget = _RECIPE_FEEDBACK_SCAN_BUDGET
-            for name, value in recipe_rule_fields(content):
-                if name in blocked_fields:
-                    continue
-                check_csv_rows = True
-                if blocked_fields:
-                    scan_cost = len(value) * len(literals.rows)
-                    check_csv_rows = scan_cost <= feedback_scan_budget
-                    if check_csv_rows:
-                        feedback_scan_budget -= scan_cost
-                if not literals.found_in((value,), check_csv_rows=check_csv_rows):
-                    continue
-                if attempt == 2:
-                    raise ModelOutputError("Recipe rules contain learning-only literals")
-                blocked_fields.add(name)
-            if not blocked_fields:
+            blocked_field = next(
+                (name for name, value in recipe_rule_fields(content) if literals.found_in((value,))),
+                None,
+            )
+            if blocked_field is None:
                 break
+            if attempt == 2:
+                raise ModelOutputError("Recipe rules contain learning-only literals")
             context["portability_feedback"] = (
-                f"Copied learning material detected in: {', '.join(sorted(blocked_fields))}. "
+                f"Copied learning material detected in: {blocked_field}. "
                 "In the same rewrite, review the name, description, instructions, all resource paths, and all "
                 "resource contents. Remove case-specific records and references throughout, including worked examples, "
                 "sample rows, and expected outputs copied from the evidence. Use placeholders for input "

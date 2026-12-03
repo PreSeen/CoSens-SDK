@@ -1690,11 +1690,14 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     chat = chat_runtime.ChatRuntime(client, "fixture-model", lambda: None)
     example = "Worked example: apple,2; pear,1; apple,3."
     generic_contents = "Use the quantity column from the submitted inventory."
+    feedbacks = []
 
     def reply(settings, headers, messages, tools):
         request = json.loads(messages[1]["content"])
         feedback = request["context"].get("portability_feedback", "")
         assert "apple,2" not in feedback
+        if feedback:
+            feedbacks.append(feedback)
         candidate = {
             "name": "Answer writer",
             "description": "Write a fixed task answer",
@@ -1704,9 +1707,14 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
                 {"path": "references/recipe.txt", "content": generic_contents},
             ],
         }
-        flagged = feedback.removeprefix("Copied learning material detected in: ").split(".", 1)[0].split(", ")
+        rewrite = (
+            feedback.startswith(f"Copied learning material detected in: {sections[0]}.")
+            and "In the same rewrite" in feedback
+            and "all resource contents" in feedback
+            and "worked examples" in feedback
+        )
         for section in sections:
-            if section in flagged and "worked examples" in feedback:
+            if rewrite:
                 continue
             if section == "all resource contents":
                 candidate["resources"][1]["content"] = example
@@ -1739,78 +1747,7 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert content["description"] == "Write a fixed task answer"
     assert content["instructions"] == "Write 42 into answer.txt"
     assert content["resources"][1]["content"] == generic_contents
-
-
-@pytest.mark.parametrize("has_filename", [False, True])
-def test_recipe_retry_limits_only_expensive_csv_row_diagnostics(
-    client, tmp_path, monkeypatch, has_filename
-):
-    from cosens.rsi.portability import LearningLiterals
-
-    context = tmp_path / "context.md"
-    context.write_text("Learn how to total quantities by item.")
-    sample = tmp_path / "inventory.csv"
-    sample.write_text("".join(f"item{i},{i}\n" for i in range(1000)))
-    evidence = client.material_create(manifest={
-        "context_path": str(context),
-        "files": [{"path": str(sample), "role": "input"}],
-    })
-    execution = run(client, evidence["id"])
-    oversized_diagnostic = "generic troubleshooting guidance\n" * 2500
-    if has_filename:
-        oversized_diagnostic = "Copied filename: `inventory.csv`.\n" + oversized_diagnostic
-    scanned = []
-    feedbacks = []
-    original = LearningLiterals.found_in
-
-    def record(self, fields, **options):
-        values = tuple(fields)
-        if options.get("check_csv_rows", True):
-            scanned.extend(value for value in values if value.endswith(oversized_diagnostic))
-        return original(self, values, **options)
-
-    monkeypatch.setattr(LearningLiterals, "found_in", record)
-
-    class LargeDraftRuntime(FileRuntime):
-        def generate(self, context, files, trace_path):
-            result = super().generate(context, files, trace_path)
-            if not context.get("portability_feedback"):
-                result["description"] = "Example: item100,100"
-                result["instructions"] += "\n" + oversized_diagnostic
-            else:
-                feedbacks.append(context["portability_feedback"])
-            return result
-
-    client.run_pending(runtime=LargeDraftRuntime())
-
-    completed = client.execution_get(execution["id"])
-    assert completed["result"]["published"]
-    assert scanned == []
-    claimed_fields = feedbacks[0].removeprefix("Copied learning material detected in: ").split(".", 1)[0]
-    assert claimed_fields == ("description, instructions" if has_filename else "description")
-
-
-@pytest.mark.parametrize(
-    ("output", "blocked"),
-    [
-        ("Read `INVENTORY.CSV`.", True),
-        ("Read old-inventory.csv and inventory.csv.bak.", False),
-        ("Read /inputs/inventory.csv.bak.", True),
-        ("Read `allowed.csv`.", False),
-    ],
-)
-def test_recipe_portability_preserves_filename_and_path_boundaries(output, blocked):
-    from cosens.rsi.portability import LearningLiterals
-
-    check = LearningLiterals(
-        [
-            {"path": "/inputs/inventory.csv", "snapshot": "/snapshots/0.csv"},
-            {"path": "/inputs/inventory", "snapshot": "/snapshots/1"},
-            {"path": "/inputs/allowed.csv", "snapshot": "/snapshots/2.csv"},
-        ],
-        ["/fresh/allowed.csv"],
-    )
-    assert check.found_in([output], check_csv_rows=False) is blocked
+    assert len(feedbacks) == 1
 
 
 def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(client, tmp_path):

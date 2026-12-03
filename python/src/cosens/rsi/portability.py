@@ -15,11 +15,10 @@ class LearningLiterals:
     def __init__(self, files, allowed_paths):
         allowed_names = {Path(path).name.lower() for path in allowed_paths}
         names = {Path(file["path"]).name.lower() for file in files}
-        filename_patterns = "|".join(re.escape(name) for name in sorted(names - allowed_names - {""}))
-        self.filenames = (
-            re.compile(r"(?<![\w.-])(?:" + filename_patterns + r")(?![\w.-])", re.IGNORECASE)
-            if filename_patterns else None
-        )
+        self.filenames = [
+            re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", re.IGNORECASE)
+            for name in sorted(names - allowed_names - {""})
+        ]
         self.ids = set()
         self.paths = set()
         self.rows = set()
@@ -43,20 +42,19 @@ class LearningLiterals:
     def normalize_row(row):
         return re.sub(r"[ \t]*([,\t])[ \t]*", r"\1", row.strip().lower())
 
-    def found_in(self, fields, *, check_csv_rows=True):
+    def found_in(self, fields):
         for field in fields:
             if _MATERIAL_LOCATOR.search(field) or any(
                 path in field for path in self.paths
             ):
                 return True
-            if self.filenames and self.filenames.search(field):
+            if any(name.search(field) for name in self.filenames):
                 return True
             if self.ids.intersection(_RECORD_ID.findall(field.lower())):
                 return True
-            if check_csv_rows and self.rows:
-                normalized = self.normalize_row(field)
-                if any(row in normalized for row in self.rows):
-                    return True
+            normalized = self.normalize_row(field)
+            if any(row in normalized for row in self.rows):
+                return True
         return False
 
 
