@@ -1704,8 +1704,9 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
                 {"path": "references/recipe.txt", "content": generic_contents},
             ],
         }
+        flagged = feedback.removeprefix("Copied learning material detected in: ").split(".", 1)[0].split(", ")
         for section in sections:
-            if section in feedback and "worked examples" in feedback:
+            if section in flagged and "worked examples" in feedback:
                 continue
             if section == "all resource contents":
                 candidate["resources"][1]["content"] = example

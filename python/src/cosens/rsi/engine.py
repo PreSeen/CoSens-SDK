@@ -331,16 +331,17 @@ class Engine:
                 raise ModelOutputError(
                     "Recipe resources exceed the configured file limits"
                 )
-            blocked_field = next(
-                (name for name, value in recipe_rule_fields(content) if literals.found_in((value,))),
-                None,
-            )
-            if blocked_field is None:
+            blocked_fields = set()
+            for name, value in recipe_rule_fields(content):
+                if name in blocked_fields or not literals.found_in((value,)):
+                    continue
+                if attempt == 2:
+                    raise ModelOutputError("Recipe rules contain learning-only literals")
+                blocked_fields.add(name)
+            if not blocked_fields:
                 break
-            if attempt == 2:
-                raise ModelOutputError("Recipe rules contain learning-only literals")
             context["portability_feedback"] = (
-                f"Recheck {blocked_field}: the previous submission included learning-only material there. "
+                f"Copied learning material detected in: {', '.join(sorted(blocked_fields))}. "
                 "In the same rewrite, review the name, description, instructions, all resource paths, and all "
                 "resource contents. Remove case-specific records and references throughout, including worked examples, "
                 "sample rows, and expected outputs copied from the evidence. Use placeholders for input "
