@@ -1741,6 +1741,44 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert content["resources"][1]["content"] == generic_contents
 
 
+def test_recipe_retry_skips_expensive_diagnostics_after_rejecting_candidate(client, tmp_path, monkeypatch):
+    from cosens.rsi.portability import LearningLiterals
+
+    context = tmp_path / "context.md"
+    context.write_text("Learn how to total quantities by item.")
+    sample = tmp_path / "inventory.csv"
+    sample.write_text("".join(f"item{i},{i}\n" for i in range(1000)))
+    evidence = client.material_create(manifest={
+        "context_path": str(context),
+        "files": [{"path": str(sample), "role": "input"}],
+    })
+    execution = run(client, evidence["id"])
+    oversized_diagnostic = "generic troubleshooting guidance\n" * 2500
+    scanned = []
+    original = LearningLiterals.found_in
+
+    def record(self, fields):
+        values = tuple(fields)
+        scanned.extend(value for value in values if value.endswith(oversized_diagnostic))
+        return original(self, values)
+
+    monkeypatch.setattr(LearningLiterals, "found_in", record)
+
+    class LargeDraftRuntime(FileRuntime):
+        def generate(self, context, files, trace_path):
+            result = super().generate(context, files, trace_path)
+            if not context.get("portability_feedback"):
+                result["description"] = "Example: item100,100"
+                result["instructions"] += "\n" + oversized_diagnostic
+            return result
+
+    client.run_pending(runtime=LargeDraftRuntime())
+
+    completed = client.execution_get(execution["id"])
+    assert completed["result"]["published"]
+    assert scanned == []
+
+
 def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(client, tmp_path):
     from cosens.rsi.engine import Engine
     from cosens.rsi.worker import drain

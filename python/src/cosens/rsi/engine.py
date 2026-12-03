@@ -29,6 +29,10 @@ from .recipe_package import (
 from .store import uid
 
 
+# Once a candidate is rejected, bound extra CSV substring checks made for feedback.
+_RECIPE_FEEDBACK_SCAN_BUDGET = 4 * 1024 * 1024
+
+
 class State(TypedDict, total=False):
     execution_id: str
     input_revision: int
@@ -332,8 +336,16 @@ class Engine:
                     "Recipe resources exceed the configured file limits"
                 )
             blocked_fields = set()
+            feedback_scan_budget = _RECIPE_FEEDBACK_SCAN_BUDGET
             for name, value in recipe_rule_fields(content):
-                if name in blocked_fields or not literals.found_in((value,)):
+                if name in blocked_fields:
+                    continue
+                if blocked_fields:
+                    scan_cost = len(value) * max(1, len(literals.rows))
+                    if scan_cost > feedback_scan_budget:
+                        continue
+                    feedback_scan_budget -= scan_cost
+                if not literals.found_in((value,)):
                     continue
                 if attempt == 2:
                     raise ModelOutputError("Recipe rules contain learning-only literals")
