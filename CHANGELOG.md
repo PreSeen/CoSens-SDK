@@ -4,6 +4,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Unreleased
 
+- Python Recipe generation retries identify the first field that copied learning evidence and ask the model to check the whole draft for copied examples while preserving fixed requirements.
 - Local Python and TypeScript RSI clients accept `region` (`CN`, `CN-dev`, or `US`) for cloud Recipe uploads and downloads. Gateway selection uses `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`.
 - Python service workers can request metadata for the `read_evidence` text ranges the feedback model received. Each receipt binds the page hashes to the accepted feedback result.
 - Python emits feedback receipts only after the feedback operation completes successfully. TypeScript local execution inputs reject the cloud-only `created_at` evidence field.

@@ -21,7 +21,7 @@ Before deriving new Rubrics, the worker reads context and files with the `feedba
 
 When the learning evidence includes a correction, the worker records likely causes and their source references in `execution_get` → `analysis.attribution`. Recipe generation uses those findings to write reusable steps or checks. A successful `recipe_test` shows that the Recipe met the Rubrics on the test input.
 
-Recipe and Rubric rules generalize historical examples into conditions, transformations and checks. The worker retries generation when it detects copied learning records. The evaluator receives only criteria, required flags and the pass threshold from the Rubric. Evidence references remain available for learning audits.
+Recipe and Rubric rules generalize historical examples into conditions, transformations and checks. When Recipe generation copies learning records, the worker identifies where to look and asks the model to use reusable rules and placeholders. The evaluator receives only criteria, required flags and the pass threshold from the Rubric. Evidence references remain available for learning audits.
 
 During Recipe analysis the worker asks for clarification only when the evidence leaves multiple plausible interpretations of a reusable rule and the choice changes a future outcome or the rule's applicability. The worker applies rules supported by the evidence directly and expresses differences that future inputs or established conditions can resolve as parameters or branches.
 

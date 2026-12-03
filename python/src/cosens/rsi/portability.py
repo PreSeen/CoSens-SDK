@@ -58,15 +58,18 @@ class LearningLiterals:
         return False
 
 
-def recipe_rule_text(recipe):
-    fields = [recipe["name"], recipe["description"], recipe["instructions"]]
+def recipe_rule_fields(recipe):
+    for key in ("name", "description", "instructions"):
+        yield key, recipe[key]
     for resource in recipe.get("resources", []):
-        fields.extend(
-            value
-            for value in (resource.get("path"), resource.get("content"))
-            if isinstance(value, str)
-        )
-    return fields
+        for key, label in (("path", "all resource paths"), ("content", "all resource contents")):
+            value = resource.get(key)
+            if isinstance(value, str):
+                yield label, value
+
+
+def recipe_rule_text(recipe):
+    return [value for _, value in recipe_rule_fields(recipe)]
 
 
 def rubric_rule_text(rubrics):
