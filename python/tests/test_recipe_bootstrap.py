@@ -50,7 +50,7 @@ def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None, reg
 
 
 def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published="published", sha256=None,
-           authorization="Bearer fixture-cloud-token", metadata_barrier=None, host="rsi.example"):
+           authorization="Bearer fixture-cloud-token", metadata_barrier=None, host="rsi.example", mount="/api/rsi"):
     calls = []
     signed = f"https://objects.example/{selected}.zip?signature=fixture"
 
@@ -62,11 +62,11 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
             return httpx.Response(200, content=archive)
         assert request.headers["Authorization"] == authorization
         assert request.url.host == host
-        if request.url.path == f"/api/rsi/recipes/{RECIPE}/versions/{selected}/download-url":
+        if request.url.path == f"{mount}/recipes/{RECIPE}/versions/{selected}/download-url":
             assert request.method == "POST"
             return httpx.Response(200, json={"url": signed})
         if request.method == "POST":
-            assert request.url.path == "/api/rsi/recipes_upsert"
+            assert request.url.path == f"{mount}/recipes_upsert"
             message = BytesParser(policy=policy.default).parsebytes(
                 f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode() + request.content
             )
@@ -76,7 +76,7 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
             }
             assert fields["recipe_id"] == RECIPE.encode()
             return httpx.Response(200, json={"recipe_id": RECIPE, "recipe_version_id": NEXT_VERSION})
-        if request.url.path == f"/api/rsi/recipes/{RECIPE}":
+        if request.url.path == f"{mount}/recipes/{RECIPE}":
             if metadata_barrier is not None:
                 metadata_barrier.wait(timeout=5)
             return httpx.Response(200, json={
@@ -105,7 +105,7 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(
 ):
     client, request, archive = _setup(tmp_path, monkeypatch, rsi_base_url=rsi_base_url, region=region)
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://ignored.example/api")
-    calls = _cloud(monkeypatch, archive, host=host)
+    calls = _cloud(monkeypatch, archive, host=host, mount="/api/v1" if region == "CN" else "/api/rsi")
     created = client.execution_create(**request)
     assert created["recipe_id"] == RECIPE
     assert [(method, selector) for method, _, selector in calls] == [("GET", "active"), ("POST", None), ("GET", None)]

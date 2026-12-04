@@ -41,7 +41,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 - Python `execution_create()` accepts `evidence.input_text` as a replay input for tasks whose request comes from chat.
 - Local Python RSI activates newly generated Recipes after one replay regardless of score. Versions with pending clarification are provisional. The SDK freezes the final Task ZIP after clarification, and explicit retests use the Rubric to decide whether to publish.
 - Local RSI explains test results in plain language and uses the primary language of the current task for test reasons, clarification questions, and their options.
-- Python cloud RSI requests, including local Recipe sync, use the gateway mount `/api/rsi`. Previously saved Recipe destinations still match the same gateway and Virtual User after the path change.
+- Python cloud RSI requests, including local Recipe sync, use `/api/v1` in CN and `/api/rsi` in US and CN-dev. Explicit `/api/v1`, `/api/rsi`, and `/v1` mounts are preserved. Previously saved Recipe destinations still match equivalent mounts on the same gateway and Virtual User.
 - A local Task can publish its approved ZIP as a new version of a cloud Recipe that is already cached on the device.
 - Local `execution_create()` can download a missing published Recipe before queuing an update and keep its formal cloud identity. Local Recipe references can pin a version with `recipe_version_id`.
 - Local RSI in Python adds `task_list()`, `task_get()`, and `task_restart()` for task cards, clarification history, and execution restarts. Task details expose a ZIP for the final qualified Recipe version.

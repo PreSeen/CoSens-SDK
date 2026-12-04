@@ -36,9 +36,9 @@ from .models import (
 _RSI_API_PREFIX = "/api/rsi"
 Region = Literal["CN", "CN-dev", "US"]
 _REGION_GATEWAYS: dict[Region, str] = {
-    "CN": "https://friday-rsi-cn.stardust-ai.com",
-    "CN-dev": "https://friday-memeory-dev.rosettalab.top",
-    "US": "https://cosens-rsi.corpintra.cosens.ai",
+    "CN": "https://friday-rsi-cn.stardust-ai.com/api/v1",
+    "CN-dev": "https://friday-memeory-dev.rosettalab.top/api/rsi",
+    "US": "https://cosens-rsi.corpintra.cosens.ai/api/rsi",
 }
 # The CoSens gateway accepts request bodies up to 10 MiB.
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
@@ -166,8 +166,13 @@ def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None,
     value = str(url)
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or "?" in value or "#" in value:
         raise ValueError(f"{option or 'COSENS_RSI_BASE_URL'} must be an HTTP(S) address without embedded credentials, query or fragment")
-    base = value.rstrip("/").removesuffix("/v1")
-    return base if base.endswith(_RSI_API_PREFIX) else base.removesuffix("/api") + _RSI_API_PREFIX
+    base = value.rstrip("/")
+    # Retain the old versioned RSI spelling while respecting complete mounts.
+    if base.endswith(_RSI_API_PREFIX + "/v1"):
+        return base.removesuffix("/v1")
+    if base.endswith(("/api/v1", _RSI_API_PREFIX, "/v1")):
+        return base
+    return base.removesuffix("/api") + _RSI_API_PREFIX
 
 
 def _recipe_destination(url, virtual_user_id):
@@ -176,8 +181,12 @@ def _recipe_destination(url, virtual_user_id):
 
 def _recipe_base_aliases(base_url):
     # Older journals recorded the configured prefix with or without the API version.
-    mount = base_url.removesuffix(_RSI_API_PREFIX)
-    return base_url, mount + "/api/v1", mount + "/api", mount + "/v1", mount
+    mount = base_url
+    for suffix in ("/api/v1", _RSI_API_PREFIX, "/v1"):
+        if mount.endswith(suffix):
+            mount = mount.removesuffix(suffix)
+            break
+    return mount + _RSI_API_PREFIX, mount + "/api/v1", mount + "/api", mount + "/v1", mount
 
 
 def _matches_recipe_destination(recorded, current):

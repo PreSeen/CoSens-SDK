@@ -74,11 +74,11 @@ def _local_new_version(client, recipe):
     return version["id"], markdown
 
 
-def _transport(monkeypatch, handler, *, authorization="Bearer fixture-key"):
+def _transport(monkeypatch, handler, *, authorization="Bearer fixture-key", paths=("/api/rsi/recipes_upsert",)):
     calls = []
 
     def receive(request):
-        assert request.method == "POST" and request.url.path == "/api/rsi/recipes_upsert"
+        assert request.method == "POST" and request.url.path in paths
         assert request.headers["Authorization"] == authorization
         message = BytesParser(policy=policy.default).parsebytes(
             f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode()
@@ -180,7 +180,7 @@ def test_local_upload_uses_upload_headers(tmp_path, monkeypatch):
         assert calls[-1] == ("upload-key", {"file": path.read_bytes()})
         return httpx.Response(200, json=V1)
 
-    calls = _transport(monkeypatch, receive, authorization="Bearer fixture-access-token")
+    calls = _transport(monkeypatch, receive, authorization="Bearer fixture-access-token", paths=("/api/v1/recipes_upsert",))
     assert client.recipes_upsert(task_id, idempotency_key="upload-key") == V1
     monkeypatch.delenv("COSENS_RSI_BASE_URL")
     tenant_only = _publishing_client(tmp_path, headers={"X-Virtual-User-Id": "vu_fixture"})
@@ -772,7 +772,7 @@ def test_local_upload_retries_task_with_original_frozen_zip_after_timeout(tmp_pa
             raise httpx.ReadTimeout("fixture timeout", request=request)
         return httpx.Response(200, json=V1)
 
-    calls = _transport(monkeypatch, receive)
+    calls = _transport(monkeypatch, receive, paths=("/api/rsi/recipes_upsert", "/api/v1/recipes_upsert"))
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://different.example/api/")
     with pytest.raises(RSIError, match="could not be reached"):
         _publishing_client(tmp_path, rsi_base_url=RSI_URL).recipes_upsert(task_id, idempotency_key="retry-task")

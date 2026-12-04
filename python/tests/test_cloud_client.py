@@ -74,16 +74,16 @@ def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch
             client()
     assert urls == [
         "https://stage.example/api/rsi/executions/run",
-        "https://stage.example/api/rsi/executions/run", "https://direct.example/api/rsi/executions/run",
-        "https://stage.example/mounted/api/rsi/executions/run",
+        "https://stage.example/api/v1/executions/run", "https://direct.example/api/rsi/executions/run",
+        "https://stage.example/mounted/v1/executions/run",
         "https://stage.example/mounted/api/rsi/recipes/recipe_1/versions/version_1/download-url",
     ]
 
 
 @pytest.mark.parametrize(("region", "gateway"), [
-    ("CN", "https://friday-rsi-cn.stardust-ai.com"),
-    ("CN-dev", "https://friday-memeory-dev.rosettalab.top"),
-    ("US", "https://cosens-rsi.corpintra.cosens.ai"),
+    ("CN", "https://friday-rsi-cn.stardust-ai.com/api/v1"),
+    ("CN-dev", "https://friday-memeory-dev.rosettalab.top/api/rsi"),
+    ("US", "https://cosens-rsi.corpintra.cosens.ai/api/rsi"),
 ])
 def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch, region, gateway):
     urls = []
@@ -100,7 +100,7 @@ def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_pa
         client.execution_get("run")
     with closing(CloudRSIClient(api_key="k", region=region, transport=transport)) as client:
         client.execution_get("run")
-    assert urls == [f"{gateway}/api/rsi/executions/run"] * 2
+    assert urls == [f"{gateway}/executions/run"] * 2
     for invalid_region in ("EU", "CN-DEV", "cn-dev"):
         with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
             RSIClient(api_key="k", region=invalid_region)
@@ -430,3 +430,30 @@ def test_cloud_rejects_invalid_evidence_time_before_sending(tmp_path, created_at
     with pytest.raises(ValueError, match="created_at"):
         client.execution_append_evidence("first", evidence=evidence)
     assert seen == []
+
+
+@pytest.mark.parametrize("mount", ["/api/v1", "/api/rsi", "/v1"])
+def test_complete_nested_mounts_are_preserved(monkeypatch, mount):
+    urls = []
+    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://example.test/nested" + mount + "/")
+    with closing(CloudRSIClient(api_key="k", transport=httpx.MockTransport(
+        lambda request: (urls.append(str(request.url)) or httpx.Response(200, json={}))
+    ))) as client:
+        client.execution_get("run")
+    assert urls == ["https://example.test/nested" + mount + "/executions/run"]
+
+
+def test_recipe_destination_aliases_preserve_origin_and_virtual_user():
+    from cosens.rsi.cloud import _matches_recipe_destination
+
+    current = {"base_url": "https://example.test/nested/api/v1", "virtual_user_id": "vu1"}
+    for suffix in ("", "/api", "/api/rsi", "/api/v1", "/v1"):
+        assert _matches_recipe_destination(
+            {"base_url": "https://example.test/nested" + suffix, "virtual_user_id": "vu1"}, current
+        )
+    assert not _matches_recipe_destination(
+        {"base_url": "https://other.test/nested/api/rsi", "virtual_user_id": "vu1"}, current
+    )
+    assert not _matches_recipe_destination(
+        {"base_url": "https://example.test/nested/api/rsi", "virtual_user_id": "vu2"}, current
+    )
