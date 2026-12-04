@@ -167,9 +167,6 @@ def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None,
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or "?" in value or "#" in value:
         raise ValueError(f"{option or 'COSENS_RSI_BASE_URL'} must be an HTTP(S) address without embedded credentials, query or fragment")
     base = value.rstrip("/")
-    # Retain the old versioned RSI spelling while respecting complete mounts.
-    if base.endswith(_RSI_API_PREFIX + "/v1"):
-        return base.removesuffix("/v1")
     if base.endswith(("/api/v1", _RSI_API_PREFIX, "/v1")):
         return base
     return base.removesuffix("/api") + _RSI_API_PREFIX
@@ -180,13 +177,12 @@ def _recipe_destination(url, virtual_user_id):
 
 
 def _recipe_base_aliases(base_url):
-    # Older journals recorded the configured prefix with or without the API version.
-    mount = base_url
-    for suffix in ("/api/v1", _RSI_API_PREFIX, "/v1"):
-        if mount.endswith(suffix):
-            mount = mount.removesuffix(suffix)
-            break
-    return mount + _RSI_API_PREFIX, mount + "/api/v1", mount + "/api", mount + "/v1", mount
+    # Only the CN migration is known to route both mounts to the same backend.
+    cn_base = _REGION_GATEWAYS["CN"]
+    cn_legacy = cn_base.removesuffix("/api/v1") + _RSI_API_PREFIX
+    if base_url in (cn_base, cn_legacy):
+        return cn_base, cn_legacy
+    return (base_url,)
 
 
 def _matches_recipe_destination(recorded, current):

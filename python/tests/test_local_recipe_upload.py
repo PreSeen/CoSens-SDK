@@ -247,7 +247,7 @@ def test_local_upload_promotes_primary_keys_and_replays_old_version(
         conn.execute(
             """UPDATE idempotency SET request=json_set(request,'$.base_url',?)
                WHERE scope IN ('recipe_cloud_identity','recipe_cloud_upload_receipt')""",
-            (RSI_URL,),
+            (RSI_URL + "/rsi",),
         )
     next_id, markdown = _local_new_version(client, via_alias)
     second_zip = _zip(tmp_path / "second.zip", markdown)
@@ -304,9 +304,8 @@ def test_local_upload_promotes_primary_keys_and_replays_old_version(
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("recorded_gateway", [RSI_URL, RSI_URL + "/v1"])
 def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
-    tmp_path, monkeypatch, recorded_gateway
+    tmp_path, monkeypatch
 ):
     client, first = _fixture_recipe(tmp_path)
     recipe_id, version_id = first["id"], first["active_version_id"]
@@ -326,7 +325,7 @@ def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
     with client._queue.store.transaction() as conn:
         conn.execute(
             "UPDATE idempotency SET request=json_set(request,'$.base_url',?) WHERE scope='recipe_cloud_upload_pending'",
-            (recorded_gateway,),
+            (RSI_URL + "/rsi",),
         )
     reopened = RSIClient(data_dir=tmp_path)
     with pytest.raises(Conflict, match="same version, ZIP and idempotency key"):
@@ -447,7 +446,7 @@ def test_schema_8_adopts_already_uploaded_ids(tmp_path, monkeypatch):
     execution_id = _completed_execution(client, recipe_id, version_id)
     package = _zip(tmp_path / "base.zip")
     plan = {
-        "base_url": "https://rsi.example/api",
+        "base_url": "https://rsi.example/api/rsi",
         "virtual_user_id": None,
         "local_recipe_id": recipe_id,
         "local_recipe_version_id": version_id,
@@ -775,14 +774,14 @@ def test_local_upload_retries_task_with_original_frozen_zip_after_timeout(tmp_pa
     calls = _transport(monkeypatch, receive, paths=("/api/rsi/recipes_upsert", "/api/v1/recipes_upsert"))
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://different.example/api/")
     with pytest.raises(RSIError, match="could not be reached"):
-        _publishing_client(tmp_path, rsi_base_url=RSI_URL).recipes_upsert(task_id, idempotency_key="retry-task")
+        _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com/api/rsi").recipes_upsert(task_id, idempotency_key="retry-task")
     with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
         _publishing_client(tmp_path).recipes_upsert(task_id, idempotency_key="retry-task")
     monkeypatch.delenv("COSENS_RSI_BASE_URL")
     with pytest.raises(InvalidState, match="COSENS_RSI_BASE_URL"):
         _publishing_client(tmp_path).recipes_upsert(task_id, idempotency_key="retry-task")
 
-    assert _publishing_client(tmp_path, rsi_base_url=RSI_URL + "/v1/").recipes_upsert(task_id, idempotency_key="retry-task") == V1
+    assert _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com/api/v1").recipes_upsert(task_id, idempotency_key="retry-task") == V1
     assert calls[0] == calls[1]
 
 
@@ -1030,3 +1029,25 @@ def test_historical_upload_preserves_formal_ids_without_reconstructing_different
     monkeypatch.setenv("COSENS_RSI_BASE_URL", RSI_URL)
     assert reopened.recipes_upsert(execution_id) == V1
     assert len(calls) == 1
+
+
+def test_retry_cannot_switch_between_independent_custom_mounts(tmp_path, monkeypatch):
+    client, recipe = _fixture_recipe(tmp_path)
+    task_id = _completed_execution(client, recipe["id"], recipe["active_version_id"])
+    publications = {"/nested/api/rsi/recipes_upsert": {}, "/nested/api/v1/recipes_upsert": {}}
+
+    def receive(request, calls):
+        ledger = publications[request.url.path]
+        ledger.setdefault(request.headers["Idempotency-Key"], V1)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("response lost after publication", request=request)
+        return httpx.Response(200, json=ledger[request.headers["Idempotency-Key"]])
+
+    calls = _transport(monkeypatch, receive, paths=tuple(publications))
+    base = "https://rsi.example/nested"
+    with pytest.raises(RSIError, match="could not be reached"):
+        _publishing_client(tmp_path, rsi_base_url=base + "/api/rsi").recipes_upsert(task_id, idempotency_key="key")
+    with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
+        _publishing_client(tmp_path, rsi_base_url=base + "/api/v1").recipes_upsert(task_id, idempotency_key="key")
+    assert len(calls) == 1
+    assert [len(ledger) for ledger in publications.values()] == [1, 0]

@@ -432,7 +432,7 @@ def test_cloud_rejects_invalid_evidence_time_before_sending(tmp_path, created_at
     assert seen == []
 
 
-@pytest.mark.parametrize("mount", ["/api/v1", "/api/rsi", "/v1"])
+@pytest.mark.parametrize("mount", ["/api/v1", "/api/rsi", "/v1", "/api/rsi/v1"])
 def test_complete_nested_mounts_are_preserved(monkeypatch, mount):
     urls = []
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://example.test/nested" + mount + "/")
@@ -446,14 +446,14 @@ def test_complete_nested_mounts_are_preserved(monkeypatch, mount):
 def test_recipe_destination_aliases_preserve_origin_and_virtual_user():
     from cosens.rsi.cloud import _matches_recipe_destination
 
-    current = {"base_url": "https://example.test/nested/api/v1", "virtual_user_id": "vu1"}
-    for suffix in ("", "/api", "/api/rsi", "/api/v1", "/v1"):
-        assert _matches_recipe_destination(
-            {"base_url": "https://example.test/nested" + suffix, "virtual_user_id": "vu1"}, current
+    cn = "https://friday-rsi-cn.stardust-ai.com"
+    current = {"base_url": cn + "/api/v1", "virtual_user_id": "vu1"}
+    assert _matches_recipe_destination({"base_url": cn + "/api/rsi", "virtual_user_id": "vu1"}, current)
+    assert not _matches_recipe_destination({"base_url": cn + "/api/rsi", "virtual_user_id": "vu2"}, current)
+    assert not _matches_recipe_destination({"base_url": "https://other.test/api/rsi", "virtual_user_id": "vu1"}, current)
+    custom = {"base_url": "https://example.test/nested/api/v1", "virtual_user_id": "vu1"}
+    assert _matches_recipe_destination(custom, custom)
+    for suffix in ("", "/api", "/api/rsi", "/v1"):
+        assert not _matches_recipe_destination(
+            {"base_url": "https://example.test/nested" + suffix, "virtual_user_id": "vu1"}, custom
         )
-    assert not _matches_recipe_destination(
-        {"base_url": "https://other.test/nested/api/rsi", "virtual_user_id": "vu1"}, current
-    )
-    assert not _matches_recipe_destination(
-        {"base_url": "https://example.test/nested/api/rsi", "virtual_user_id": "vu2"}, current
-    )
