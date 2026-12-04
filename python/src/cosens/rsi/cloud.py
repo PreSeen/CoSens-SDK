@@ -167,9 +167,9 @@ def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None,
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or "?" in value or "#" in value:
         raise ValueError(f"{option or 'COSENS_RSI_BASE_URL'} must be an HTTP(S) address without embedded credentials, query or fragment")
     base = value.rstrip("/")
-    if base.endswith(("/api/v1", _RSI_API_PREFIX, "/v1")):
+    if base.endswith(("/api", "/api/v1", _RSI_API_PREFIX, "/v1")):
         return base
-    return base.removesuffix("/api") + _RSI_API_PREFIX
+    return base + _RSI_API_PREFIX
 
 
 def _recipe_destination(url, virtual_user_id):

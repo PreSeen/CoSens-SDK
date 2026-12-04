@@ -15,7 +15,7 @@ from cosens.rsi import CloudRSIClient, Conflict, InvalidState, NotFound, RSIClie
 
 @pytest.fixture(autouse=True)
 def rsi_gateway(monkeypatch):
-    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api")
+    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api/rsi")
 
 
 def recording(responses=None):
@@ -32,7 +32,7 @@ def recording(responses=None):
 
 def test_default_is_cloud_and_data_dir_selects_local(tmp_path, monkeypatch):
     monkeypatch.setenv("COSENS_API_KEY", "k")
-    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api")
+    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api/rsi")
     assert isinstance(RSIClient(), CloudRSIClient)
     local = RSIClient(data_dir=tmp_path, config=None)
     assert local.mode == "local"
@@ -73,7 +73,7 @@ def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch
         with pytest.raises(ValueError, match="COSENS_RSI_BASE_URL"):
             client()
     assert urls == [
-        "https://stage.example/api/rsi/executions/run",
+        "https://stage.example/api/executions/run",
         "https://stage.example/api/v1/executions/run", "https://direct.example/api/rsi/executions/run",
         "https://stage.example/mounted/v1/executions/run",
         "https://stage.example/mounted/api/rsi/recipes/recipe_1/versions/version_1/download-url",
@@ -432,7 +432,7 @@ def test_cloud_rejects_invalid_evidence_time_before_sending(tmp_path, created_at
     assert seen == []
 
 
-@pytest.mark.parametrize("mount", ["/api/v1", "/api/rsi", "/v1", "/api/rsi/v1"])
+@pytest.mark.parametrize("mount", ["/api", "/api/v1", "/api/rsi", "/v1", "/api/rsi/v1"])
 def test_complete_nested_mounts_are_preserved(monkeypatch, mount):
     urls = []
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://example.test/nested" + mount + "/")

@@ -30,7 +30,7 @@ def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None, reg
     (payload / "helpers").mkdir()
     (payload / "helpers" / "snippet.txt").write_text("supporting data")
     archive = build_recipe_package(payload)
-    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api")
+    monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://rsi.example/api/rsi")
     monkeypatch.setenv("COSENS_API_KEY", "fixture-cloud-api-key")
     options = {
         "auto_start": False,

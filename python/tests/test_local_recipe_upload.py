@@ -22,7 +22,7 @@ from cosens.rsi.store import Store
 MARKDOWN = "---\nname: test-recipe\ndescription: Evaluate data\n---\n\nInstructions\n"
 V1 = {"recipe_id": "recipe_cloud", "recipe_version_id": "version_cloud_1"}
 V2 = {"recipe_id": "recipe_cloud", "recipe_version_id": "version_cloud_2"}
-RSI_URL = "https://rsi.example/api"
+RSI_URL = "https://rsi.example/api/rsi"
 
 
 def _fixture_recipe(tmp_path, **options):
@@ -155,7 +155,7 @@ def test_local_upload_uses_upload_headers(tmp_path, monkeypatch):
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://ignored.example/api")
     config = {
         "auto_start": False,
-        "rsi_base_url": RSI_URL + "/v1/",
+        "rsi_base_url": "https://rsi.example/api/v1/",
         "headers": {
             "Authorization": "Bearer fixture-access-token",
             "X-Auth-Type": "access_token",
@@ -247,7 +247,7 @@ def test_local_upload_promotes_primary_keys_and_replays_old_version(
         conn.execute(
             """UPDATE idempotency SET request=json_set(request,'$.base_url',?)
                WHERE scope IN ('recipe_cloud_identity','recipe_cloud_upload_receipt')""",
-            (RSI_URL + "/rsi",),
+            (RSI_URL,),
         )
     next_id, markdown = _local_new_version(client, via_alias)
     second_zip = _zip(tmp_path / "second.zip", markdown)
@@ -325,7 +325,7 @@ def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
     with client._queue.store.transaction() as conn:
         conn.execute(
             "UPDATE idempotency SET request=json_set(request,'$.base_url',?) WHERE scope='recipe_cloud_upload_pending'",
-            (RSI_URL + "/rsi",),
+            (RSI_URL,),
         )
     reopened = RSIClient(data_dir=tmp_path)
     with pytest.raises(Conflict, match="same version, ZIP and idempotency key"):
@@ -348,7 +348,7 @@ def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
             recipe_id,
             version_id,
             package,
-            base_url="https://rsi.example/api/",
+            base_url=RSI_URL + "/",
         )
         == V1
     )
@@ -446,7 +446,7 @@ def test_schema_8_adopts_already_uploaded_ids(tmp_path, monkeypatch):
     execution_id = _completed_execution(client, recipe_id, version_id)
     package = _zip(tmp_path / "base.zip")
     plan = {
-        "base_url": "https://rsi.example/api/rsi",
+        "base_url": "https://rsi.example/api",
         "virtual_user_id": None,
         "local_recipe_id": recipe_id,
         "local_recipe_version_id": version_id,
@@ -479,7 +479,7 @@ def test_schema_8_adopts_already_uploaded_ids(tmp_path, monkeypatch):
     calls = _transport(
         monkeypatch, lambda _, __: pytest.fail("migration issued an upload")
     )
-    assert _upload(reopened, recipe_id, version_id, package) == V1
+    assert _upload(reopened, recipe_id, version_id, package, base_url="https://rsi.example/api") == V1
     assert calls == []
     with sqlite3.connect(tmp_path / "rsi.sqlite3") as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (10,)

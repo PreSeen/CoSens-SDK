@@ -2,7 +2,7 @@
 
 Install with `pip install --upgrade cosens-sdk`.
 
-Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/v1`, `region="US"` for `https://cosens-rsi.corpintra.cosens.ai/api/rsi`, or `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway. The SDK preserves explicit `/api/v1`, `/api/rsi`, or `/v1` mounts (including nested mounts); bare gateway addresses default to `/api/rsi`. Routes such as `/executions` are relative to that mount.
+Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/v1`, `region="US"` for `https://cosens-rsi.corpintra.cosens.ai/api/rsi`, or `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway. The SDK preserves explicit `/api`, `/api/v1`, `/api/rsi`, or `/v1` mounts (including nested mounts); bare gateway addresses default to `/api/rsi`. Routes such as `/executions` are relative to that mount.
 
 ```python
 from cosens.rsi import RSIClient
