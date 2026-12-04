@@ -36,9 +36,9 @@ from .models import (
 _RSI_API_PREFIX = "/api/rsi"
 Region = Literal["CN", "CN-dev", "US"]
 _REGION_GATEWAYS: dict[Region, str] = {
-    "CN": "https://friday-rsi-cn.stardust-ai.com/api/v1",
-    "CN-dev": "https://friday-memeory-dev.rosettalab.top/api/rsi",
-    "US": "https://cosens-rsi.corpintra.cosens.ai/api/rsi",
+    "CN": "https://friday-rsi-cn.stardust-ai.com",
+    "CN-dev": "https://friday-memeory-dev.rosettalab.top",
+    "US": "https://cosens-rsi.corpintra.cosens.ai",
 }
 # The CoSens gateway accepts request bodies up to 10 MiB.
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
@@ -177,12 +177,10 @@ def _recipe_destination(url, virtual_user_id):
 
 
 def _recipe_base_aliases(base_url):
-    # Only the CN migration is known to route both mounts to the same backend.
-    cn_base = _REGION_GATEWAYS["CN"]
-    cn_legacy = cn_base.removesuffix("/api/v1") + _RSI_API_PREFIX
-    if base_url in (cn_base, cn_legacy):
-        return cn_base, cn_legacy
-    return (base_url,)
+    # Match pending uploads saved under the previous CN default.
+    cn_gateway = _REGION_GATEWAYS["CN"]
+    cn_aliases = (cn_gateway + _RSI_API_PREFIX, cn_gateway + "/api/v1")
+    return cn_aliases if base_url in cn_aliases else (base_url,)
 
 
 def _matches_recipe_destination(recorded, current):

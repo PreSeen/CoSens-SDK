@@ -81,9 +81,9 @@ def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch
 
 
 @pytest.mark.parametrize(("region", "gateway"), [
-    ("CN", "https://friday-rsi-cn.stardust-ai.com/api/v1"),
-    ("CN-dev", "https://friday-memeory-dev.rosettalab.top/api/rsi"),
-    ("US", "https://cosens-rsi.corpintra.cosens.ai/api/rsi"),
+    ("CN", "https://friday-rsi-cn.stardust-ai.com"),
+    ("CN-dev", "https://friday-memeory-dev.rosettalab.top"),
+    ("US", "https://cosens-rsi.corpintra.cosens.ai"),
 ])
 def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch, region, gateway):
     urls = []
@@ -100,7 +100,7 @@ def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_pa
         client.execution_get("run")
     with closing(CloudRSIClient(api_key="k", region=region, transport=transport)) as client:
         client.execution_get("run")
-    assert urls == [f"{gateway}/executions/run"] * 2
+    assert urls == [f"{gateway}/api/rsi/executions/run"] * 2
     for invalid_region in ("EU", "CN-DEV", "cn-dev"):
         with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
             RSIClient(api_key="k", region=invalid_region)
@@ -447,10 +447,10 @@ def test_recipe_destination_aliases_preserve_origin_and_virtual_user():
     from cosens.rsi.cloud import _matches_recipe_destination
 
     cn = "https://friday-rsi-cn.stardust-ai.com"
-    current = {"base_url": cn + "/api/v1", "virtual_user_id": "vu1"}
-    assert _matches_recipe_destination({"base_url": cn + "/api/rsi", "virtual_user_id": "vu1"}, current)
-    assert not _matches_recipe_destination({"base_url": cn + "/api/rsi", "virtual_user_id": "vu2"}, current)
-    assert not _matches_recipe_destination({"base_url": "https://other.test/api/rsi", "virtual_user_id": "vu1"}, current)
+    current = {"base_url": cn + "/api/rsi", "virtual_user_id": "vu1"}
+    assert _matches_recipe_destination({"base_url": cn + "/api/v1", "virtual_user_id": "vu1"}, current)
+    assert not _matches_recipe_destination({"base_url": cn + "/api/v1", "virtual_user_id": "vu2"}, current)
+    assert not _matches_recipe_destination({"base_url": "https://other.test/api/v1", "virtual_user_id": "vu1"}, current)
     custom = {"base_url": "https://example.test/nested/api/v1", "virtual_user_id": "vu1"}
     assert _matches_recipe_destination(custom, custom)
     for suffix in ("", "/api", "/api/rsi", "/v1"):

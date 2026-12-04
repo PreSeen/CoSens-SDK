@@ -3,6 +3,7 @@
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
 ## Unreleased
+- Python uses `/api/rsi` for every built-in RSI region. Pending uploads saved under the previous CN path can resume on the same gateway and Virtual User.
 
 - Local TypeScript RSI clients accept `region` (`CN`, `CN-dev`, or `US`) for cloud Recipe uploads and downloads. Gateway selection uses `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`.
 - TypeScript local execution inputs reject the cloud-only `created_at` evidence field.

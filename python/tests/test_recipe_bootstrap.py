@@ -105,7 +105,7 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(
 ):
     client, request, archive = _setup(tmp_path, monkeypatch, rsi_base_url=rsi_base_url, region=region)
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://ignored.example/api")
-    calls = _cloud(monkeypatch, archive, host=host, mount="/api/v1" if region == "CN" else "/api/rsi")
+    calls = _cloud(monkeypatch, archive, host=host, mount="/api/v1" if rsi_base_url else "/api/rsi")
     created = client.execution_create(**request)
     assert created["recipe_id"] == RECIPE
     assert [(method, selector) for method, _, selector in calls] == [("GET", "active"), ("POST", None), ("GET", None)]

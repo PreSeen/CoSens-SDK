@@ -768,20 +768,22 @@ def test_local_upload_retries_task_with_original_frozen_zip_after_timeout(tmp_pa
 
     def receive(request, calls):
         if len(calls) == 1:
+            assert request.url.path == "/api/v1/recipes_upsert"
             raise httpx.ReadTimeout("fixture timeout", request=request)
+        assert request.url.path == "/api/rsi/recipes_upsert"
         return httpx.Response(200, json=V1)
 
     calls = _transport(monkeypatch, receive, paths=("/api/rsi/recipes_upsert", "/api/v1/recipes_upsert"))
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://different.example/api/")
     with pytest.raises(RSIError, match="could not be reached"):
-        _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com/api/rsi").recipes_upsert(task_id, idempotency_key="retry-task")
+        _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com/api/v1").recipes_upsert(task_id, idempotency_key="retry-task")
     with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
         _publishing_client(tmp_path).recipes_upsert(task_id, idempotency_key="retry-task")
     monkeypatch.delenv("COSENS_RSI_BASE_URL")
     with pytest.raises(InvalidState, match="COSENS_RSI_BASE_URL"):
         _publishing_client(tmp_path).recipes_upsert(task_id, idempotency_key="retry-task")
 
-    assert _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com/api/v1").recipes_upsert(task_id, idempotency_key="retry-task") == V1
+    assert _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com").recipes_upsert(task_id, idempotency_key="retry-task") == V1
     assert calls[0] == calls[1]
 
 
