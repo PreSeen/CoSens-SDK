@@ -437,26 +437,31 @@ export interface Runtime {
   extract_feedback?(
     files: EvidenceFile[],
     trace_path: string,
+    reuseRecipeOnLimit?: () => boolean,
   ): Promise<unknown>;
   analyze(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     trace_path: string,
+    reuseRecipeOnLimit?: () => boolean,
   ): Promise<unknown>;
   generate(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     trace_path: string,
+    reuseRecipeOnLimit?: () => boolean,
   ): Promise<unknown>;
   execute(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     workspace: string,
     trace_path: string,
+    reuseRecipeOnLimit?: () => boolean,
   ): Promise<unknown>;
   assess(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     trace_path: string,
+    reuseRecipeOnLimit?: () => boolean,
   ): Promise<unknown>;
 }

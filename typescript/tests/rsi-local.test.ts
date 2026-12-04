@@ -2423,6 +2423,193 @@ test('current-case replay uses the task language and keeps scores advisory for n
   assert.deepEqual(question.options.map(({ label }) => label), ['保留', '省略']);
 });
 
+const toolLimitScenarios = [
+  {
+    name: 'finalizes the first Recipe within the tool limit',
+    stalled: ['FeedbackExtraction', 'RecipeContent'],
+    expected: { FeedbackExtraction: 4, Analysis: 1, RecipeContent: 4 },
+  },
+  {
+    name: 'reuses the latest existing Recipe when feedback reaches the tool limit',
+    stalled: ['FeedbackExtraction'],
+    expected: { FeedbackExtraction: 3 },
+    existing: true,
+  },
+  {
+    name: 'keeps the generated Recipe when replay reaches the tool limit',
+    stalled: ['replay'],
+    expected: { FeedbackExtraction: 1, Analysis: 1, RecipeContent: 1, replay: 3 },
+    replay: true,
+  },
+  {
+    name: 'rejects malformed first Recipe content at the tool limit',
+    stalled: ['RecipeContent'],
+    expected: { FeedbackExtraction: 1, Analysis: 1, RecipeContent: 4 },
+    malformed: true,
+  },
+] satisfies Array<{
+  name: string;
+  stalled: string[];
+  expected: Record<string, number>;
+  existing?: boolean;
+  replay?: boolean;
+  malformed?: boolean;
+}>;
+
+for (const scenario of toolLimitScenarios) {
+  test(scenario.name, async (t) => {
+    const data_dir = mkdtempSync(join(tmpdir(), 'cosens-rsi-tool-limit-'));
+    const api_key_env = 'COSENS_RSI_TOOL_LIMIT_FIXTURE_KEY';
+    const previous = process.env[api_key_env];
+    process.env[api_key_env] = 'fixture-key';
+    const client = new RSIClient({
+      data_dir,
+      config: {
+        model: { model: 'deepseek-flash', base_url: 'http://127.0.0.1:1/v1', api_key_env },
+        recursion_limit: 4,
+      },
+      auto_start: false,
+    });
+    t.after(() => {
+      client.close();
+      if (previous === undefined) delete process.env[api_key_env];
+      else process.env[api_key_env] = previous;
+      rmSync(data_dir, { recursive: true, force: true });
+    });
+
+    const context_path = join(data_dir, 'context.json');
+    writeFileSync(context_path, JSON.stringify({ transcript: 'x'.repeat(18_000) }));
+    const replayInput = join(data_dir, 'source.txt');
+    writeFileSync(replayInput, 'List the main points.');
+    const material = client.material_create({
+      manifest: {
+        context_path,
+        files: scenario.replay ? [{ path: replayInput, role: 'input' }] : [],
+      },
+    });
+    const content = {
+      name: 'Summarize the source',
+      description: 'Extract the main points.',
+      instructions: 'Write the main points as a short summary.',
+    };
+    const existing = scenario.existing
+      ? client.recipe_insert(content,
+        `---\nname: ${content.name}\ndescription: ${content.description}\n---\n\n${content.instructions}\n`)
+      : undefined;
+    const latest = existing && client.store.tx(() => {
+      const version = client.store.append(existing, {
+        ...content,
+        instructions: 'Write a short executive summary.',
+      });
+      assert.ok(client.store.publishRecipeVersion(existing.id, version.id));
+      return version;
+    });
+    const replies = new Map<string, object>([
+      ['FeedbackExtraction', { items: [] }],
+      ['Analysis', {
+        recipe_name: content.name,
+        sufficient_information: true,
+        rubrics: { criteria: [{
+          id: 'summary', description: 'Cover the main points.', source: 'agent_inference',
+        }] },
+      }],
+      ['RecipeContent', scenario.malformed ? { name: content.name } : content],
+    ]);
+
+    const requests: Record<string, number> = {};
+    t.mock.method(globalThis, 'fetch', async (_url, options) => {
+      const body = JSON.parse(String(options.body));
+      const tools: string[] = body.tools.map(
+        (tool: { function: { name: string } }) => tool.function.name,
+      );
+      const stage = tools.find((name) => replies.has(name)) ?? 'replay';
+      const turn = (requests[stage] ?? 0) + 1;
+      requests[stage] = turn;
+      const stalled = scenario.stalled.includes(stage);
+      let name = stage;
+      let args = replies.get(stage);
+      if (stalled && (turn < 4 || stage === 'replay')) {
+        const { evidence_catalog } = JSON.parse(body.messages[1].content);
+        assert.ok(tools.includes('read_evidence'));
+        name = 'read_evidence';
+        args = {
+          locator: evidence_catalog[0].locator,
+          offset: stage === 'replay' ? 0 : (turn - 1) * 8_192,
+        };
+      } else if (stalled) {
+        assert.deepEqual(tools, [stage]);
+        assert.equal(body.tool_choice, 'auto');
+        assert.match(body.messages.at(-1).content, /submit the final result now/);
+        const pages = body.messages
+          .filter((message: { role: string }) => message.role === 'tool')
+          .map((message: { content: string }) => JSON.parse(message.content));
+        assert.deepEqual(pages.map((page: { offset: number }) => page.offset), [0, 8_192, 16_384]);
+        assert.equal(pages[0].text_omitted, true);
+      }
+      assert.ok(args, `Unexpected ${stage} request`);
+      return Response.json({
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{
+              id: `call-${turn}`,
+              type: 'function',
+              function: { name, arguments: JSON.stringify(args) },
+            }],
+          },
+        }],
+      });
+    });
+
+    const execution = await client.execution_create({
+      material_ids: [material.id],
+      ...(existing ? { base_recipe_version_id: existing.active_version_id } : {}),
+      policy: {
+        artifact_confirmed: true,
+        confirmation_ref: 'tool-limit-fixture',
+        ...(scenario.replay ? {
+          test_task: {
+            instruction: 'Write the summary.',
+            input_locators: material.files
+              .filter(({ role }) => role === 'input')
+              .map(({ locator }) => locator),
+          },
+        } : {}),
+      },
+    });
+    await client.run_pending();
+    const finished = client.execution_get(execution.id);
+    assert.deepEqual(requests, scenario.expected);
+    if (scenario.malformed) {
+      assert.equal(finished.status, 'failed');
+      assert.equal(finished.error?.code, 'invalid_model_output');
+      assert.equal(finished.recipe_version_id, null);
+      return;
+    }
+    assert.equal(finished.status, 'completed', JSON.stringify(finished.error));
+    assert.ok(finished.recipe_id);
+    assert.ok(finished.recipe_version_id);
+    const recipe = client.recipe_get(finished.recipe_id);
+    assert.equal(recipe.active_version_id, finished.recipe_version_id);
+    assert.equal(recipe.latest_version_id, finished.recipe_version_id);
+    assert.deepEqual(recipe.selected_version?.content, latest?.content ?? content);
+    assert.equal(finished.result?.published, !existing);
+    assert.equal(finished.result?.test_status, 'unverifiable');
+    if (existing) {
+      assert.equal(recipe.id, existing.id);
+      assert.equal(finished.recipe_version_id, latest?.id);
+      assert.equal(recipe.selected_version?.number, 2);
+      assert.deepEqual(finished.test_results, []);
+    } else if (scenario.replay) {
+      assert.equal(finished.test_results[0].status, 'unverifiable');
+      assert.equal(finished.test_results[0].error?.code, 'invalid_model_output');
+      assert.equal(finished.test_results[0].version_id, finished.recipe_version_id);
+    }
+  });
+}
+
 test('direct model loop preserves tool order and correlates every response with its call', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'cosens-rsi-model-wire-'));
   const key = 'COSENS_RSI_FIXTURE_KEY';

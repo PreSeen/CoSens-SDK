@@ -16,7 +16,7 @@ import {
   workspace_files,
 } from './materials.js';
 import { replayUserRequest } from './replay-context.js';
-import { failureDetails, ModelStatusError } from './model-error.js';
+import { failureDetails, ModelStatusError, ModelToolLimitError } from './model-error.js';
 import { LearningLiterals, rubricRuleText } from './portability.js';
 import { uid } from './store.js';
 import { stageProgress } from './progress.js';
@@ -76,6 +76,17 @@ export class Engine {
   }
   private guard(revision?: number) {
     return this.store.guard(this.id, this.owner, this.fence, revision);
+  }
+
+  private availableRecipe(execution: Execution) {
+    if (execution.test_request) return undefined;
+    const recipeId = execution.recipe_id ?? (execution.base_recipe_version_id
+      ? this.store.version_by_id(execution.base_recipe_version_id, 'recipe').object_id
+      : null);
+    if (!recipeId) return undefined;
+    const recipe = this.store.get<Recipe>(recipeId, 'recipe');
+    if (recipe.archived_at || !recipe.active_version_id) return undefined;
+    return { recipe_id: recipe.id, recipe_version_id: recipe.active_version_id };
   }
 
   private inStage(revision: number, stage: string, round = 1): Execution {
@@ -174,6 +185,7 @@ export class Engine {
       : undefined;
     const files = this.evidence(execution);
     const literals = this.learningLiterals(execution);
+    const reuseRecipe = () => !!this.availableRecipe(this.guard(state.revision));
     let feedback: Analysis['feedback'];
     if (!fixed && this.runtime.extract_feedback) {
       const sources = files.filter(
@@ -184,6 +196,7 @@ export class Engine {
             await this.runtime.extract_feedback(
               sources,
               join(this.directory(state.revision), 'feedback-extraction.json'),
+              reuseRecipe,
             ),
           ).items
         : [];
@@ -218,6 +231,7 @@ export class Engine {
           context,
           files,
           join(this.directory(state.revision), 'analysis.json'),
+          reuseRecipe,
         ),
       );
       const ungroundedFeedback =
@@ -365,6 +379,7 @@ export class Engine {
         (recipeFile ? read_snapshot(recipeFile).text : undefined),
       ...(resources.size ? { base_recipe_resources: describeRecipeResources(resources) } : {}),
     };
+    const reuseRecipe = () => !!this.availableRecipe(this.guard(state.revision));
     let content: RecipeContent;
     for (let attempt = 0; ; attempt++) {
       content = RecipeSchema.parse(
@@ -372,6 +387,7 @@ export class Engine {
           context,
           files,
           join(this.directory(state.revision), `generate-${round}.json`),
+          reuseRecipe,
         ),
       );
       if (typeof context.recipe_name === 'string')
@@ -549,6 +565,7 @@ export class Engine {
       recipe,
       rubrics_version_id: state.rubric,
     });
+    const reuseRecipe = () => !execution.test_request;
     const replay = await this.replayStep(state, execution, result, () => this.runtime.execute(
       {
         recipe: recipe.content,
@@ -562,6 +579,7 @@ export class Engine {
       inputs,
       workspace,
       trace,
+      reuseRecipe,
     ));
     if (replay) atomic_json(join(attempt, 'executor-result.json'), replay.value ?? null);
     this.guard(state.revision);
@@ -636,6 +654,7 @@ export class Engine {
         },
         files,
         judgeTrace,
+        reuseRecipe,
       ));
       if (!parsed.success)
         return fail('invalid_model_output', 'Evaluator returned an invalid assessment');
@@ -739,6 +758,30 @@ export class Engine {
     return {};
   }
 
+  private finishWithAvailableRecipe(revision: number) {
+    return this.store.tx(() => {
+      const execution = this.guard();
+      if (execution.input_revision !== revision) return false;
+      if (execution.stage !== 'analyze' && execution.stage !== 'generate') return false;
+      const recipe = this.availableRecipe(execution);
+      if (!recipe) return false;
+      const provisional = execution.questions.some(
+        (question) => !(`${question.id}:${question.revision}` in execution.answers),
+      );
+      this.store.save<Execution>({
+        ...execution,
+        ...recipe,
+        recovery_config: undefined,
+        status: 'completed',
+        stage: 'done',
+        progress_percent: 100,
+        result: { test_status: 'unverifiable', provisional, published: false },
+        error: null,
+      });
+      return true;
+    });
+  }
+
   async run(): Promise<void> {
     const directory = join(this.client.data_dir, 'executions', this.id);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -797,6 +840,8 @@ export class Engine {
           if (error instanceof RSIError && error.code === 'input_changed')
             continue;
           // If the host supplied revised inputs mid-call, abandon errors from that stale run.
+          if (error instanceof ModelToolLimitError && this.finishWithAvailableRecipe(revision))
+            return;
           if (this.guard().input_revision === revision) throw error;
         }
       }
