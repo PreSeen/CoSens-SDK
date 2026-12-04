@@ -1,11 +1,13 @@
 """Atomic asynchronous operations for the CoSens Memory service."""
 
 import os
+from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, unquote
 
 import httpx
 
 _SERVICE_URL = "https://rsi.cosens.ai/api/memory"
+_FILE_SERVICE_URL = "https://api.cosens.ai"
 
 
 class MemoryError(RuntimeError):
@@ -82,6 +84,89 @@ async def memory_ingest(
     return await _request("POST", "/ingest", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
 
 
+async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virtual_user_id=None, base_url=None, api_key=None):
+    """Store a local file in the CoSens file service, the first step of a document upload.
+
+    Returns the stored file, including its ``file_id``. With ``unpack=True`` the file
+    must be a zip, and the result holds ``files`` (one per unpacked file) and ``skipped``.
+    ``base_url`` here is the file service address, not the Memory API URL.
+    """
+    if not isinstance(unpack, bool):
+        raise ValueError("unpack must be a boolean")
+    source = Path(path)
+    form = {"scopeType": "personal", "logicalBucket": "memory-source"}
+    if unpack:
+        form["unpack"] = "true"
+    name = source.name
+    if filename is not None:
+        if not isinstance(filename, str) or not filename.strip():
+            raise ValueError("filename must be a nonempty string")
+        name = form["filename"] = filename
+    with source.open("rb") as content:
+        payload = await _request(
+            "POST",
+            "/v1/files",
+            form=form,
+            files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
+            default_url=_FILE_SERVICE_URL,
+            timeout=300.0,
+            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+        )
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        raise MemoryError("CoSens file service returned an unexpected response")
+    return payload["data"]
+
+
+async def document_upload(
+    *,
+    file_ids,
+    thread_id=None,
+    source=None,
+    scope=None,
+    mode=None,
+    distill=None,
+    summary=None,
+    background=None,
+    created_at=None,
+    wait_seconds=None,
+    virtual_user_id=None,
+    base_url=None,
+    api_key=None,
+):
+    """Ingest files stored with :func:`upload_file` as memory documents.
+
+    Omitted parameters take the service defaults: ``scope="personal"``,
+    ``mode="auto"``, ``distill="auto"`` and ``wait_seconds=0``.
+    """
+    if (
+        not isinstance(file_ids, (list, tuple))
+        or not file_ids
+        or not all(isinstance(item, str) and item for item in file_ids)
+    ):
+        raise ValueError("file_ids must be a nonempty list of file IDs")
+    if wait_seconds is not None:
+        _bounded_integer(wait_seconds, "wait_seconds", 0, 3600)
+    optional = {
+        "thread_id": thread_id,
+        "source": source,
+        "scope": scope,
+        "mode": mode,
+        "distill": distill,
+        "summary": summary,
+        "background": background,
+        "created_at": created_at,
+        "wait_seconds": wait_seconds,
+    }
+    body = {"file_ids": list(file_ids), **{key: value for key, value in optional.items() if value is not None}}
+    return await _request(
+        "POST",
+        "/documents/upload",
+        body,
+        timeout=30.0 + (wait_seconds or 0),
+        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+    )
+
+
 async def get_memory_items(*, limit=200, virtual_user_id=None, base_url=None, api_key=None):
     limit = _bounded_integer(limit, "limit", 1, 500)
     return await _request("GET", f"/items?limit={limit}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
@@ -126,12 +211,15 @@ def _service_url(base_url):
     return base_url.rstrip("/")
 
 
-async def _request(method, path, body=None, *, virtual_user_id=None, base_url=None, api_key=None):
+async def _request(
+    method, path, body=None, *, form=None, files=None, default_url=_SERVICE_URL, timeout=30.0,
+    virtual_user_id=None, base_url=None, api_key=None,
+):
     if virtual_user_id is not None and (not isinstance(virtual_user_id, str) or not virtual_user_id or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in virtual_user_id)):
         raise ValueError("virtual_user_id must be a nonempty header value")
     if (base_url is None) != (api_key is None):
         raise ValueError("base_url and api_key must be supplied together")
-    service_url = _SERVICE_URL if base_url is None else _service_url(base_url)
+    service_url = default_url if base_url is None else _service_url(base_url)
     api_key = os.getenv("COSENS_API_KEY") if api_key is None else api_key
     if not isinstance(api_key, str) or not api_key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in api_key):
         raise ValueError("Set COSENS_API_KEY to the bare CoSens API key")
@@ -143,9 +231,9 @@ async def _request(method, path, body=None, *, virtual_user_id=None, base_url=No
         async with httpx.AsyncClient(
             headers={"X-Auth-Type": "api_key", "Authorization": f"Bearer {api_key}", **({"X-Virtual-User-Id": virtual_user_id} if virtual_user_id is not None else {}), **({"X-CoSens-Auth-Type": "api_key"} if base_url is not None else {})},
             follow_redirects=False,
-            timeout=30.0,
+            timeout=timeout,
         ) as client:
-            response = await client.request(method, service_url + path, json=body)
+            response = await client.request(method, service_url + path, json=body, data=form, files=files)
     except httpx.HTTPError:
         raise MemoryError("CoSens Memory request failed") from None
 
@@ -180,9 +268,10 @@ async def _request(method, path, body=None, *, virtual_user_id=None, base_url=No
             error.get("message")
             or structured.get("message")
             or detail
+            or payload.get("message")
             or response.reason_phrase
         )
-        code = error.get("code", structured.get("code"))
+        code = error.get("code", structured.get("code", payload.get("error_code")))
         raise MemoryError(
             redact(message),
             status=status,

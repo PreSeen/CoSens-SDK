@@ -85,6 +85,8 @@ Task publication includes the Rubrics used to evaluate that version, when availa
 
 Use `await rsi.rubrics_get(recipeId, recipeVersionId)` in local or cloud mode to read the Rubrics used by a specific Recipe version. The response includes `id` and `selected_version`. An imported Recipe version without associated Rubrics returns `not_found`.
 
+To add a document to Memory, store the file first and then submit its ID: `const { file_id } = await uploadFile({ path: 'report.pdf' })`, then `await documentUpload({ fileIds: [file_id] })`. Pass `unpack: true` to upload a zip as separate files. Both functions take `virtualUserId`. `baseUrl` on `uploadFile` is the file service address (default `https://api.cosens.ai`), not the Memory API URL.
+
 See the [complete TS and Python interface reference](https://github.com/PreSeen/CoSens-SDK/blob/main/python/docs/local-rsi.md) and the [CoSens docs](https://cosens.ai/docs/). Run `npm run check` to build, typecheck and test the public package.
 
 ### Virtual User selection

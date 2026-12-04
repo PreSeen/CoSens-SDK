@@ -7,5 +7,16 @@ export {
   getMemoryJob,
   getMemoryExperience,
   getMemory,
+  uploadFile,
+  documentUpload,
 } from './memory.js';
-export type { MemoryIngest, MemoryRecallResult } from './memory.js';
+export type {
+  MemoryIngest,
+  MemoryRecallResult,
+  FileUpload,
+  StoredFile,
+  UnpackedFiles,
+  EpisodeSource,
+  DocumentUpload,
+  DocumentUploadResult,
+} from './memory.js';

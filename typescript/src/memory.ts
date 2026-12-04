@@ -1,6 +1,9 @@
+import { openAsBlob } from 'node:fs';
+import { basename } from 'node:path';
 import { rejectVirtualUser, selectedVirtualUser, type VirtualUserSelection } from './virtual-user.js';
 
 const SERVICE_URL = 'https://rsi.cosens.ai/api/memory';
+const FILE_SERVICE_URL = 'https://api.cosens.ai';
 
 export interface MemoryEndpointOptions { baseUrl?: string; apiKey?: string }
 
@@ -14,6 +17,51 @@ export interface MemoryIngest extends MemoryEndpointOptions, VirtualUserSelectio
 }
 export interface MemoryRecallResult extends Record<string, unknown> {
   items: Record<string, unknown>[];
+}
+export interface FileUpload extends MemoryEndpointOptions, VirtualUserSelection {
+  /** Local file to send. */
+  path: string;
+  filename?: string;
+  mimeType?: string;
+  /** The file is a zip: store each file inside it instead of the archive. */
+  unpack?: boolean;
+}
+export interface StoredFile extends Record<string, unknown> {
+  file_id: string;
+}
+export interface UnpackedFiles extends Record<string, unknown> {
+  files: StoredFile[];
+  skipped: Record<string, unknown>[];
+}
+export interface EpisodeSource {
+  label?: string;
+  type?: string;
+  id?: string;
+  actor?: string;
+  intent?: string;
+  origin?: string;
+  trace_id?: string;
+  channel?: string;
+  workspace_id?: string;
+  extra?: Record<string, unknown>;
+}
+export interface DocumentUpload extends MemoryEndpointOptions, VirtualUserSelection {
+  fileIds: string[];
+  threadId?: string;
+  source?: EpisodeSource;
+  /** `personal` (default), `company` or `team:<team_id>`. */
+  scope?: 'personal' | 'company' | `team:${string}`;
+  mode?: 'auto' | 'event' | 'semantic' | 'graph';
+  distill?: 'auto' | boolean;
+  summary?: string;
+  background?: string;
+  createdAt?: string;
+  waitSeconds?: number;
+}
+export interface DocumentUploadResult extends Record<string, unknown> {
+  batch_id: string;
+  files: Record<string, unknown>[];
+  rejected: Record<string, unknown>[];
 }
 export class MemoryError extends Error {
   constructor(
@@ -99,6 +147,60 @@ export function memoryIngest(options: MemoryIngest) {
   }, options, { baseUrl, apiKey });
 }
 
+/**
+ * Stores a local file in the CoSens file service, the first step of a document
+ * upload. `baseUrl` here is the file service address, not the Memory API URL.
+ */
+export function uploadFile(options: FileUpload & { unpack: true }): Promise<UnpackedFiles>;
+export function uploadFile(options: FileUpload & { unpack?: false }): Promise<StoredFile>;
+export function uploadFile(options: FileUpload): Promise<StoredFile | UnpackedFiles>;
+export async function uploadFile(options: FileUpload): Promise<StoredFile | UnpackedFiles> {
+  const { path, filename, mimeType, unpack = false, baseUrl, apiKey } = options;
+  if (typeof unpack !== 'boolean') throw new TypeError('unpack must be a boolean');
+  if (filename !== undefined && (typeof filename !== 'string' || !filename.trim()))
+    throw new TypeError('filename must be a nonempty string');
+  const form = new FormData();
+  form.set('scopeType', 'personal');
+  form.set('logicalBucket', 'memory-source');
+  if (unpack) form.set('unpack', 'true');
+  if (filename !== undefined) form.set('filename', filename);
+  form.set(
+    'file',
+    await openAsBlob(path, mimeType === undefined ? undefined : { type: mimeType }),
+    filename ?? basename(path),
+  );
+  const payload = await request<{ data?: StoredFile | UnpackedFiles }>(
+    'POST', '/v1/files', form, options, { baseUrl, apiKey },
+    { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
+  );
+  if (!payload?.data || typeof payload.data !== 'object')
+    throw new MemoryError('CoSens file service returned an unexpected response');
+  return payload.data;
+}
+
+/**
+ * Ingests files stored with `uploadFile` as memory documents. Omitted options
+ * take the service defaults: scope `personal`, mode `auto`, distill `auto`.
+ */
+export function documentUpload(options: DocumentUpload) {
+  const { fileIds, waitSeconds, baseUrl, apiKey } = options;
+  if (!Array.isArray(fileIds) || !fileIds.length || !fileIds.every((id) => typeof id === 'string' && id))
+    throw new TypeError('fileIds must be a nonempty array of file IDs');
+  if (waitSeconds !== undefined) boundedInteger(waitSeconds, 'waitSeconds', 0, 3600);
+  return request<DocumentUploadResult>('POST', '/documents/upload', {
+    file_ids: fileIds,
+    thread_id: options.threadId,
+    source: options.source,
+    scope: options.scope,
+    mode: options.mode,
+    distill: options.distill,
+    summary: options.summary,
+    background: options.background,
+    created_at: options.createdAt,
+    wait_seconds: waitSeconds,
+  }, options, { baseUrl, apiKey }, { timeoutMs: 30_000 + (waitSeconds ?? 0) * 1000 });
+}
+
 export function getMemoryItems(options: MemoryEndpointOptions & VirtualUserSelection & { limit?: number } = {}) {
   const { limit = 200, baseUrl, apiKey } = options;
   return request(
@@ -162,11 +264,12 @@ async function request<T = Record<string, unknown>>(
   body?: object,
   selection: VirtualUserSelection = {},
   options: MemoryEndpointOptions = {},
+  { defaultUrl = SERVICE_URL, timeoutMs = 30_000 }: { defaultUrl?: string; timeoutMs?: number } = {},
 ): Promise<T> {
   const virtualUserId = selectedVirtualUser(selection);
   if ((options.baseUrl === undefined) !== (options.apiKey === undefined))
     throw new TypeError('baseUrl and apiKey must be supplied together');
-  const base = options.baseUrl === undefined ? SERVICE_URL : serviceUrl(options.baseUrl);
+  const base = options.baseUrl === undefined ? defaultUrl : serviceUrl(options.baseUrl);
   const apiKey = options.baseUrl === undefined ? process.env.COSENS_API_KEY : options.apiKey;
   if (typeof apiKey !== 'string' || !apiKey || /[\s\x00-\x1f\x7f]/.test(apiKey))
     throw new TypeError('Set COSENS_API_KEY to the bare CoSens API key');
@@ -174,7 +277,9 @@ async function request<T = Record<string, unknown>>(
     'X-Auth-Type': 'api_key',
     Authorization: `Bearer ${apiKey}`,
   });
-  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  // fetch sets the multipart Content-Type, with its boundary, for a FormData body.
+  const form = body instanceof FormData ? body : undefined;
+  if (body !== undefined && !form) headers.set('Content-Type', 'application/json');
   if (options.baseUrl !== undefined) headers.set('X-CoSens-Auth-Type', 'api_key');
   if (virtualUserId !== undefined) headers.set('X-Virtual-User-Id', virtualUserId);
   const redact = (value: string) => value.split(apiKey).join('[REDACTED]');
@@ -183,9 +288,9 @@ async function request<T = Record<string, unknown>>(
     response = await fetch(base + path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
       redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new MemoryError('CoSens Memory request failed');
@@ -218,15 +323,19 @@ async function request<T = Record<string, unknown>>(
     const errorPayload = payload as {
       error?: { message?: string; code?: string };
       detail?: string | { message?: string; code?: string };
+      message?: string;
+      error_code?: string;
     } | null;
     const detail = errorPayload?.detail;
     const message =
       errorPayload?.error?.message ??
       (typeof detail === 'string' ? detail : detail?.message) ??
+      errorPayload?.message ??
       response.statusText;
     const code =
       errorPayload?.error?.code ??
-      (typeof detail === 'string' ? undefined : detail?.code);
+      (typeof detail === 'string' ? undefined : detail?.code) ??
+      errorPayload?.error_code;
     throw new MemoryError(
       redact(String(message)),
       response.status,

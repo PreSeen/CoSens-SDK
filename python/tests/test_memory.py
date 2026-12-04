@@ -7,12 +7,14 @@ import pytest
 
 from cosens import (
     MemoryError,
+    document_upload,
     get_memory,
     get_memory_experience,
     get_memory_items,
     get_memory_job,
     memory_ingest,
     memory_recall,
+    upload_file,
 )
 
 
@@ -166,3 +168,80 @@ def test_explicit_service_and_key_are_per_call_and_fail_closed(monkeypatch):
         ('https://regional.example/memory/experiences/e?revision=2','Bearer region-key','api_key',None),
         ('https://stage.example/api/memory','Bearer stage-key','api_key',None),
     }
+
+
+def test_two_step_document_upload(monkeypatch, tmp_path):
+    requests = []
+
+    def mock(request):
+        requests.append((str(request.url), dict(request.headers), request.read()))
+        if request.url.path.endswith("/v1/files"):
+            return httpx.Response(201, json={"result": "success", "code": 201, "data": {"file_id": "file_1"}})
+        return httpx.Response(200, json={"ok": True, "batch_id": "batch-1", "files": [], "rejected": []})
+
+    monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    document = tmp_path / "report.pdf"
+    document.write_bytes(b"%PDF-bytes")
+
+    async def run():
+        stored = await upload_file(path=document, virtual_user_id="vu_a")
+        assert stored == {"file_id": "file_1"}
+        await upload_file(path=str(document), filename="bundle.zip", mime_type="application/zip", unpack=True,
+                          base_url="https://files.example/root/", api_key="region-key")
+        assert (await document_upload(file_ids=[stored["file_id"]], virtual_user_id="vu_a"))["batch_id"] == "batch-1"
+        await document_upload(
+            file_ids=("file_1", "file_2"), thread_id="t", source={"channel": "document", "workspace_id": "w"},
+            scope="team:team_1", mode="graph", distill=False, summary="s", background="b",
+            created_at="2026-12-01T10:00:00+08:00", wait_seconds=60,
+        )
+        for file_ids in ([], "file_1", [""], None):
+            with pytest.raises(ValueError):
+                await document_upload(file_ids=file_ids)
+        with pytest.raises(ValueError):
+            await document_upload(file_ids=["file_1"], wait_seconds=3601)
+        for removed in ("ingest_mode", "source_kind", "uploaded_at", "filename", "content_base64"):
+            with pytest.raises(TypeError):
+                await document_upload(file_ids=["file_1"], **{removed: "x"})
+
+    asyncio.run(run())
+    assert [url for url, _, _ in requests] == [
+        "https://api.cosens.ai/v1/files",
+        "https://files.example/root/v1/files",
+        "https://rsi.cosens.ai/api/memory/documents/upload",
+        "https://rsi.cosens.ai/api/memory/documents/upload",
+    ]
+    _, headers, body = requests[0]
+    assert headers["authorization"] == "Bearer fixture-key"
+    assert headers["x-auth-type"] == "api_key"
+    assert headers["x-virtual-user-id"] == "vu_a"
+    assert headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert b'name="scopeType"\r\n\r\npersonal' in body
+    assert b'name="logicalBucket"\r\n\r\nmemory-source' in body
+    assert b'name="file"; filename="report.pdf"' in body and b"%PDF-bytes" in body
+    assert b'name="unpack"' not in body and b'name="filename"' not in body
+    _, headers, body = requests[1]
+    assert headers["authorization"] == "Bearer region-key"
+    assert b'name="unpack"\r\n\r\ntrue' in body
+    assert b'name="filename"\r\n\r\nbundle.zip' in body
+    assert b'name="file"; filename="bundle.zip"\r\nContent-Type: application/zip' in body
+    assert json.loads(requests[2][2]) == {"file_ids": ["file_1"]}
+    assert json.loads(requests[3][2]) == {
+        "file_ids": ["file_1", "file_2"], "thread_id": "t", "source": {"channel": "document", "workspace_id": "w"},
+        "scope": "team:team_1", "mode": "graph", "distill": False, "summary": "s", "background": "b",
+        "created_at": "2026-12-01T10:00:00+08:00", "wait_seconds": 60,
+    }
+
+
+def test_file_service_errors_keep_their_code(monkeypatch, tmp_path):
+    def mock(request):
+        return httpx.Response(413, json={"result": "failed", "code": 413, "error_code": "file_size_exceeded",
+                                         "message": "too large for fixture-key"})
+
+    monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    document = tmp_path / "a.txt"
+    document.write_text("a")
+    with pytest.raises(MemoryError, match=r"too large for \[REDACTED\]") as exc:
+        asyncio.run(upload_file(path=document))
+    assert (exc.value.status, exc.value.code) == (413, "file_size_exceeded")

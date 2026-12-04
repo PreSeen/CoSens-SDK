@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   MemoryError,
@@ -8,6 +11,8 @@ import {
   getMemoryJob,
   getMemoryExperience,
   getMemory,
+  uploadFile,
+  documentUpload,
 } from '../src/index.js';
 
 function useFixtureKey(t: import('node:test').TestContext) {
@@ -205,4 +210,86 @@ test('a null explicit key never sends the ambient key to a custom service', asyn
     TypeError,
   );
   assert.equal(calls, 0);
+});
+
+function fixtureFile(t: import('node:test').TestContext, name: string, content: string) {
+  const directory = mkdtempSync(join(tmpdir(), 'cosens-upload-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+test('a document upload stores the file first, then submits its file id', async (t) => {
+  useFixtureKey(t);
+  const requests: Array<[string, Headers, unknown]> = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push([String(url), new Headers(init?.headers), init?.body]);
+    return String(url).endsWith('/v1/files')
+      ? Response.json({ result: 'success', code: 201, data: { file_id: 'file_1' } }, { status: 201 })
+      : Response.json({ ok: true, batch_id: 'batch-1', files: [], rejected: [] });
+  });
+  const path = fixtureFile(t, 'report.pdf', '%PDF-bytes');
+
+  const stored = await uploadFile({ path, virtualUserId: 'vu_a' });
+  assert.deepEqual(stored, { file_id: 'file_1' });
+  await uploadFile({
+    path, filename: 'bundle.zip', mimeType: 'application/zip', unpack: true,
+    baseUrl: 'https://files.example/root/', apiKey: 'region-key',
+  });
+  assert.equal((await documentUpload({ fileIds: [stored.file_id] })).batch_id, 'batch-1');
+  await documentUpload({
+    fileIds: ['file_1', 'file_2'], threadId: 't', source: { channel: 'document', workspace_id: 'w' },
+    scope: 'team:team_1', mode: 'graph', distill: false, summary: 's', background: 'b',
+    createdAt: '2026-12-01T10:00:00+08:00', waitSeconds: 60,
+  });
+  for (const fileIds of [[], 'file_1', [''], undefined])
+    assert.throws(() => documentUpload({ fileIds: fileIds as unknown as string[] }), TypeError);
+  assert.throws(() => documentUpload({ fileIds: ['file_1'], waitSeconds: 3601 }), TypeError);
+
+  assert.deepEqual(requests.map(([url]) => url), [
+    'https://api.cosens.ai/v1/files',
+    'https://files.example/root/v1/files',
+    'https://rsi.cosens.ai/api/memory/documents/upload',
+    'https://rsi.cosens.ai/api/memory/documents/upload',
+  ]);
+  const [, headers, body] = requests[0];
+  assert.equal(headers.get('authorization'), 'Bearer fixture-key');
+  assert.equal(headers.get('x-auth-type'), 'api_key');
+  assert.equal(headers.get('x-virtual-user-id'), 'vu_a');
+  assert.equal(headers.get('content-type'), null);
+  const form = body as FormData;
+  assert.deepEqual([...form.keys()], ['scopeType', 'logicalBucket', 'file']);
+  assert.equal(form.get('scopeType'), 'personal');
+  assert.equal(form.get('logicalBucket'), 'memory-source');
+  const part = form.get('file') as File;
+  assert.equal(part.name, 'report.pdf');
+  assert.equal(await part.text(), '%PDF-bytes');
+  const archive = requests[1][2] as FormData;
+  assert.equal(requests[1][1].get('authorization'), 'Bearer region-key');
+  assert.equal(archive.get('unpack'), 'true');
+  assert.equal(archive.get('filename'), 'bundle.zip');
+  assert.equal((archive.get('file') as File).type, 'application/zip');
+  assert.deepEqual(JSON.parse(String(requests[2][2])), { file_ids: ['file_1'] });
+  assert.deepEqual(JSON.parse(String(requests[3][2])), {
+    file_ids: ['file_1', 'file_2'], thread_id: 't', source: { channel: 'document', workspace_id: 'w' },
+    scope: 'team:team_1', mode: 'graph', distill: false, summary: 's', background: 'b',
+    created_at: '2026-12-01T10:00:00+08:00', wait_seconds: 60,
+  });
+});
+
+test('file service errors keep their code', async (t) => {
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { result: 'failed', code: 413, error_code: 'file_size_exceeded', message: 'too large for fixture-key' },
+      { status: 413 },
+    ),
+  );
+  await assert.rejects(uploadFile({ path: fixtureFile(t, 'a.txt', 'a') }), {
+    name: 'MemoryError',
+    status: 413,
+    code: 'file_size_exceeded',
+    message: 'too large for [REDACTED]',
+  });
 });

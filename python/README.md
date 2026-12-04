@@ -44,6 +44,8 @@ For cloud RSI, use `RSIClient(virtual_user_id="vu_...")` to bind this client to 
 
 For a different Memory deployment, pass both `base_url` (the HTTPS Memory API URL, including its deployment-specific path) and `api_key` to any Memory function: `memory_recall`, `memory_ingest`, `get_memory_items`, `get_memory_job`, `get_memory_experience`, or `get_memory`. For example, `await memory_recall(query="...", base_url="https://memory.example/memory", api_key="...")`. The explicit key is used only for that call; the configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
 
+To add a document to Memory, store the file first and then submit its ID: `stored = await upload_file(path="report.pdf")`, then `await document_upload(file_ids=[stored["file_id"]])`. Pass `unpack=True` to upload a zip as separate files. Both functions take `virtual_user_id`. `base_url` on `upload_file` is the file service address (default `https://api.cosens.ai`), not the Memory API URL. See the [parameter table](docs/local-rsi.md).
+
 Use `rsi.task_list()` for local task cards and `rsi.task_get(task_id)` for clarification history and the final ZIP. To start a fresh Execution in the same task, call `rsi.task_restart(task_id, idempotency_key=request_id)`. Reuse the key when resending the same restart request.
 
 `rsi.task_get(task_id)` returns `recipe_version_id` and `recipe_zip_path` once the final ZIP is ready. Publish the task with `rsi.recipes_upsert(task_id=task_id)`. Pass `recipe_id=existing_id` to target an existing cloud Recipe. Use the original gateway URL when retrying a pending upload. A cloud client takes a ZIP path with `rsi.recipes_upsert(path)`.

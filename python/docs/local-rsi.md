@@ -347,12 +347,30 @@ execution = client.execution_get(retry["execution_id"])
 | --- | --- | --- | --- | --- |
 | `memoryRecall` | `memory_recall` | `query`（字符串） | `tokenBudget` / `token_budget`（整数，默认 1000，范围 1–8000） | `POST /memory/recall` |
 | `memoryIngest` | `memory_ingest` | `content`（字符串）、`requestKey` / `request_key`（1–256 字符） | `sourceKind` / `source_kind`（默认 `"decision"`）、`durable`（布尔值，默认 `true`）、`sourceId` / `source_id`（非空字符串）、`expectedRevision` / `expected_revision`（非负整数） | `POST /memory/ingest` |
+| `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/v1/files` |
+| `documentUpload` | `document_upload` | `fileIds` / `file_ids`（文件 ID 数组） | `threadId` / `thread_id`、`source`、`scope`（`personal` 默认、`company`、`team:<team_id>`）、`mode`（`auto` 默认、`event`、`semantic`、`graph`）、`distill`（`auto` 默认、`true`、`false`；`true` 不能与 `mode=event` 同用）、`summary`、`background`、`createdAt` / `created_at`（带时区的 ISO 8601）、`waitSeconds` / `wait_seconds`（0–3600，默认 0） | `POST /memory/documents/upload` |
 | `getMemoryItems` | `get_memory_items` | 无 | `limit`（整数，默认 200，范围 1–500） | `GET /memory/items` |
 | `getMemoryJob` | `get_memory_job` | `jobId` / `job_id`（任务 ID） | 无 | `GET /memory/jobs/{job_id}` |
 | `getMemoryExperience` | `get_memory_experience` | `experienceId` / `experience_id`（经验 ID） | `revision`（版本号） | `GET /memory/experiences/{experience_id}` |
 | `getMemory` | `get_memory` | 无 | 无 | `GET /memory` |
 
 `memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 为召回条目。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码和请求 ID。
+
+文档上传分两步。先用 `uploadFile` / `upload_file` 把文件存入 CoSens 文件服务（单个文件上限 100 MiB），再把返回的 `file_id` 交给 `documentUpload` / `document_upload`。上传 zip 时传 `unpack`，返回 `files`（每个解包文件一个 `file_id`）和 `skipped`；未解包的 zip 不能作为文档。两步使用同一个 API Key 和 Virtual User。文件服务默认地址是 `https://api.cosens.ai`；在 `uploadFile` / `upload_file` 上，`baseUrl` / `base_url` 指文件服务地址。`documentUpload` / `document_upload` 返回 `batch_id`、逐文件的 `files` 和被拒的 `rejected`。
+
+```ts
+import { uploadFile, documentUpload } from 'cosens-sdk/memory';
+
+const { file_id } = await uploadFile({ path: './report.pdf' });
+await documentUpload({ fileIds: [file_id] });
+```
+
+```python
+from cosens.memory import upload_file, document_upload
+
+stored = await upload_file(path="./report.pdf")
+await document_upload(file_ids=[stored["file_id"]])
+```
 
 ```ts
 import { memoryRecall } from 'cosens-sdk/memory';
