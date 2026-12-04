@@ -1,5 +1,6 @@
 """Atomic asynchronous operations for the CoSens Memory service."""
 
+import json
 import os
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, unquote
@@ -11,11 +12,12 @@ _FILE_SERVICE_URL = "https://api.cosens.ai"
 
 
 class MemoryError(RuntimeError):
-    def __init__(self, message, *, status=None, code=None, request_id=None):
+    def __init__(self, message, *, status=None, code=None, request_id=None, details=None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.request_id = request_id
+        self.details = details
 
 
 def _bounded_integer(value, name, minimum, maximum):
@@ -137,6 +139,14 @@ async def document_upload(
 
     Omitted parameters take the service defaults: ``scope="personal"``,
     ``mode="auto"``, ``distill="auto"`` and ``wait_seconds=0``.
+
+    An accepted file is not necessarily processed yet: check ``recall_ready`` and
+    ``status`` of each entry in ``files``. The service takes ``wait_seconds`` up to
+    3600, but the default gateway ends a request after 60 seconds, which loses the
+    response and its ``batch_id``; there, use 45 or less.
+
+    When every file is rejected, ``MemoryError.details["rejected"]`` lists each one
+    with its ``error`` (``code``, ``message``, ``retryable``).
     """
     if (
         not isinstance(file_ids, (list, tuple))
@@ -160,7 +170,7 @@ async def document_upload(
     body = {"file_ids": list(file_ids), **{key: value for key, value in optional.items() if value is not None}}
     return await _request(
         "POST",
-        "/documents/upload",
+        "/document/upload",
         body,
         timeout=30.0 + (wait_seconds or 0),
         virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
@@ -272,10 +282,14 @@ async def _request(
             or response.reason_phrase
         )
         code = error.get("code", structured.get("code", payload.get("error_code")))
+        details = error.get("details", structured.get("details"))
+        if details is not None:
+            details = json.loads(redact(json.dumps(details, ensure_ascii=False)))
         raise MemoryError(
             redact(message),
             status=status,
             code=redact(code) if code is not None else None,
             request_id=request_id,
+            details=details,
         )
     return payload

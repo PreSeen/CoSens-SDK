@@ -250,8 +250,8 @@ test('a document upload stores the file first, then submits its file id', async 
   assert.deepEqual(requests.map(([url]) => url), [
     'https://api.cosens.ai/v1/files',
     'https://files.example/root/v1/files',
-    'https://rsi.cosens.ai/api/memory/documents/upload',
-    'https://rsi.cosens.ai/api/memory/documents/upload',
+    'https://rsi.cosens.ai/api/memory/document/upload',
+    'https://rsi.cosens.ai/api/memory/document/upload',
   ]);
   const [, headers, body] = requests[0];
   assert.equal(headers.get('authorization'), 'Bearer fixture-key');
@@ -291,5 +291,27 @@ test('file service errors keep their code', async (t) => {
     status: 413,
     code: 'file_size_exceeded',
     message: 'too large for [REDACTED]',
+  });
+});
+
+test('a fully rejected upload keeps the reason of every file', async (t) => {
+  useFixtureKey(t);
+  const rejected = [{
+    position: 1, file_id: 'file_1', source_status: 'rejected',
+    error: { code: 'FILE_NOT_FOUND', message: 'not found for fixture-key', retryable: false },
+  }];
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { ok: false, error: { code: 'DOCUMENT_UPLOAD_REJECTED', message: 'Every file of the upload is rejected', details: { rejected } } },
+      { status: 422 },
+    ),
+  );
+  await assert.rejects(documentUpload({ fileIds: ['file_1'] }), (error: unknown) => {
+    assert.ok(error instanceof MemoryError);
+    assert.equal(error.code, 'DOCUMENT_UPLOAD_REJECTED');
+    assert.deepEqual((error.details?.rejected as typeof rejected)[0].error, {
+      code: 'FILE_NOT_FOUND', message: 'not found for [REDACTED]', retryable: false,
+    });
+    return true;
   });
 });

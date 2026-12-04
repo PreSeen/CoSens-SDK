@@ -208,8 +208,8 @@ def test_two_step_document_upload(monkeypatch, tmp_path):
     assert [url for url, _, _ in requests] == [
         "https://api.cosens.ai/v1/files",
         "https://files.example/root/v1/files",
-        "https://rsi.cosens.ai/api/memory/documents/upload",
-        "https://rsi.cosens.ai/api/memory/documents/upload",
+        "https://rsi.cosens.ai/api/memory/document/upload",
+        "https://rsi.cosens.ai/api/memory/document/upload",
     ]
     _, headers, body = requests[0]
     assert headers["authorization"] == "Bearer fixture-key"
@@ -245,3 +245,22 @@ def test_file_service_errors_keep_their_code(monkeypatch, tmp_path):
     with pytest.raises(MemoryError, match=r"too large for \[REDACTED\]") as exc:
         asyncio.run(upload_file(path=document))
     assert (exc.value.status, exc.value.code) == (413, "file_size_exceeded")
+
+
+def test_a_fully_rejected_upload_keeps_the_reason_of_every_file(monkeypatch):
+    rejected = [{"position": 1, "file_id": "file_1", "source_status": "rejected",
+                 "error": {"code": "FILE_NOT_FOUND", "message": "not found for fixture-key", "retryable": False}}]
+
+    def mock(request):
+        return httpx.Response(422, json={"ok": False, "error": {
+            "code": "DOCUMENT_UPLOAD_REJECTED", "message": "Every file of the upload is rejected",
+            "details": {"rejected": rejected}}})
+
+    monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    with pytest.raises(MemoryError) as exc:
+        asyncio.run(document_upload(file_ids=["file_1"]))
+    assert (exc.value.status, exc.value.code) == (422, "DOCUMENT_UPLOAD_REJECTED")
+    assert exc.value.details["rejected"][0]["error"] == {
+        "code": "FILE_NOT_FOUND", "message": "not found for [REDACTED]", "retryable": False,
+    }

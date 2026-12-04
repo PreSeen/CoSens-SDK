@@ -69,6 +69,8 @@ export class MemoryError extends Error {
     readonly status?: number,
     readonly code?: string,
     readonly requestId?: string,
+    /** Structured error data from the service, e.g. `rejected` of a document upload. */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'MemoryError';
@@ -181,13 +183,21 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
 /**
  * Ingests files stored with `uploadFile` as memory documents. Omitted options
  * take the service defaults: scope `personal`, mode `auto`, distill `auto`.
+ *
+ * An accepted file is not necessarily processed yet: check `recall_ready` and
+ * `status` of each entry in `files`. The service takes `waitSeconds` up to 3600,
+ * but the default gateway ends a request after 60 seconds, which loses the
+ * response and its `batch_id`; there, use 45 or less.
+ *
+ * When every file is rejected, `MemoryError.details.rejected` lists each one with
+ * its `error` (`code`, `message`, `retryable`).
  */
 export function documentUpload(options: DocumentUpload) {
   const { fileIds, waitSeconds, baseUrl, apiKey } = options;
   if (!Array.isArray(fileIds) || !fileIds.length || !fileIds.every((id) => typeof id === 'string' && id))
     throw new TypeError('fileIds must be a nonempty array of file IDs');
   if (waitSeconds !== undefined) boundedInteger(waitSeconds, 'waitSeconds', 0, 3600);
-  return request<DocumentUploadResult>('POST', '/documents/upload', {
+  return request<DocumentUploadResult>('POST', '/document/upload', {
     file_ids: fileIds,
     thread_id: options.threadId,
     source: options.source,
@@ -321,8 +331,8 @@ async function request<T = Record<string, unknown>>(
   }
   if (!response.ok) {
     const errorPayload = payload as {
-      error?: { message?: string; code?: string };
-      detail?: string | { message?: string; code?: string };
+      error?: { message?: string; code?: string; details?: Record<string, unknown> };
+      detail?: string | { message?: string; code?: string; details?: Record<string, unknown> };
       message?: string;
       error_code?: string;
     } | null;
@@ -336,11 +346,15 @@ async function request<T = Record<string, unknown>>(
       errorPayload?.error?.code ??
       (typeof detail === 'string' ? undefined : detail?.code) ??
       errorPayload?.error_code;
+    const details =
+      errorPayload?.error?.details ??
+      (typeof detail === 'string' ? undefined : detail?.details);
     throw new MemoryError(
       redact(String(message)),
       response.status,
       code == null ? undefined : redact(String(code)),
       requestId,
+      details === undefined ? undefined : JSON.parse(redact(JSON.stringify(details))),
     );
   }
   if (
