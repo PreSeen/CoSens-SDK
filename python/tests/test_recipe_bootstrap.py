@@ -7,7 +7,7 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from threading import Barrier
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import httpx
 import pytest
@@ -297,9 +297,9 @@ def test_missing_local_recipe_requires_rsi_gateway(tmp_path, monkeypatch):
     assert client.task_list() == []
 
 
-def _zip(files):
+def _zip(files, compression=ZIP_STORED):
     output = io.BytesIO()
-    with ZipFile(output, "w") as archive:
+    with ZipFile(output, "w", compression) as archive:
         for path, content in files.items():
             archive.writestr(path, content)
     return output.getvalue()
@@ -387,6 +387,10 @@ def test_bootstrap_installs_published_originals_byte_for_byte(tmp_path, monkeypa
     (_zip({"RECIPE.md": ENTRY, "Manifest.json": "{}"}), "conflicting paths"),
     (_zip({"review/RECIPE.md": ENTRY, "review/manifest.json": "{}"}), "conflicting paths"),
     (_zip({"RECIPE.md": ENTRY, **{f"notes/{index}.txt": b"" for index in range(255)}}), "256 entries"),
+    (_zip({"RECIPE.md": ENTRY, "Docs/one.txt": b"", "docs/two.txt": b""}), "conflicting paths"),
+    # Exactly 32 MiB unpacked: no room is left for the manifest.json of the next package.
+    (_zip({"RECIPE.md": ENTRY, **{f"data/{index}": bytes(4 << 20) for index in range(7)},
+           "data/rest": bytes((4 << 20) - len(ENTRY))}, ZIP_DEFLATED), "unpacked contents exceed"),
     (_described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}, twice="size_bytes"),
      "manifest.json"),
 ])

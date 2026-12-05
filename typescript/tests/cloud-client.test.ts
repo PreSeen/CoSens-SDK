@@ -766,6 +766,17 @@ const refused: Record<string, [Uint8Array, RegExp]> = {
       ...Object.fromEntries(Array.from({ length: 255 }, (_, index) => [`notes/${index}.txt`, ''])),
     }), /256 entries/,
   ],
+  'two spellings of one directory': [
+    zipOf({ 'RECIPE.md': originalEntry, 'Docs/one.txt': '', 'docs/two.txt': '' }), /conflicting paths/,
+  ],
+  // Exactly 32 MiB unpacked: no room is left for the manifest.json of the next package.
+  'contents with no room for the next manifest': [
+    zipSync({
+      'RECIPE.md': strToU8(originalEntry),
+      ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`data/${index}`, new Uint8Array(4 << 20)])),
+      'data/rest': new Uint8Array((4 << 20) - Buffer.byteLength(originalEntry)),
+    }), /unpacked contents exceed/,
+  ],
   'a described bundle naming one field twice': [
     describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, undefined, 'size_bytes'),
     /manifest\.json/,

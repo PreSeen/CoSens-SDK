@@ -265,11 +265,28 @@ export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
  * possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
  * RECIPE.md still needs its own name and description header.
  */
-/** The installed version is read again later, where its next package's manifest.json takes a path and an entry. */
+function packageManifest(files: Map<string, Uint8Array>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ entrypoint: ENTRYPOINT, files: [...files.keys()].sort() }));
+}
+
+function checkPackagedSize(manifest: Uint8Array, files: Map<string, Uint8Array>): void {
+  checkSize(manifest.length, manifest.length + [...files.values()].reduce((sum, file) => sum + file.length, 0));
+}
+
+/**
+ * The installed version is read and packaged again later: the next manifest.json takes a path, an entry and part
+ * of the unpacked size, and every directory is a path of its own.
+ */
 function checkVersionFiles(files: Map<string, Uint8Array>): void {
   if (files.size >= MAX_ENTRIES) invalid('Recipe ZIP exceeds 256 entries');
+  checkPackagedSize(packageManifest(files), files);
   const paths = new PackagePaths();
   paths.add(MANIFEST, false);
+  const directories = new Set([...files.keys()].flatMap((name) => {
+    const parts = name.split('/');
+    return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'));
+  }));
+  for (const directory of directories) paths.add(directory, true);
   for (const name of files.keys()) paths.add(name, false);
   paths.checkConflicts();
 }
@@ -436,11 +453,8 @@ export function assertStagedRecipePackageFiles(directory: string, files: Map<str
 export function buildRecipePackage(directory: string): Uint8Array {
   const files = readDirectory(directory);
   validateEntrypoint(files.get(ENTRYPOINT)!);
-  const manifest = new TextEncoder().encode(JSON.stringify({
-    entrypoint: ENTRYPOINT,
-    files: [...files.keys()].sort(),
-  }));
-  checkSize(manifest.length, manifest.length + [...files.values()].reduce((sum, file) => sum + file.length, 0));
+  const manifest = packageManifest(files);
+  checkPackagedSize(manifest, files);
   files.set(MANIFEST, manifest);
 
   const chunks: Uint8Array[] = [];
