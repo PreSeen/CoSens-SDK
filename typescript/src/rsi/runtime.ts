@@ -9,6 +9,7 @@ import {
 import { z } from 'zod';
 import type { RSIClient } from './client.js';
 import { createWebSearch } from './web-search.js';
+import { ModelToolLimitError } from './model-error.js';
 import { modelHeaders } from './model-headers.js';
 import { runHostScript, testInputPath, type ScriptRun } from './test-host.js';
 import {
@@ -148,6 +149,7 @@ export class ChatRuntime implements Runtime {
     context: Record<string, unknown>,
     files: EvidenceFile[],
     tracePath: string,
+    reuseRecipeOnLimit?: () => boolean,
     workspace?: string,
   ): Promise<unknown> {
     const spec = stages[stage];
@@ -331,16 +333,18 @@ export class ChatRuntime implements Runtime {
     const finalName = schema?.meta()?.title;
     const definitions = tools.map((tool) => tool.definition);
     const byName = new Map(tools.map((tool) => [tool.definition.name, tool]));
-    if (schema && finalName) {
-      definitions.push({
+    const finalTool = schema && finalName
+      ? {
         name: finalName,
         description:
           'Submit the final structured result after reading the relevant evidence.',
         parameters: z.toJSONSchema(schema, { io: 'input' }),
-      });
-    }
+      }
+      : undefined;
+    if (finalTool) definitions.push(finalTool);
 
     let corrections = 0;
+    let reachedToolLimit = false;
     const correct = () => {
       if (++corrections > 2)
         fail('invalid_model_output', 'model output failed verification');
@@ -349,6 +353,13 @@ export class ChatRuntime implements Runtime {
     try {
       for (let turn = 0; turn < config.recursion_limit; turn++) {
         this.checkAlive();
+        const finalTurn = turn === config.recursion_limit - 1;
+        if (finalTurn && reuseRecipeOnLimit?.()) break;
+        const submit = finalTurn ? finalTool : undefined;
+        if (submit) messages.push({
+          role: 'user',
+          content: `The tool budget is exhausted. Using the evidence you have, submit the final result now by calling ${submit.name} alone.`,
+        });
         const recentPages = new Set([...longPageMessages.keys()].slice(-2));
         const modelMessages = messages.map((message) => {
           if (message.role !== 'tool' || recentPages.has(message.tool_call_id)) return message;
@@ -359,7 +370,7 @@ export class ChatRuntime implements Runtime {
           config.model,
           headers,
           modelMessages,
-          definitions,
+          submit ? [submit] : definitions,
         );
         this.checkAlive();
         messages.push(reply);
@@ -379,6 +390,7 @@ export class ChatRuntime implements Runtime {
             }
             problem = parsed.problem;
           }
+          if (submit) break;
           correct();
           for (const call of calls) {
             messages.push({
@@ -389,6 +401,8 @@ export class ChatRuntime implements Runtime {
                 problem,
             });
           }
+        } else if (submit) {
+          break;
         } else if (calls.length) {
           for (const call of calls) {
             this.checkAlive();
@@ -434,10 +448,8 @@ export class ChatRuntime implements Runtime {
           });
         }
       }
-      return fail(
-        'invalid_model_output',
-        'model tool loop reached its step limit',
-      );
+      reachedToolLimit = true;
+      throw new ModelToolLimitError();
     } finally {
       try {
         // Send provider continuation fields back over the wire without storing them in traces.
@@ -449,6 +461,7 @@ export class ChatRuntime implements Runtime {
           ...(pythonRuns.length ? { python_runs: pythonRuns } : {}),
           ...(typescriptRuns.length ? { typescript_runs: typescriptRuns } : {}),
           structured_output_attempts: Math.min(corrections + 1, 3),
+          ...(reachedToolLimit ? { stop_reason: 'model_tool_limit' } : {}),
           messages: messages.map((message) => {
             if (message.role !== 'assistant') return message;
             const { reasoning_content, ...visible } = message;
@@ -461,36 +474,40 @@ export class ChatRuntime implements Runtime {
     }
   }
 
-  extract_feedback(files: EvidenceFile[], tracePath: string) {
-    return this.call('feedback', {}, files, tracePath);
+  extract_feedback(files: EvidenceFile[], tracePath: string, reuseRecipeOnLimit?: () => boolean) {
+    return this.call('feedback', {}, files, tracePath, reuseRecipeOnLimit);
   }
   analyze(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     tracePath: string,
+    reuseRecipeOnLimit?: () => boolean,
   ) {
-    return this.call('analysis', context, files, tracePath);
+    return this.call('analysis', context, files, tracePath, reuseRecipeOnLimit);
   }
   generate(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     tracePath: string,
+    reuseRecipeOnLimit?: () => boolean,
   ) {
-    return this.call('generation', context, files, tracePath);
+    return this.call('generation', context, files, tracePath, reuseRecipeOnLimit);
   }
   execute(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     workspace: string,
     tracePath: string,
+    reuseRecipeOnLimit?: () => boolean,
   ) {
-    return this.call('execution', context, files, tracePath, workspace);
+    return this.call('execution', context, files, tracePath, reuseRecipeOnLimit, workspace);
   }
   assess(
     context: Record<string, unknown>,
     files: EvidenceFile[],
     tracePath: string,
+    reuseRecipeOnLimit?: () => boolean,
   ) {
-    return this.call('assessment', context, files, tracePath);
+    return this.call('assessment', context, files, tracePath, reuseRecipeOnLimit);
   }
 }

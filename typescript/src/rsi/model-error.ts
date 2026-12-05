@@ -1,5 +1,11 @@
 import { RSIError } from './models.js';
 
+export class ModelToolLimitError extends RSIError {
+  constructor() {
+    super('invalid_model_output', 'model tool loop reached its step limit');
+  }
+}
+
 export interface UpstreamModelError {
   code?: string;
   type?: string;

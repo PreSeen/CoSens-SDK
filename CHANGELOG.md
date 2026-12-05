@@ -5,6 +5,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 ## Python 0.11.1
 
 - New Memory functions for document upload in two steps: `upload_file()` stores a local file (or, with `unpack=True`, the files of a zip) in the CoSens file service and returns file IDs; `document_upload()` ingests those `file_ids` with `mode`, `distill`, `source`, `scope`, `wait_seconds`, `thread_id`, `summary`, `background` and `created_at`. `MemoryError.details` carries the service's structured error data, including the reason for each rejected file.
+- Python uses `/api/rsi` for every built-in RSI region. Pending uploads saved under the previous CN path can resume on the same gateway and Virtual User.
 
 ## TypeScript 0.10.2
 
