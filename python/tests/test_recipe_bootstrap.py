@@ -305,7 +305,7 @@ def _zip(files):
     return output.getvalue()
 
 
-def _described_bundle(files, **overrides):
+def _described_bundle(files, twice=None, **overrides):
     entries = [
         {
             "id": "recipe" if path == "RECIPE.md" else "helper", "path": path,
@@ -318,7 +318,10 @@ def _described_bundle(files, **overrides):
     ]
     manifest = {"artifact_format": "friday-recipe-bundle-v1", "bundle_schema_version": 1,
                 "entrypoint": "RECIPE.md", "entries": entries}
-    return _zip({**files, "manifest.json": json.dumps(manifest)})
+    text = json.dumps(manifest)
+    if twice:
+        text = text.replace(f'"{twice}":', f'"{twice}": 0, "{twice}":', 1)
+    return _zip({**files, "manifest.json": text})
 
 
 ENTRY = MARKDOWN.encode()
@@ -334,6 +337,21 @@ ORIGINALS = {
         _described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}),
         {"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}),
 }
+
+
+def _with_leading_data(files):
+    stream = io.BytesIO(b"#!/bin/sh\n")
+    stream.seek(0, io.SEEK_END)
+    with ZipFile(stream, "a") as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return stream.getvalue()
+
+
+ORIGINALS["zip-with-leading-data"] = (
+    _with_leading_data({"RECIPE.md": ENTRY, "manifest.json": json.dumps(
+        {"entrypoint": "RECIPE.md", "files": ["RECIPE.md"]})}),
+    {"RECIPE.md": ENTRY})
 
 
 def _installed(directory):
@@ -364,6 +382,12 @@ def test_bootstrap_installs_published_originals_byte_for_byte(tmp_path, monkeypa
     (_zip({"review/RECIPE.md": b"Check the ledger.\n"}), "frontmatter"),
     (_zip({"review/RECIPE.md": ENTRY, "other/notes.txt": b""}), "RECIPE.md"),
     (_described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}, sha256="sha256:" + "0" * 64),
+     "manifest.json"),
+    # The installed folder must stay readable: its next package adds its own manifest.json and counts it.
+    (_zip({"RECIPE.md": ENTRY, "Manifest.json": "{}"}), "conflicting paths"),
+    (_zip({"review/RECIPE.md": ENTRY, "review/manifest.json": "{}"}), "conflicting paths"),
+    (_zip({"RECIPE.md": ENTRY, **{f"notes/{index}.txt": b"" for index in range(255)}}), "256 entries"),
+    (_described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}, twice="size_bytes"),
      "manifest.json"),
 ])
 def test_bootstrap_refuses_originals_it_would_have_to_rewrite_or_cannot_check(tmp_path, monkeypatch, archive, reason):

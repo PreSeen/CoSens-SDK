@@ -63,6 +63,7 @@ function entryName(data: Uint8Array, flags: number): string {
   return Array.from(data, (byte) => byte < 128 ? String.fromCharCode(byte) : cp437[byte - 128]).join('');
 }
 
+/** The offset of the end record, or -1 when the bytes hold none. */
 function centralDirectoryEnd(data: Buffer): number {
   // The end record is followed by at most 65,535 bytes of ZIP comment.
   for (let offset = data.length - 22; offset >= Math.max(0, data.length - 65_557); offset--) {
@@ -71,12 +72,13 @@ function centralDirectoryEnd(data: Buffer): number {
       return offset;
     }
   }
-  return invalid('Recipe ZIP could not be read');
+  return -1;
 }
 
 function readRegularEntries(bytes: Uint8Array): Map<string, Uint8Array> {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = centralDirectoryEnd(data);
+  if (end < 0) invalid('Recipe ZIP could not be read');
   const count = data.readUInt16LE(end + 10);
   const start = data.readUInt32LE(end + 16);
   if (data.readUInt32LE(end + 4) !== 0 || data.readUInt16LE(end + 8) !== count ||
@@ -186,31 +188,35 @@ function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
   }
 }
 
-type Manifest = { value: Record<string, unknown>; fields: number };
+type Manifest = Record<string, unknown>;
 
 function readManifest(bytes: Uint8Array): Manifest {
   let value: unknown;
-  let fields = 0;
   try {
     const text = utf8.decode(bytes);
     value = JSON.parse(text);
-    // Count root keys before JSON.parse can collapse duplicates.
-    let depth = 0;
-    for (const [token] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:]/gu)) {
-      if (token === '{' || token === '[') depth++;
-      if (token === '}' || token === ']') depth--;
-      if (token === ':' && depth === 1) fields++;
+    // JSON.parse keeps the last of two equal keys, so look for them in the text, in every object.
+    const open: Set<string>[] = [];
+    let previous = '';
+    for (const [token] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}:]/gu)) {
+      if (token === '{') open.push(new Set());
+      else if (token === '}') open.pop();
+      else if (token === ':') {
+        const key: string = JSON.parse(previous);
+        const keys = open.at(-1)!;
+        if (keys.has(key)) throw new Error('duplicate manifest keys');
+        keys.add(key);
+      }
+      previous = token;
     }
   } catch {
     return invalid('manifest.json must be a valid UTF-8 JSON object');
   }
-  const object = value && typeof value === 'object' && !Array.isArray(value);
-  return { value: object ? value as Record<string, unknown> : {}, fields };
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Manifest : {};
 }
 
-/** Whether the root holds exactly these keys, each once. */
-function hasKeys({ value, fields }: Manifest, keys: string[]): boolean {
-  return fields === keys.length && Object.keys(value).length === keys.length && keys.every((key) => key in value);
+function hasKeys(manifest: Manifest, keys: string[]): boolean {
+  return Object.keys(manifest).length === keys.length && keys.every((key) => Object.hasOwn(manifest, key));
 }
 
 function listsEveryFile(paths: unknown[], files: Map<string, Uint8Array>): boolean {
@@ -219,7 +225,7 @@ function listsEveryFile(paths: unknown[], files: Map<string, Uint8Array>): boole
 }
 
 function checkFileList(manifest: Manifest, files: Map<string, Uint8Array>): void {
-  const { entrypoint, files: listed } = manifest.value;
+  const { entrypoint, files: listed } = manifest;
   if (!hasKeys(manifest, ['entrypoint', 'files']) || entrypoint !== ENTRYPOINT ||
       !Array.isArray(listed) || !listsEveryFile(listed, files)) {
     invalid('manifest.json must list the entrypoint and every Recipe file exactly once');
@@ -228,7 +234,7 @@ function checkFileList(manifest: Manifest, files: Map<string, Uint8Array>): void
 
 /** The older bundle manifest, which describes each file instead of only listing it. */
 function checkEntryManifest(manifest: Manifest, files: Map<string, Uint8Array>): void {
-  const { entrypoint, bundle_schema_version: version, entries } = manifest.value;
+  const { entrypoint, bundle_schema_version: version, entries } = manifest;
   if (!hasKeys(manifest, ['artifact_format', 'bundle_schema_version', 'entrypoint', 'entries']) ||
       version !== 1 || entrypoint !== ENTRYPOINT || !Array.isArray(entries) ||
       !listsEveryFile(entries.map((entry) => entry?.path), files) ||
@@ -259,10 +265,21 @@ export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
  * possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
  * RECIPE.md still needs its own name and description header.
  */
+/** The installed version is read again later, where its next package's manifest.json takes a path and an entry. */
+function checkVersionFiles(files: Map<string, Uint8Array>): void {
+  if (files.size >= MAX_ENTRIES) invalid('Recipe ZIP exceeds 256 entries');
+  const paths = new PackagePaths();
+  paths.add(MANIFEST, false);
+  for (const name of files.keys()) paths.add(name, false);
+  paths.checkConflicts();
+}
+
 export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> {
   const signature = bytes.byteLength < 4 ? 0 : Buffer.from(bytes.buffer, bytes.byteOffset, 4).readUInt32LE(0);
   let files: Map<string, Uint8Array>;
-  if (!ZIP_SIGNATURES.includes(signature)) {
+  const archive = ZIP_SIGNATURES.includes(signature) ||
+    centralDirectoryEnd(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) >= 0; // A ZIP may follow other bytes.
+  if (!archive) {
     if (bytes.byteLength > MAX_FILE_BYTES) invalid('Recipe file exceeds 4 MiB');
     files = new Map([[ENTRYPOINT, bytes]]);
   } else {
@@ -271,18 +288,18 @@ export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> 
     if (manifest) {
       files.delete(MANIFEST);
       const parsed = readManifest(manifest);
-      if ('entries' in parsed.value) checkEntryManifest(parsed, files);
+      if ('entries' in parsed) checkEntryManifest(parsed, files);
       else checkFileList(parsed, files);
     } else if (!files.has(ENTRYPOINT)) {
       const roots = new Set([...files.keys()].map((path) => path.split('/', 1)[0]));
       const prefix = roots.size === 1 ? [...roots][0] + '/' : '';
       files = new Map([...files].map(([path, content]) =>
         [path.startsWith(prefix) ? path.slice(prefix.length) : path, content]));
-      if (files.has(MANIFEST)) invalid('Recipe ZIP has a manifest.json that cannot be installed as a Recipe file');
     }
   }
   const entrypoint = files.get(ENTRYPOINT);
   if (!entrypoint) return invalid('Recipe ZIP requires RECIPE.md');
+  checkVersionFiles(files);
   validateEntrypoint(entrypoint);
   return files;
 }

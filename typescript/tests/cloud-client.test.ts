@@ -640,19 +640,31 @@ function zipOf(files: Record<string, string>) {
 }
 
 // The older bundle manifest, which describes each file instead of only listing it.
-function describedBundle(files: Record<string, string>, helperSha256?: string) {
+function describedBundle(files: Record<string, string>, helperSha256?: string, twice?: string) {
   const entries = Object.entries(files).map(([path, text]) => ({
     id: path === 'RECIPE.md' ? 'recipe' : 'helper', path, role: path === 'RECIPE.md' ? 'recipe' : 'script',
     mime_type: path === 'RECIPE.md' ? 'text/markdown' : 'text/x-python',
     size_bytes: Buffer.byteLength(text),
     sha256: 'sha256:' + (path !== 'RECIPE.md' && helperSha256 || createHash('sha256').update(text).digest('hex')),
   }));
-  return zipOf({
-    ...files,
-    'manifest.json': JSON.stringify({
-      artifact_format: 'recipe-bundle', bundle_schema_version: 1, entrypoint: 'RECIPE.md', entries,
-    }),
+  let manifest = JSON.stringify({
+    artifact_format: 'recipe-bundle', bundle_schema_version: 1, entrypoint: 'RECIPE.md', entries,
   });
+  if (twice) manifest = manifest.replace(`"${twice}":`, `"${twice}":0,"${twice}":`);
+  return zipOf({ ...files, 'manifest.json': manifest });
+}
+
+// A ZIP behind other bytes whose directory offsets count from the start of the file.
+function withLeadingData(archive: Uint8Array, prefix: string) {
+  const data = Buffer.concat([Buffer.from(prefix), archive]);
+  const end = data.length - 22;
+  let cursor = data.readUInt32LE(end + 16) + prefix.length;
+  data.writeUInt32LE(cursor, end + 16);
+  for (let index = 0; index < data.readUInt16LE(end + 10); index++) {
+    data.writeUInt32LE(data.readUInt32LE(cursor + 42) + prefix.length, cursor + 42);
+    cursor += 46 + data.readUInt16LE(cursor + 28) + data.readUInt16LE(cursor + 30) + data.readUInt16LE(cursor + 32);
+  }
+  return data;
 }
 
 function installedFiles(directory: string) {
@@ -711,6 +723,13 @@ const originals: Record<string, [Uint8Array, Record<string, string>]> = {
     describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }),
     { 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' },
   ],
+  'a ZIP behind leading data': [
+    withLeadingData(zipOf({
+      'RECIPE.md': originalEntry,
+      'manifest.json': JSON.stringify({ entrypoint: 'RECIPE.md', files: ['RECIPE.md'] }),
+    }), '#!/bin/sh\n'),
+    { 'RECIPE.md': originalEntry },
+  ],
 };
 
 for (const [kind, [archive, expected]] of Object.entries(originals)) {
@@ -733,6 +752,23 @@ const refused: Record<string, [Uint8Array, RegExp]> = {
   'a ZIP with two top directories': [zipOf({ 'review/RECIPE.md': originalEntry, 'other/notes.txt': '' }), /RECIPE\.md/],
   'a described bundle with a wrong digest': [
     describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, '0'.repeat(64)), /manifest\.json/,
+  ],
+  // The installed folder must stay readable: its next package adds its own manifest.json and counts it.
+  'a second spelling of manifest.json': [
+    zipOf({ 'RECIPE.md': originalEntry, 'Manifest.json': '{}' }), /conflicting paths/,
+  ],
+  'a nested manifest.json': [
+    zipOf({ 'review/RECIPE.md': originalEntry, 'review/manifest.json': '{}' }), /conflicting paths/,
+  ],
+  'too many files to package again': [
+    zipOf({
+      'RECIPE.md': originalEntry,
+      ...Object.fromEntries(Array.from({ length: 255 }, (_, index) => [`notes/${index}.txt`, ''])),
+    }), /256 entries/,
+  ],
+  'a described bundle naming one field twice': [
+    describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, undefined, 'size_bytes'),
+    /manifest\.json/,
   ],
 };
 

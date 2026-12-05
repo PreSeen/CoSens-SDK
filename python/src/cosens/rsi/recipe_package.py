@@ -11,7 +11,7 @@ import unicodedata
 import zlib
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo, is_zipfile
 
 from .recipe_file import read_recipe_file
 
@@ -162,6 +162,17 @@ def read_recipe_package(data: bytes) -> dict[str, bytes]:
     return files
 
 
+def _check_version_files(files: dict[str, bytes]) -> None:
+    """The installed version is read again later, where its next package's manifest.json takes a path and an entry."""
+    if len(files) >= MAX_ENTRIES:
+        raise ValueError(f"Recipe ZIP exceeds {MAX_ENTRIES} entries")
+    paths = _PackagePaths()
+    paths.add(MANIFEST, False)
+    for name in files:
+        paths.add(name, False)
+    paths.check_conflicts()
+
+
 def read_published_recipe(data: bytes) -> dict[str, bytes]:
     """Return the files to install from a downloaded cloud Recipe, byte for byte.
 
@@ -169,7 +180,7 @@ def read_published_recipe(data: bytes) -> dict[str, bytes]:
     possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
     RECIPE.md still needs its own name and description header.
     """
-    if not data.startswith(_ZIP_SIGNATURES):
+    if not data.startswith(_ZIP_SIGNATURES) and not is_zipfile(io.BytesIO(data)):  # A ZIP may follow other bytes.
         if len(data) > MAX_FILE_BYTES:
             raise ValueError(f"Recipe file exceeds {MAX_FILE_BYTES} bytes")
         files = {ENTRYPOINT: data}
@@ -185,10 +196,9 @@ def read_published_recipe(data: bytes) -> dict[str, bytes]:
             roots = {path.split("/", 1)[0] for path in files}
             prefix = f"{roots.pop()}/" if len(roots) == 1 else ""
             files = {path.removeprefix(prefix): content for path, content in files.items()}
-            if MANIFEST in files:
-                raise ValueError(f"Recipe ZIP has a {MANIFEST} that cannot be installed as a Recipe file")
         if ENTRYPOINT not in files:
             raise ValueError(f"Recipe ZIP requires {ENTRYPOINT}")
+    _check_version_files(files)
     _validate_entrypoint(files[ENTRYPOINT])
     return files
 
