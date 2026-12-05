@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
-import { Zip, ZipDeflate } from 'fflate';
+import { deflateSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { isMap, parseDocument } from 'yaml';
 import { fail, RecipeMetadataSchema, RSIError } from './models.js';
 
@@ -12,6 +12,10 @@ const MAX_ZIP_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 256;
+// Longer paths cannot be created on the device, and listing the directories of very deep ones takes much memory.
+const MAX_PATH_BYTES = 1024;
+const MAX_NAME_BYTES = 255;
+const MAX_PATH_DEPTH = 32;
 const ZIP_SIGNATURES = [0x04034b50, 0x06054b50, 0x08074b50];
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const cp437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
@@ -36,6 +40,12 @@ class PackagePaths {
     if (/[\\:*?"<>|\x00-\x1f\x7f]/u.test(name) ||
         name.split('/').some((part) => part === '' || part === '.' || part === '..')) {
       invalid('Recipe ZIP paths must be relative POSIX paths');
+    }
+    const parts = name.split('/');
+    if (Buffer.byteLength(name) > MAX_PATH_BYTES || parts.length > MAX_PATH_DEPTH ||
+        parts.some((part) => Buffer.byteLength(part) > MAX_NAME_BYTES)) {
+      invalid(`Recipe ZIP path is too long: at most ${MAX_PATH_DEPTH} levels, ` +
+        `${MAX_NAME_BYTES} bytes per name and ${MAX_PATH_BYTES} bytes in total`);
     }
     const key = caseFoldPath(name) + '/';
     if (this.#entries.has(key)) invalid('Recipe ZIP has duplicate or conflicting paths');
@@ -513,13 +523,25 @@ export function buildRecipePackage(directory: string): Uint8Array {
   validateEntrypoint(files.get(ENTRYPOINT)!);
   files.set(MANIFEST, nextManifest(files));
 
+  let data = writeZip(files);
+  if (data.byteLength > MAX_ZIP_BYTES) {
+    // Compression makes some bytes larger. An older original holding them can only be packaged by storing those.
+    data = writeZip(files, new Set([...files]
+      .filter(([, content]) => deflateSync(content, { level: 6 }).length >= content.length)
+      .map(([name]) => name)));
+  }
+  if (data.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
+  return data;
+}
+
+function writeZip(files: Map<string, Uint8Array>, stored = new Set<string>()): Buffer {
   const chunks: Uint8Array[] = [];
   const zip = new Zip((error, chunk) => {
     if (error) throw error;
     chunks.push(chunk);
   });
   for (const name of [...files.keys()].sort()) {
-    const entry = new ZipDeflate(name, { level: 6 });
+    const entry = stored.has(name) ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 6 });
     entry.mtime = new Date(1980, 0, 1);
     entry.os = 3;
     entry.attrs = 0o100644 << 16;
@@ -527,9 +549,7 @@ export function buildRecipePackage(directory: string): Uint8Array {
     entry.push(files.get(name)!, true);
   }
   zip.end();
-  const data = Buffer.concat(chunks);
-  if (data.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
-  return data;
+  return Buffer.concat(chunks);
 }
 
 export function assertRecipePackageMatches(

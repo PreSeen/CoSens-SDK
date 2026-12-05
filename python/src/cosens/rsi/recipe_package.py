@@ -21,6 +21,10 @@ MAX_ZIP_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 MAX_ENTRIES = 256
+# Longer paths cannot be created on the device, and listing the directories of very deep ones takes much memory.
+MAX_PATH_BYTES = 1024
+MAX_NAME_BYTES = 255
+MAX_PATH_DEPTH = 32
 _ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 
 
@@ -38,6 +42,11 @@ class _PackagePaths:
             )
         ):
             raise ValueError("Recipe ZIP paths must be relative POSIX paths")
+        sizes = [len(part.encode("utf-8", "surrogateescape")) for part in parts]
+        if (len(parts) > MAX_PATH_DEPTH or max(sizes) > MAX_NAME_BYTES
+                or sum(sizes) + len(parts) - 1 > MAX_PATH_BYTES):
+            raise ValueError(f"Recipe ZIP path is too long: at most {MAX_PATH_DEPTH} levels, "
+                             f"{MAX_NAME_BYTES} bytes per name and {MAX_PATH_BYTES} bytes in total")
         key = unicodedata.normalize("NFC", name).casefold() + "/"
         if key in self.entries:
             raise ValueError("Recipe ZIP has duplicate or conflicting paths")
@@ -371,17 +380,30 @@ def build_recipe_package(directory: Path) -> bytes:
     files = _read_directory(directory)
     _validate_entrypoint(files[ENTRYPOINT])
     files[MANIFEST] = _next_manifest(files)
+    data = _write_zip(files)
+    if len(data) > MAX_ZIP_BYTES:
+        # Compression makes some bytes larger. An older original holding them can only be packaged by storing those.
+        data = _write_zip(files, {path for path, content in files.items() if _deflated_size(content) >= len(content)})
+    if len(data) > MAX_ZIP_BYTES:
+        raise ValueError(f"Recipe ZIP exceeds {MAX_ZIP_BYTES} bytes")
+    return data
+
+
+def _deflated_size(content: bytes) -> int:
+    compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+    return len(compressor.compress(content)) + len(compressor.flush())
+
+
+def _write_zip(files: dict[str, bytes], stored: set[str] = frozenset()) -> bytes:
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
         for path, content in sorted(files.items()):
             entry = ZipInfo(path)
             entry.create_system = 3
             entry.external_attr = (stat.S_IFREG | 0o644) << 16
-            archive.writestr(entry, content, compress_type=ZIP_DEFLATED, compresslevel=6)
-    data = output.getvalue()
-    if len(data) > MAX_ZIP_BYTES:
-        raise ValueError(f"Recipe ZIP exceeds {MAX_ZIP_BYTES} bytes")
-    return data
+            method = ZIP_STORED if path in stored else ZIP_DEFLATED
+            archive.writestr(entry, content, compress_type=method, compresslevel=6)
+    return output.getvalue()
 
 
 def assert_recipe_package_matches(directory: Path, data: bytes, read=read_recipe_package) -> None:

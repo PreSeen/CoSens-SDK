@@ -362,15 +362,36 @@ ORIGINALS["zip-behind-bytes-its-offsets-ignore"] = (
     b"#!/bin/sh\n" + _zip({"RECIPE.md": ENTRY, "notes.txt": b"kept"}), {"RECIPE.md": ENTRY, "notes.txt": b"kept"})
 
 
-def test_checking_a_deep_path_does_not_keep_every_prefix_of_it():
-    archive = _zip({"RECIPE.md": ENTRY, "a/" * 20000 + "x": b""})
+def test_paths_too_deep_to_install_are_refused_before_their_directories_are_listed():
+    archive = _zip({"RECIPE.md": ENTRY, **{"a/" * 5000 + str(index): b"" for index in range(200)}})
     tracemalloc.start()
     try:
-        read_published_recipe(archive)
+        with pytest.raises(ValueError, match="path is too long"):
+            read_published_recipe(archive)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
     assert peak < 50 << 20
+
+
+@pytest.mark.parametrize("path", ["a" * 256, "\u00e9" * 128, "/".join("a" * 33), "/".join(["a" * 255] * 5)])
+def test_a_path_the_device_cannot_hold_is_refused_and_nothing_is_created(tmp_path, monkeypatch, path):
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, _zip({"RECIPE.md": ENTRY, path: b""}))
+    with pytest.raises(ValueError, match="path is too long"):
+        client.execution_create(**request)
+    assert client.execution_list() == [] and client.recipe_list() == []
+    assert not [item for item in client.data_dir.rglob("*") if item.name.startswith(("recipe-bootstrap-", VERSION))]
+
+
+def test_the_longest_paths_allowed_install(tmp_path, monkeypatch):
+    files = {"RECIPE.md": ENTRY, "a" * 255: b"1", "\u00e9" * 127: b"2", "/".join("b" * 32): b"3",
+             "/".join(["c" * 255] * 3 + ["d" * 254, "e"])[:1024]: b"4"}
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, _zip(files))
+    client.execution_create(**request)
+    recipe = client.recipe_get(RECIPE, version=VERSION)
+    assert _installed(client.data_dir / recipe["storage_path"] / VERSION) == files
 
 
 def test_bootstrap_installs_a_stored_package_just_under_the_zip_limit(tmp_path, monkeypatch):
@@ -382,7 +403,19 @@ def test_bootstrap_installs_a_stored_package_just_under_the_zip_limit(tmp_path, 
     _cloud(monkeypatch, _zip({**files, "manifest.json": manifest}))
     client.execution_create(**request)
     recipe = client.recipe_get(RECIPE, version=VERSION)
-    assert _installed(client.data_dir / recipe["storage_path"] / VERSION) == files
+    directory = client.data_dir / recipe["storage_path"] / VERSION
+    assert _installed(directory) == files
+    # The Task ZIP made from these files stores what compression would only make larger.
+    package = build_recipe_package(directory)
+    assert len(package) <= 8 << 20
+    assert read_recipe_package(package) == files
+
+
+def test_a_package_that_fits_compressed_is_built_as_before(tmp_path):
+    (tmp_path / "RECIPE.md").write_bytes(ENTRY)
+    (tmp_path / "empty").write_bytes(b"")
+    with ZipFile(io.BytesIO(build_recipe_package(tmp_path))) as archive:
+        assert {entry.compress_type for entry in archive.infolist()} == {ZIP_DEFLATED}
 
 
 def _installed(directory):

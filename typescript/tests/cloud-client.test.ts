@@ -749,8 +749,41 @@ test('local execution installs a stored package just under the ZIP limit', async
   await bootstrapOriginal(t, zipSync({ ...files, 'manifest.json': manifest }, { level: 0 }), async (client, create) => {
     await create();
     const recipe = await client.recipe_get('recipe_original', 'version_original');
-    const installed = join(client.data_dir, recipe.storage_path, 'version_original', 'data/b');
-    assert.deepEqual(readFileSync(installed), files['data/b']);
+    const directory = join(client.data_dir, recipe.storage_path, 'version_original');
+    assert.deepEqual(readFileSync(join(directory, 'data/b')), files['data/b']);
+    // The Task ZIP made from these files stores what compression would only make larger.
+    const packaged = buildRecipePackage(directory);
+    assert.ok(packaged.byteLength <= 8 << 20);
+    const read = readRecipePackage(packaged);
+    assert.deepEqual([...read.keys()].sort(), Object.keys(files).sort());
+    for (const [path, bytes] of read) assert.deepEqual(Buffer.from(bytes), Buffer.from(files[path as keyof typeof files]));
+  });
+});
+
+test('a package that fits compressed is built as before', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'rsi-package-'));
+  writeFileSync(join(directory, 'RECIPE.md'), originalEntry);
+  writeFileSync(join(directory, 'empty'), '');
+  const data = Buffer.from(buildRecipePackage(directory));
+  rmSync(directory, { recursive: true, force: true });
+  // The compression method of every central directory record.
+  const methods = new Set<number>();
+  for (let at = data.indexOf('PK\x01\x02'); at >= 0; at = data.indexOf('PK\x01\x02', at + 4))
+    methods.add(data.readUInt16LE(at + 10));
+  assert.deepEqual([...methods], [8]);
+});
+
+const longest = {
+  ['a'.repeat(255)]: '1', ['é'.repeat(127)]: '2', [Array(32).fill('b').join('/')]: '3',
+  [[...Array(3).fill('c'.repeat(255)), 'd'.repeat(254), 'e'].join('/')]: '4',
+};
+
+test('local execution installs the longest paths allowed', async (t) => {
+  await bootstrapOriginal(t, zipOf({ 'RECIPE.md': originalEntry, ...longest }), async (client, create) => {
+    await create();
+    const recipe = await client.recipe_get('recipe_original', 'version_original');
+    assert.deepEqual(installedFiles(join(client.data_dir, recipe.storage_path, 'version_original')),
+      { 'RECIPE.md': originalEntry, ...longest });
   });
 });
 
@@ -837,6 +870,14 @@ const refused: Record<string, [Uint8Array, RegExp]> = {
   ],
   'two spellings of one directory': [
     zipOf({ 'RECIPE.md': originalEntry, 'Docs/one.txt': '', 'docs/two.txt': '' }), /conflicting paths/,
+  ],
+  'a name the device cannot hold': [zipOf({ 'RECIPE.md': originalEntry, ['a'.repeat(256)]: '' }), /path is too long/],
+  'a name with too many bytes': [zipOf({ 'RECIPE.md': originalEntry, ['é'.repeat(128)]: '' }), /path is too long/],
+  'too many directory levels': [
+    zipOf({ 'RECIPE.md': originalEntry, [Array(33).fill('a').join('/')]: '' }), /path is too long/,
+  ],
+  'a path with too many bytes': [
+    zipOf({ 'RECIPE.md': originalEntry, [Array(5).fill('a'.repeat(255)).join('/')]: '' }), /path is too long/,
   ],
   // Exactly 32 MiB unpacked: no room is left for the manifest.json of the next package.
   'contents with no room for the next manifest': [
