@@ -184,10 +184,12 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
  * Ingests files stored with `uploadFile` as memory documents. Omitted options
  * take the service defaults: scope `personal`, mode `auto`, distill `auto`.
  *
- * An accepted file is not necessarily processed yet: check `recall_ready` and
- * `status` of each entry in `files`. The service takes `waitSeconds` up to 3600,
- * but the default gateway ends a request after 60 seconds, which loses the
- * response and its `batch_id`; there, use 45 or less.
+ * An accepted file is not necessarily processed: an entry of `files` may report
+ * `status: "failed"`, and it is confirmed searchable only when its `recall_ready`
+ * is true. The service takes `waitSeconds` up to 3600, but a gateway ends a
+ * request at its own time limit (at most 60 seconds on the default one), which
+ * also covers accepting the files and loses the response and its `batch_id`.
+ * Leave it 0 there unless a short wait is needed.
  *
  * When every file is rejected, `MemoryError.details.rejected` lists each one with
  * its `error` (`code`, `message`, `retryable`).
@@ -208,7 +210,7 @@ export function documentUpload(options: DocumentUpload) {
     background: options.background,
     created_at: options.createdAt,
     wait_seconds: waitSeconds,
-  }, options, { baseUrl, apiKey }, { timeoutMs: 30_000 + (waitSeconds ?? 0) * 1000 });
+  }, options, { baseUrl, apiKey }, { timeoutMs: 120_000 + (waitSeconds ?? 0) * 1000 });
 }
 
 export function getMemoryItems(options: MemoryEndpointOptions & VirtualUserSelection & { limit?: number } = {}) {
@@ -266,6 +268,15 @@ function serviceUrl(baseUrl: string): string {
       throw new TypeError('baseUrl path must not contain traversal or encoded separators');
   }
   return baseUrl.replace(/\/+$/, '');
+}
+
+// Redacts the parsed strings: in serialized JSON an echoed key may be escaped and go unmatched.
+function redactData(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactData(item, redact));
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactData(item, redact)]));
+  return value;
 }
 
 async function request<T = Record<string, unknown>>(
@@ -354,7 +365,7 @@ async function request<T = Record<string, unknown>>(
       response.status,
       code == null ? undefined : redact(String(code)),
       requestId,
-      details === undefined ? undefined : JSON.parse(redact(JSON.stringify(details))),
+      details === undefined ? undefined : redactData(details, redact) as Record<string, unknown>,
     );
   }
   if (

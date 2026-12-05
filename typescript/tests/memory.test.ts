@@ -315,3 +315,19 @@ test('a fully rejected upload keeps the reason of every file', async (t) => {
     return true;
   });
 });
+
+test('error details redact a key that JSON would escape', async (t) => {
+  const apiKey = 'fixture"key\\1';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { error: { code: 'DOCUMENT_UPLOAD_REJECTED', message: 'rejected',
+        details: { [apiKey]: [{ message: `echo ${apiKey}`, retryable: false, position: 1 }] } } },
+      { status: 422 },
+    ),
+  );
+  await assert.rejects(documentUpload({ fileIds: ['file_1'], apiKey, baseUrl: 'https://files.example/root' }), (error: unknown) => {
+    assert.ok(error instanceof MemoryError);
+    assert.deepEqual(error.details, { '[REDACTED]': [{ message: 'echo [REDACTED]', retryable: false, position: 1 }] });
+    return true;
+  });
+});

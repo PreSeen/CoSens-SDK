@@ -264,3 +264,17 @@ def test_a_fully_rejected_upload_keeps_the_reason_of_every_file(monkeypatch):
     assert exc.value.details["rejected"][0]["error"] == {
         "code": "FILE_NOT_FOUND", "message": "not found for [REDACTED]", "retryable": False,
     }
+
+
+def test_error_details_redact_a_key_that_json_would_escape(monkeypatch):
+    key = 'fixture"key\\1'
+
+    def mock(request):
+        return httpx.Response(422, json={"error": {
+            "code": "DOCUMENT_UPLOAD_REJECTED", "message": "rejected",
+            "details": {key: [{"message": f"echo {key}", "retryable": False, "position": 1}]}}})
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    with pytest.raises(MemoryError) as exc:
+        asyncio.run(document_upload(file_ids=["file_1"], api_key=key, base_url="https://files.example/root"))
+    assert exc.value.details == {"[REDACTED]": [{"message": "echo [REDACTED]", "retryable": False, "position": 1}]}

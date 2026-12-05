@@ -1,6 +1,5 @@
 """Atomic asynchronous operations for the CoSens Memory service."""
 
-import json
 import os
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, unquote
@@ -140,10 +139,12 @@ async def document_upload(
     Omitted parameters take the service defaults: ``scope="personal"``,
     ``mode="auto"``, ``distill="auto"`` and ``wait_seconds=0``.
 
-    An accepted file is not necessarily processed yet: check ``recall_ready`` and
-    ``status`` of each entry in ``files``. The service takes ``wait_seconds`` up to
-    3600, but the default gateway ends a request after 60 seconds, which loses the
-    response and its ``batch_id``; there, use 45 or less.
+    An accepted file is not necessarily processed: an entry of ``files`` may report
+    ``status="failed"``, and it is confirmed searchable only when its ``recall_ready``
+    is true. The service takes ``wait_seconds`` up to 3600, but a gateway ends a
+    request at its own time limit (at most 60 seconds on the default one), which
+    also covers accepting the files and loses the response and its ``batch_id``.
+    Leave it 0 there unless a short wait is needed.
 
     When every file is rejected, ``MemoryError.details["rejected"]`` lists each one
     with its ``error`` (``code``, ``message``, ``retryable``).
@@ -172,7 +173,7 @@ async def document_upload(
         "POST",
         "/document/upload",
         body,
-        timeout=30.0 + (wait_seconds or 0),
+        timeout=120.0 + (wait_seconds or 0),
         virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
     )
 
@@ -237,6 +238,15 @@ async def _request(
     def redact(value):
         return str(value).replace(api_key, "[REDACTED]")
 
+    def redact_data(value):
+        if isinstance(value, str):
+            return redact(value)
+        if isinstance(value, list):
+            return [redact_data(item) for item in value]
+        if isinstance(value, dict):
+            return {redact(key): redact_data(item) for key, item in value.items()}
+        return value
+
     try:
         async with httpx.AsyncClient(
             headers={"X-Auth-Type": "api_key", "Authorization": f"Bearer {api_key}", **({"X-Virtual-User-Id": virtual_user_id} if virtual_user_id is not None else {}), **({"X-CoSens-Auth-Type": "api_key"} if base_url is not None else {})},
@@ -283,13 +293,11 @@ async def _request(
         )
         code = error.get("code", structured.get("code", payload.get("error_code")))
         details = error.get("details", structured.get("details"))
-        if details is not None:
-            details = json.loads(redact(json.dumps(details, ensure_ascii=False)))
         raise MemoryError(
             redact(message),
             status=status,
             code=redact(code) if code is not None else None,
             request_id=request_id,
-            details=details,
+            details=redact_data(details),
         )
     return payload
