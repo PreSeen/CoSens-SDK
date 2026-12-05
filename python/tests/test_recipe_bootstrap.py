@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import random
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from email import policy
@@ -16,7 +18,7 @@ from cosens.rsi import CloudRSIClient, Conflict, InvalidState, NotFound, RSIClie
 from cosens.rsi.recipe_bootstrap import install_recipe_version_files
 from cosens.rsi.recipe_file import read_recipe_file
 from cosens.rsi.recipe_identity import PENDING
-from cosens.rsi.recipe_package import build_recipe_package, read_recipe_package
+from cosens.rsi.recipe_package import build_recipe_package, read_published_recipe, read_recipe_package
 from cosens.rsi.recipe_sync import upload_recipe
 
 RECIPE = "recipe_official"
@@ -354,6 +356,21 @@ ORIGINALS["zip-with-leading-data"] = (
     {"RECIPE.md": ENTRY})
 
 
+ORIGINALS["zip-behind-bytes-its-offsets-ignore"] = (
+    b"#!/bin/sh\n" + _zip({"RECIPE.md": ENTRY, "notes.txt": b"kept"}), {"RECIPE.md": ENTRY, "notes.txt": b"kept"})
+
+
+def test_checking_a_deep_path_does_not_keep_every_prefix_of_it():
+    archive = _zip({"RECIPE.md": ENTRY, "a/" * 20000 + "x": b""})
+    tracemalloc.start()
+    try:
+        read_published_recipe(archive)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 50 << 20
+
+
 def _installed(directory):
     return {path.relative_to(directory).as_posix(): path.read_bytes()
             for path in directory.rglob("*") if path.is_file()}
@@ -388,6 +405,9 @@ def test_bootstrap_installs_published_originals_byte_for_byte(tmp_path, monkeypa
     (_zip({"review/RECIPE.md": ENTRY, "review/manifest.json": "{}"}), "conflicting paths"),
     (_zip({"RECIPE.md": ENTRY, **{f"notes/{index}.txt": b"" for index in range(255)}}), "256 entries"),
     (_zip({"RECIPE.md": ENTRY, "Docs/one.txt": b"", "docs/two.txt": b""}), "conflicting paths"),
+    # Under 8 MiB as stored, over it once packaged again: these bytes do not compress.
+    (_zip({"RECIPE.md": ENTRY, "data/a": random.Random(1).randbytes((4 << 20) - 300),
+           "data/b": random.Random(2).randbytes((4 << 20) - 300 - len(ENTRY))}), "ZIP exceeds"),
     # Exactly 32 MiB unpacked: no room is left for the manifest.json of the next package.
     (_zip({"RECIPE.md": ENTRY, **{f"data/{index}": bytes(4 << 20) for index in range(7)},
            "data/rest": bytes((4 << 20) - len(ENTRY))}, ZIP_DEFLATED), "unpacked contents exceed"),

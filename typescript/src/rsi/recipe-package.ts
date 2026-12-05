@@ -265,30 +265,39 @@ export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
  * possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
  * RECIPE.md still needs its own name and description header.
  */
-function packageManifest(files: Map<string, Uint8Array>): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({ entrypoint: ENTRYPOINT, files: [...files.keys()].sort() }));
-}
-
-function checkPackagedSize(manifest: Uint8Array, files: Map<string, Uint8Array>): void {
-  checkSize(manifest.length, manifest.length + [...files.values()].reduce((sum, file) => sum + file.length, 0));
-}
+type Directories = Map<string, [string, Directories]>;
 
 /**
- * The installed version is read and packaged again later: the next manifest.json takes a path, an entry and part
- * of the unpacked size, and every directory is a path of its own.
+ * The installed version is read and packaged again later, so it must fit what that does: every directory is a
+ * path of its own, and the next package adds its manifest.json within the same limits.
  */
 function checkVersionFiles(files: Map<string, Uint8Array>): void {
   if (files.size >= MAX_ENTRIES) invalid('Recipe ZIP exceeds 256 entries');
-  checkPackagedSize(packageManifest(files), files);
   const paths = new PackagePaths();
   paths.add(MANIFEST, false);
-  const directories = new Set([...files.keys()].flatMap((name) => {
-    const parts = name.split('/');
-    return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'));
-  }));
-  for (const directory of directories) paths.add(directory, true);
   for (const name of files.keys()) paths.add(name, false);
   paths.checkConflicts();
+  const directories: Directories = new Map();
+  for (const name of files.keys()) { // A tree, because listing every prefix of a deep path grows with its square.
+    let node = directories;
+    for (const part of name.split('/').slice(0, -1)) {
+      const key = caseFoldPath(part);
+      const entry: [string, Directories] = node.get(key) ?? [part, new Map()];
+      if (entry[0] !== part) invalid('Recipe ZIP has duplicate or conflicting paths');
+      node.set(key, entry);
+      node = entry[1];
+    }
+  }
+  packageFiles(files);
+}
+
+/** The bytes without anything in front of the ZIP that its own offsets do not count. */
+function withoutPrefix(bytes: Uint8Array): Uint8Array {
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const end = centralDirectoryEnd(data);
+  if (end < 0) return bytes;
+  const prefix = end - data.readUInt32LE(end + 12) - data.readUInt32LE(end + 16);
+  return prefix > 0 ? bytes.subarray(prefix) : bytes;
 }
 
 export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> {
@@ -300,7 +309,8 @@ export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> 
     if (bytes.byteLength > MAX_FILE_BYTES) invalid('Recipe file exceeds 4 MiB');
     files = new Map([[ENTRYPOINT, bytes]]);
   } else {
-    files = unzip(bytes);
+    if (bytes.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
+    files = unzip(withoutPrefix(bytes));
     const manifest = files.get(MANIFEST);
     if (manifest) {
       files.delete(MANIFEST);
@@ -450,30 +460,38 @@ export function assertStagedRecipePackageFiles(directory: string, files: Map<str
   }
 }
 
-export function buildRecipePackage(directory: string): Uint8Array {
-  const files = readDirectory(directory);
-  validateEntrypoint(files.get(ENTRYPOINT)!);
-  const manifest = packageManifest(files);
-  checkPackagedSize(manifest, files);
-  files.set(MANIFEST, manifest);
+/** The deterministic ZIP of these files and their manifest. */
+function packageFiles(files: Map<string, Uint8Array>): Uint8Array {
+  const manifest = new TextEncoder().encode(JSON.stringify({
+    entrypoint: ENTRYPOINT,
+    files: [...files.keys()].sort(),
+  }));
+  checkSize(manifest.length, manifest.length + [...files.values()].reduce((sum, file) => sum + file.length, 0));
+  const entries = new Map(files).set(MANIFEST, manifest);
 
   const chunks: Uint8Array[] = [];
   const zip = new Zip((error, chunk) => {
     if (error) throw error;
     chunks.push(chunk);
   });
-  for (const name of [...files.keys()].sort()) {
+  for (const name of [...entries.keys()].sort()) {
     const entry = new ZipDeflate(name, { level: 6 });
     entry.mtime = new Date(1980, 0, 1);
     entry.os = 3;
     entry.attrs = 0o100644 << 16;
     zip.add(entry);
-    entry.push(files.get(name)!, true);
+    entry.push(entries.get(name)!, true);
   }
   zip.end();
   const data = Buffer.concat(chunks);
   if (data.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
   return data;
+}
+
+export function buildRecipePackage(directory: string): Uint8Array {
+  const files = readDirectory(directory);
+  validateEntrypoint(files.get(ENTRYPOINT)!);
+  return packageFiles(files);
 }
 
 export function assertRecipePackageMatches(

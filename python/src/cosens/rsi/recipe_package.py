@@ -162,26 +162,24 @@ def read_recipe_package(data: bytes) -> dict[str, bytes]:
     return files
 
 
-def _package_manifest(paths) -> bytes:
-    return json.dumps(
-        {"entrypoint": ENTRYPOINT, "files": sorted(paths)}, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
-
-
 def _check_version_files(files: dict[str, bytes]) -> None:
-    """The installed version is read and packaged again later: the next manifest.json takes a path, an entry and
-    part of the unpacked size, and every directory is a path of its own."""
+    """The installed version is read and packaged again later, so it must fit what that does: every directory is a
+    path of its own, and the next package adds its manifest.json within the same limits."""
     if len(files) >= MAX_ENTRIES:
         raise ValueError(f"Recipe ZIP exceeds {MAX_ENTRIES} entries")
-    manifest = _package_manifest(files)
-    _check_size(len(manifest), len(manifest) + sum(map(len, files.values())))
     paths = _PackagePaths()
     paths.add(MANIFEST, False)
-    for directory in {name[:end] for name in files for end, char in enumerate(name) if char == "/"}:
-        paths.add(directory, True)
     for name in files:
         paths.add(name, False)
     paths.check_conflicts()
+    directories = {}
+    for name in files:  # A tree, because listing every prefix of a deep path grows with the square of its length.
+        node = directories
+        for part in name.split("/")[:-1]:
+            spelled, node = node.setdefault(unicodedata.normalize("NFC", part).casefold(), (part, {}))
+            if spelled != part:
+                raise ValueError("Recipe ZIP has duplicate or conflicting paths")
+    _package(files)
 
 
 def read_published_recipe(data: bytes) -> dict[str, bytes]:
@@ -329,15 +327,15 @@ def stage_recipe_package_files(directory: Path, files: dict[str, bytes]) -> None
             raise ValueError("Recipe package destination already has different contents")
 
 
-def build_recipe_package(directory: Path) -> bytes:
-    """Build a deterministic ZIP from a version directory and its resources."""
-    files = _read_directory(directory)
-    _validate_entrypoint(files[ENTRYPOINT])
-    files[MANIFEST] = _package_manifest(files)
-    _check_size(len(files[MANIFEST]), sum(map(len, files.values())))
+def _package(files: dict[str, bytes]) -> bytes:
+    """The deterministic ZIP of these files and their manifest."""
+    manifest = json.dumps(
+        {"entrypoint": ENTRYPOINT, "files": sorted(files)}, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    _check_size(len(manifest), len(manifest) + sum(map(len, files.values())))
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
-        for path, content in sorted(files.items()):
+        for path, content in sorted({**files, MANIFEST: manifest}.items()):
             entry = ZipInfo(path)
             entry.create_system = 3
             entry.external_attr = (stat.S_IFREG | 0o644) << 16
@@ -346,6 +344,13 @@ def build_recipe_package(directory: Path) -> bytes:
     if len(data) > MAX_ZIP_BYTES:
         raise ValueError(f"Recipe ZIP exceeds {MAX_ZIP_BYTES} bytes")
     return data
+
+
+def build_recipe_package(directory: Path) -> bytes:
+    """Build a deterministic ZIP from a version directory and its resources."""
+    files = _read_directory(directory)
+    _validate_entrypoint(files[ENTRYPOINT])
+    return _package(files)
 
 
 def assert_recipe_package_matches(directory: Path, data: bytes, read=read_recipe_package) -> None:

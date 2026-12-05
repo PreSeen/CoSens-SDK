@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
@@ -730,6 +730,10 @@ const originals: Record<string, [Uint8Array, Record<string, string>]> = {
     }), '#!/bin/sh\n'),
     { 'RECIPE.md': originalEntry },
   ],
+  'a ZIP behind bytes its offsets ignore': [
+    Buffer.concat([Buffer.from('#!/bin/sh\n'), zipOf({ 'RECIPE.md': originalEntry, 'notes.txt': 'kept' })]),
+    { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' },
+  ],
 };
 
 for (const [kind, [archive, expected]] of Object.entries(originals)) {
@@ -776,6 +780,14 @@ const refused: Record<string, [Uint8Array, RegExp]> = {
       ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`data/${index}`, new Uint8Array(4 << 20)])),
       'data/rest': new Uint8Array((4 << 20) - Buffer.byteLength(originalEntry)),
     }), /unpacked contents exceed/,
+  ],
+  // Under 8 MiB as stored, over it once packaged again: these bytes do not compress.
+  'contents that do not fit a ZIP again': [
+    zipSync({
+      'RECIPE.md': strToU8(originalEntry),
+      'data/a': randomBytes((4 << 20) - 300),
+      'data/b': randomBytes((4 << 20) - 300 - Buffer.byteLength(originalEntry)),
+    }, { level: 0 }), /ZIP exceeds 8 MiB/,
   ],
   'a described bundle naming one field twice': [
     describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, undefined, 'size_bytes'),
