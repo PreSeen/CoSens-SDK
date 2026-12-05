@@ -1,18 +1,22 @@
 import hashlib
+import io
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from threading import Barrier
+from zipfile import ZipFile
 
 import httpx
 import pytest
 
 from cosens.rsi import CloudRSIClient, Conflict, InvalidState, NotFound, RSIClient, cloud
+from cosens.rsi.recipe_bootstrap import install_recipe_version_files
 from cosens.rsi.recipe_file import read_recipe_file
 from cosens.rsi.recipe_identity import PENDING
-from cosens.rsi.recipe_package import build_recipe_package
+from cosens.rsi.recipe_package import build_recipe_package, read_recipe_package
 from cosens.rsi.recipe_sync import upload_recipe
 
 RECIPE = "recipe_official"
@@ -291,3 +295,80 @@ def test_missing_local_recipe_requires_rsi_gateway(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match=r"config\.rsi_base_url, region, or COSENS_RSI_BASE_URL"):
         client.execution_create(**request)
     assert client.task_list() == []
+
+
+def _zip(files):
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return output.getvalue()
+
+
+def _described_bundle(files, **overrides):
+    entries = [
+        {
+            "id": "recipe" if path == "RECIPE.md" else "helper", "path": path,
+            "role": "recipe" if path == "RECIPE.md" else "script",
+            "mime_type": "text/markdown" if path == "RECIPE.md" else "text/x-python",
+            "size_bytes": len(content), "sha256": "sha256:" + hashlib.sha256(content).hexdigest(),
+            **(overrides if path != "RECIPE.md" else {}),
+        }
+        for path, content in files.items()
+    ]
+    manifest = {"artifact_format": "friday-recipe-bundle-v1", "bundle_schema_version": 1,
+                "entrypoint": "RECIPE.md", "entries": entries}
+    return _zip({**files, "manifest.json": json.dumps(manifest)})
+
+
+ENTRY = MARKDOWN.encode()
+ORIGINALS = {
+    "markdown": (ENTRY, {"RECIPE.md": ENTRY}),
+    "markdown-with-bom": (b"\xef\xbb\xbf" + ENTRY, {"RECIPE.md": b"\xef\xbb\xbf" + ENTRY}),
+    "zip-without-manifest": (
+        _zip({"RECIPE.md": ENTRY, "notes.txt": b"kept"}), {"RECIPE.md": ENTRY, "notes.txt": b"kept"}),
+    "zip-in-one-directory": (
+        _zip({"review/RECIPE.md": ENTRY, "review/helpers/notes.txt": b"kept"}),
+        {"RECIPE.md": ENTRY, "helpers/notes.txt": b"kept"}),
+    "described-bundle": (
+        _described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}),
+        {"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}),
+}
+
+
+def _installed(directory):
+    return {path.relative_to(directory).as_posix(): path.read_bytes()
+            for path in directory.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("kind", ORIGINALS)
+def test_bootstrap_installs_published_originals_byte_for_byte(tmp_path, monkeypatch, kind):
+    archive, expected = ORIGINALS[kind]
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, archive)
+    client.execution_create(**request)
+    store = client._queue.store
+    recipe = client.recipe_get(RECIPE, version=VERSION)
+    directory = client.data_dir / recipe["storage_path"] / VERSION
+    assert _installed(directory) == expected
+    # Installing over the same files again accepts the same original.
+    with store.connect() as conn:
+        saved = store.get_in(conn, RECIPE, "recipe")
+    assert install_recipe_version_files(store, saved, VERSION, archive) == directory
+    # The next version made from this base is a package of its own and uploads as one.
+    assert read_recipe_package(build_recipe_package(directory)) == expected
+
+
+@pytest.mark.parametrize(("archive", "reason"), [
+    (b"# Month end\n\nCheck the ledger.\n", "frontmatter"),
+    (_zip({"review/RECIPE.md": b"Check the ledger.\n"}), "frontmatter"),
+    (_zip({"review/RECIPE.md": ENTRY, "other/notes.txt": b""}), "RECIPE.md"),
+    (_described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}, sha256="sha256:" + "0" * 64),
+     "manifest.json"),
+])
+def test_bootstrap_refuses_originals_it_would_have_to_rewrite_or_cannot_check(tmp_path, monkeypatch, archive, reason):
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, archive)
+    with pytest.raises(ValueError, match=reason):
+        client.execution_create(**request)
+    assert client.execution_list() == [] and client.recipe_list() == []

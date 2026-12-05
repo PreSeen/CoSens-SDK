@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
@@ -12,6 +12,7 @@ const MAX_ZIP_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 256;
+const ZIP_SIGNATURES = [0x04034b50, 0x06054b50, 0x08074b50];
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const cp437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
 
@@ -175,13 +176,25 @@ function validateEntrypoint(bytes: Uint8Array): void {
   }
 }
 
-function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): void {
-  let manifest: unknown;
+function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
+  if (bytes.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
+  try {
+    return readRegularEntries(bytes);
+  } catch (error) {
+    if (error instanceof RSIError) throw error;
+    return invalid('Recipe ZIP could not be read');
+  }
+}
+
+type Manifest = { value: Record<string, unknown>; fields: number };
+
+function readManifest(bytes: Uint8Array): Manifest {
+  let value: unknown;
   let fields = 0;
   try {
     const text = utf8.decode(bytes);
-    manifest = JSON.parse(text);
-    // A valid manifest only has scalar/list values. Count root keys before JSON.parse can collapse duplicates.
+    value = JSON.parse(text);
+    // Count root keys before JSON.parse can collapse duplicates.
     let depth = 0;
     for (const [token] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:]/gu)) {
       if (token === '{' || token === '[') depth++;
@@ -191,29 +204,85 @@ function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): vo
   } catch {
     return invalid('manifest.json must be a valid UTF-8 JSON object');
   }
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || fields !== 2 ||
-      Object.keys(manifest).length !== 2 || !('entrypoint' in manifest) || manifest.entrypoint !== ENTRYPOINT ||
-      !('files' in manifest) || !Array.isArray(manifest.files) || manifest.files.length !== files.size ||
-      new Set(manifest.files).size !== files.size ||
-      !manifest.files.every((path: unknown) => typeof path === 'string' && files.has(path))) {
+  const object = value && typeof value === 'object' && !Array.isArray(value);
+  return { value: object ? value as Record<string, unknown> : {}, fields };
+}
+
+/** Whether the root holds exactly these keys, each once. */
+function hasKeys({ value, fields }: Manifest, keys: string[]): boolean {
+  return fields === keys.length && Object.keys(value).length === keys.length && keys.every((key) => key in value);
+}
+
+function listsEveryFile(paths: unknown[], files: Map<string, Uint8Array>): boolean {
+  return paths.length === files.size && new Set(paths).size === files.size &&
+    paths.every((path) => typeof path === 'string' && files.has(path));
+}
+
+function checkFileList(manifest: Manifest, files: Map<string, Uint8Array>): void {
+  const { entrypoint, files: listed } = manifest.value;
+  if (!hasKeys(manifest, ['entrypoint', 'files']) || entrypoint !== ENTRYPOINT ||
+      !Array.isArray(listed) || !listsEveryFile(listed, files)) {
     invalid('manifest.json must list the entrypoint and every Recipe file exactly once');
   }
 }
 
-export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
-  if (bytes.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
-  let files: Map<string, Uint8Array>;
-  try {
-    files = readRegularEntries(bytes);
-  } catch (error) {
-    if (error instanceof RSIError) throw error;
-    return invalid('Recipe ZIP could not be read');
+/** The older bundle manifest, which describes each file instead of only listing it. */
+function checkEntryManifest(manifest: Manifest, files: Map<string, Uint8Array>): void {
+  const { entrypoint, bundle_schema_version: version, entries } = manifest.value;
+  if (!hasKeys(manifest, ['artifact_format', 'bundle_schema_version', 'entrypoint', 'entries']) ||
+      version !== 1 || entrypoint !== ENTRYPOINT || !Array.isArray(entries) ||
+      !listsEveryFile(entries.map((entry) => entry?.path), files) ||
+      !entries.every((entry) => {
+        const content = files.get(entry.path)!;
+        return entry.size_bytes === content.length &&
+          entry.sha256 === 'sha256:' + createHash('sha256').update(content).digest('hex');
+      })) {
+    invalid('manifest.json does not describe the Recipe files');
   }
+}
+
+export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
+  const files = unzip(bytes);
   const entrypoint = files.get(ENTRYPOINT);
   const manifest = files.get(MANIFEST);
   if (!entrypoint || !manifest) return invalid('Recipe ZIP requires RECIPE.md and manifest.json at its root');
   files.delete(MANIFEST);
-  validateManifest(manifest, files);
+  checkFileList(readManifest(manifest), files);
+  validateEntrypoint(entrypoint);
+  return files;
+}
+
+/**
+ * The files to install from a downloaded cloud Recipe, byte for byte.
+ *
+ * The cloud also serves originals older than this package format: a Markdown file, a ZIP without a manifest,
+ * possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
+ * RECIPE.md still needs its own name and description header.
+ */
+export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> {
+  const signature = bytes.byteLength < 4 ? 0 : Buffer.from(bytes.buffer, bytes.byteOffset, 4).readUInt32LE(0);
+  let files: Map<string, Uint8Array>;
+  if (!ZIP_SIGNATURES.includes(signature)) {
+    if (bytes.byteLength > MAX_FILE_BYTES) invalid('Recipe file exceeds 4 MiB');
+    files = new Map([[ENTRYPOINT, bytes]]);
+  } else {
+    files = unzip(bytes);
+    const manifest = files.get(MANIFEST);
+    if (manifest) {
+      files.delete(MANIFEST);
+      const parsed = readManifest(manifest);
+      if ('entries' in parsed.value) checkEntryManifest(parsed, files);
+      else checkFileList(parsed, files);
+    } else if (!files.has(ENTRYPOINT)) {
+      const roots = new Set([...files.keys()].map((path) => path.split('/', 1)[0]));
+      const prefix = roots.size === 1 ? [...roots][0] + '/' : '';
+      files = new Map([...files].map(([path, content]) =>
+        [path.startsWith(prefix) ? path.slice(prefix.length) : path, content]));
+      if (files.has(MANIFEST)) invalid('Recipe ZIP has a manifest.json that cannot be installed as a Recipe file');
+    }
+  }
+  const entrypoint = files.get(ENTRYPOINT);
+  if (!entrypoint) return invalid('Recipe ZIP requires RECIPE.md');
   validateEntrypoint(entrypoint);
   return files;
 }
@@ -376,9 +445,11 @@ export function buildRecipePackage(directory: string): Uint8Array {
   return data;
 }
 
-export function assertRecipePackageMatches(directory: string, bytes: Uint8Array): void {
+export function assertRecipePackageMatches(
+  directory: string, bytes: Uint8Array, read = readRecipePackage,
+): void {
   const expected = readDirectory(directory);
-  const received = readRecipePackage(bytes);
+  const received = read(bytes);
   if (expected.size !== received.size || [...expected].some(([name, content]) => {
     const entry = received.get(name);
     return !entry || Buffer.compare(entry, content) !== 0;

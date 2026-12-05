@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -20,6 +21,7 @@ MAX_ZIP_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 MAX_ENTRIES = 256
+_ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 
 
 class _PackagePaths:
@@ -102,24 +104,24 @@ def _validate_entrypoint(content: bytes) -> None:
         raise ValueError("Recipe name must be at most 160 characters and description at most 8000")
 
 
-def read_recipe_package(data: bytes) -> dict[str, bytes]:
-    """Return verified payload files with their original paths and bytes."""
+def _unzip(data: bytes) -> dict[str, bytes]:
     if len(data) > MAX_ZIP_BYTES:
         raise ValueError(f"Recipe ZIP exceeds {MAX_ZIP_BYTES} bytes")
     try:
         with ZipFile(io.BytesIO(data)) as archive:
-            files = _read_zip_files(archive)
+            return _read_zip_files(archive)
     except (BadZipFile, EOFError, RuntimeError, NotImplementedError, UnicodeError, zlib.error):
         raise ValueError("Recipe ZIP could not be read") from None
 
-    if ENTRYPOINT not in files or MANIFEST not in files:
-        raise ValueError(f"Recipe ZIP requires {ENTRYPOINT} and {MANIFEST} at its root")
+
+def _read_manifest(data: bytes):
     try:
-        manifest = json.loads(
-            files.pop(MANIFEST).decode("utf-8"), object_pairs_hook=_unique_manifest_keys
-        )
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_manifest_keys)
     except (ValueError, RecursionError):
         raise ValueError(f"{MANIFEST} must be a valid UTF-8 JSON object") from None
+
+
+def _check_file_list(manifest, files: dict[str, bytes]) -> None:
     if (
         not isinstance(manifest, dict)
         or set(manifest) != {"entrypoint", "files"}
@@ -129,6 +131,64 @@ def read_recipe_package(data: bytes) -> dict[str, bytes]:
         or sorted(manifest["files"]) != sorted(files)
     ):
         raise ValueError(f"{MANIFEST} must list the entrypoint and every Recipe file exactly once")
+
+
+def _check_entry_manifest(manifest, files: dict[str, bytes]) -> None:
+    """The older bundle manifest, which describes each file instead of only listing it."""
+    entries = manifest["entries"]
+    if (
+        set(manifest) != {"artifact_format", "bundle_schema_version", "entrypoint", "entries"}
+        or manifest.get("bundle_schema_version") != 1
+        or manifest.get("entrypoint") != ENTRYPOINT
+        or not isinstance(entries, list)
+        or not all(isinstance(entry, dict) and isinstance(entry.get("path"), str) for entry in entries)
+        or sorted(entry["path"] for entry in entries) != sorted(files)
+        or any(
+            entry.get("size_bytes") != len(files[entry["path"]])
+            or entry.get("sha256") != "sha256:" + hashlib.sha256(files[entry["path"]]).hexdigest()
+            for entry in entries
+        )
+    ):
+        raise ValueError(f"{MANIFEST} does not describe the Recipe files")
+
+
+def read_recipe_package(data: bytes) -> dict[str, bytes]:
+    """Return verified payload files with their original paths and bytes."""
+    files = _unzip(data)
+    if ENTRYPOINT not in files or MANIFEST not in files:
+        raise ValueError(f"Recipe ZIP requires {ENTRYPOINT} and {MANIFEST} at its root")
+    _check_file_list(_read_manifest(files.pop(MANIFEST)), files)
+    _validate_entrypoint(files[ENTRYPOINT])
+    return files
+
+
+def read_published_recipe(data: bytes) -> dict[str, bytes]:
+    """Return the files to install from a downloaded cloud Recipe, byte for byte.
+
+    The cloud also serves originals older than this package format: a Markdown file, a ZIP without a manifest,
+    possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
+    RECIPE.md still needs its own name and description header.
+    """
+    if not data.startswith(_ZIP_SIGNATURES):
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError(f"Recipe file exceeds {MAX_FILE_BYTES} bytes")
+        files = {ENTRYPOINT: data}
+    else:
+        files = _unzip(data)
+        if MANIFEST in files:
+            manifest = _read_manifest(files.pop(MANIFEST))
+            if isinstance(manifest, dict) and "entries" in manifest:
+                _check_entry_manifest(manifest, files)
+            else:
+                _check_file_list(manifest, files)
+        elif ENTRYPOINT not in files:
+            roots = {path.split("/", 1)[0] for path in files}
+            prefix = f"{roots.pop()}/" if len(roots) == 1 else ""
+            files = {path.removeprefix(prefix): content for path, content in files.items()}
+            if MANIFEST in files:
+                raise ValueError(f"Recipe ZIP has a {MANIFEST} that cannot be installed as a Recipe file")
+        if ENTRYPOINT not in files:
+            raise ValueError(f"Recipe ZIP requires {ENTRYPOINT}")
     _validate_entrypoint(files[ENTRYPOINT])
     return files
 
@@ -269,7 +329,7 @@ def build_recipe_package(directory: Path) -> bytes:
     return data
 
 
-def assert_recipe_package_matches(directory: Path, data: bytes) -> None:
+def assert_recipe_package_matches(directory: Path, data: bytes, read=read_recipe_package) -> None:
     """Require the ZIP to contain exactly the selected version's files."""
-    if read_recipe_package(data) != _read_directory(directory):
+    if read(data) != _read_directory(directory):
         raise ValueError("Recipe ZIP does not match the selected local Recipe version")

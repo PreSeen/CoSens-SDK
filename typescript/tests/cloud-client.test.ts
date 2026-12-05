@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { strToU8, zipSync } from 'fflate';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
@@ -14,7 +14,7 @@ import { MAX_RECIPE_ZIP_BYTES } from '../src/rsi/cloud.js';
 import { CloudClient, RSIClient, RSIError } from '../src/rsi/index.js';
 import { uploadLocalRecipe } from '../src/rsi/local-recipe-upload.js';
 import { Store } from '../src/rsi/store.js';
-import { buildRecipePackage } from '../src/rsi/recipe-package.js';
+import { buildRecipePackage, readRecipePackage } from '../src/rsi/recipe-package.js';
 import type { Execution, Recipe } from '../src/rsi/models.js';
 import { seedRecipe } from './recipe-fixtures.js';
 
@@ -632,6 +632,119 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
   });
 });
 
+
+const originalEntry = '---\nname: Published\ndescription: Published Recipe\n---\nOriginal cloud instructions.\n';
+
+function zipOf(files: Record<string, string>) {
+  return zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, strToU8(text)])));
+}
+
+// The older bundle manifest, which describes each file instead of only listing it.
+function describedBundle(files: Record<string, string>, helperSha256?: string) {
+  const entries = Object.entries(files).map(([path, text]) => ({
+    id: path === 'RECIPE.md' ? 'recipe' : 'helper', path, role: path === 'RECIPE.md' ? 'recipe' : 'script',
+    mime_type: path === 'RECIPE.md' ? 'text/markdown' : 'text/x-python',
+    size_bytes: Buffer.byteLength(text),
+    sha256: 'sha256:' + (path !== 'RECIPE.md' && helperSha256 || createHash('sha256').update(text).digest('hex')),
+  }));
+  return zipOf({
+    ...files,
+    'manifest.json': JSON.stringify({
+      artifact_format: 'recipe-bundle', bundle_schema_version: 1, entrypoint: 'RECIPE.md', entries,
+    }),
+  });
+}
+
+function installedFiles(directory: string) {
+  return Object.fromEntries((readdirSync(directory, { recursive: true }) as string[])
+    .filter((path) => statSync(join(directory, path)).isFile())
+    .map((path) => [path, readFileSync(join(directory, path), 'utf8')]));
+}
+
+async function bootstrapOriginal(
+  t: TestContext, archive: Uint8Array, run: (client: RSIClient, create: () => Promise<Execution>) => Promise<void>,
+) {
+  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-cloud-original-'));
+  const context_path = join(data_dir, 'context.md');
+  writeFileSync(context_path, 'Update the existing Recipe');
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', undefined);
+  const replies: Record<string, [number, unknown]> = {
+    'GET /api/rsi/recipes/recipe_original': [200, {
+      id: 'recipe_original', archived_at: null, active_version_id: 'version_original',
+      selected_version: {
+        id: 'version_original', object_id: 'recipe_original', publication_state: 'published',
+        package_sha256: createHash('sha256').update(archive).digest('hex'),
+      },
+    }],
+    'GET /signed-recipe.zip': [200, archive],
+  };
+  await withService(replies, async (base_url) => {
+    replies['POST /api/rsi/recipes/recipe_original/versions/version_original/download-url'] =
+      [200, { url: new URL('/signed-recipe.zip', base_url).href }];
+    const client = new RSIClient({
+      data_dir, model_id: 'fixture', base_url: 'http://localhost:9/v1', api_key: 'fixture-model-key',
+      config: { auto_start: false, rsi_base_url: base_url, headers: { Authorization: 'Bearer fixture' } },
+    });
+    try {
+      await run(client, () => client.execution_create({
+        evidence: { context_path, files: [] }, idempotency_key: 'original',
+        recipe_reference: { path: context_path, recipe_id: 'recipe_original', recipe_version_id: 'version_original' },
+      }));
+    } finally {
+      client.close();
+      rmSync(data_dir, { recursive: true, force: true });
+    }
+  });
+}
+
+const originals: Record<string, [Uint8Array, Record<string, string>]> = {
+  'a Markdown file': [strToU8(originalEntry), { 'RECIPE.md': originalEntry }],
+  'a Markdown file with a byte order mark': [strToU8('﻿' + originalEntry), { 'RECIPE.md': '﻿' + originalEntry }],
+  'a ZIP without a manifest': [
+    zipOf({ 'RECIPE.md': originalEntry, 'notes.txt': 'kept' }), { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' },
+  ],
+  'a ZIP inside one directory': [
+    zipOf({ 'review/RECIPE.md': originalEntry, 'review/helpers/notes.txt': 'kept' }),
+    { 'RECIPE.md': originalEntry, 'helpers/notes.txt': 'kept' },
+  ],
+  'a described bundle': [
+    describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }),
+    { 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' },
+  ],
+};
+
+for (const [kind, [archive, expected]] of Object.entries(originals)) {
+  test(`local execution installs ${kind} byte for byte`, async (t) => {
+    await bootstrapOriginal(t, archive, async (client, create) => {
+      await create();
+      const recipe = await client.recipe_get('recipe_original', 'version_original');
+      const directory = join(client.data_dir, recipe.storage_path, 'version_original');
+      assert.deepEqual(installedFiles(directory), expected);
+      // The next version made from this base is a package of its own and uploads as one.
+      assert.deepEqual([...readRecipePackage(buildRecipePackage(directory))]
+        .map(([path, bytes]) => [path, Buffer.from(bytes).toString('utf8')]).sort(), Object.entries(expected).sort());
+    });
+  });
+}
+
+const refused: Record<string, [Uint8Array, RegExp]> = {
+  'Markdown without frontmatter': [strToU8('# Month end\n\nCheck the ledger.\n'), /frontmatter/],
+  'a nested ZIP without frontmatter': [zipOf({ 'review/RECIPE.md': 'Check the ledger.\n' }), /frontmatter/],
+  'a ZIP with two top directories': [zipOf({ 'review/RECIPE.md': originalEntry, 'other/notes.txt': '' }), /RECIPE\.md/],
+  'a described bundle with a wrong digest': [
+    describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, '0'.repeat(64)), /manifest\.json/,
+  ],
+};
+
+for (const [kind, [archive, message]] of Object.entries(refused)) {
+  test(`local execution refuses ${kind}`, async (t) => {
+    await bootstrapOriginal(t, archive, async (client, create) => {
+      await assert.rejects(create(), message);
+      assert.deepEqual(await client.execution_list(), []);
+      assert.deepEqual(await client.recipe_list(), []);
+    });
+  });
+}
 
 test('local upsert selects the exact Task ZIP and replays even when its ZIP is pruned', async (t) => {
   const data_dir = mkdtempSync(join(tmpdir(), 'rsi-local-zip-'));

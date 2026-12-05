@@ -13,7 +13,7 @@ from .recipe_identity import (
     require_unclaimed_upload_target, version_id_for,
 )
 from .recipe_package import (
-    ENTRYPOINT, assert_recipe_package_matches, read_recipe_package, stage_recipe_package_files,
+    ENTRYPOINT, assert_recipe_package_matches, read_published_recipe, stage_recipe_package_files,
 )
 
 def _recipe_or_none(store, conn, recipe_id):
@@ -38,7 +38,7 @@ def _version_path(store, recipe, version_id):
 def install_recipe_version_files(store, recipe, version_id, archive, *, staged=None):
     directory = _version_path(store, recipe, version_id)
     if directory.exists():
-        assert_recipe_package_matches(directory, archive)
+        assert_recipe_package_matches(directory, archive, read_published_recipe)
     else:
         directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if staged is not None:
@@ -46,7 +46,7 @@ def install_recipe_version_files(store, recipe, version_id, archive, *, staged=N
         else:
             with TemporaryDirectory(dir=directory.parent) as temporary:
                 package = Path(temporary) / "version"
-                stage_recipe_package_files(package, read_recipe_package(archive))
+                stage_recipe_package_files(package, read_published_recipe(archive))
                 package.rename(directory)
     return directory
 
@@ -103,7 +103,7 @@ def _download_active(cloud, recipe_id, version_id):
 
 
 def _install(store, recipe_id, version_id, archive, sha256, destination):
-    files = read_recipe_package(archive)
+    files = read_published_recipe(archive)
     with TemporaryDirectory(prefix="recipe-bootstrap-", dir=store.root) as temporary:
         staged = Path(temporary) / "version"
         staged.mkdir(mode=0o700)

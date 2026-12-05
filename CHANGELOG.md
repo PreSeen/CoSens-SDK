@@ -4,11 +4,13 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Python 0.11.1
 
+- Local `execution_create()` installs older published Recipes byte for byte: a single Markdown file, a ZIP without `manifest.json` (also when everything sits in one directory), and a ZIP whose manifest describes each file by size and SHA-256. `RECIPE.md` still needs its `name` and `description` header, and uploads still require the current package format.
 - New Memory functions for document upload in two steps: `upload_file()` stores a local file (or, with `unpack=True`, the files of a zip) in the CoSens file service and returns file IDs; `document_upload()` ingests those `file_ids` with `mode`, `distill`, `source`, `scope`, `wait_seconds`, `thread_id`, `summary`, `background` and `created_at`; `get_document_batch()` reads a batch's status. `MemoryError.details` carries the service's structured error data, including the reason for each rejected file.
 - Python uses `/api/rsi` for every built-in RSI region. Pending uploads saved under the previous CN path can resume on the same gateway and Virtual User.
 
 ## TypeScript 0.10.2
 
+- Local `execution_create()` installs older published Recipes byte for byte: a single Markdown file, a ZIP without `manifest.json` (also when everything sits in one directory), and a ZIP whose manifest describes each file by size and SHA-256. `RECIPE.md` still needs its `name` and `description` header, and uploads still require the current package format.
 - New Memory functions for document upload in two steps: `uploadFile()` stores a local file (or, with `unpack: true`, the files of a zip) in the CoSens file service and returns file IDs; `documentUpload()` ingests those `fileIds` with `mode`, `distill`, `source`, `scope`, `waitSeconds`, `threadId`, `summary`, `background` and `createdAt`; `getDocumentBatch()` reads a batch's status. `MemoryError.details` carries the service's structured error data, including the reason for each rejected file.
 - Local TypeScript RSI clients accept `region` (`CN`, `CN-dev`, or `US`) for cloud Recipe uploads and downloads. Gateway selection uses `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`.
 - TypeScript local execution inputs reject the cloud-only `created_at` evidence field.
