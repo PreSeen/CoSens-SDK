@@ -1,5 +1,6 @@
 """Atomic asynchronous operations for the CoSens Memory service."""
 
+import asyncio
 import os
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, unquote
@@ -207,6 +208,13 @@ async def get_memory(*, virtual_user_id=None, base_url=None, api_key=None):
     return await _request("GET", "", base_url=base_url, api_key=api_key)
 
 
+async def _read_off_loop(stream):
+    # httpx reads the files of a multipart body synchronously, even in an async client.
+    chunks = iter(stream)
+    while (chunk := await asyncio.to_thread(next, chunks, None)) is not None:
+        yield chunk
+
+
 def _service_url(base_url):
     if not isinstance(base_url, str) or not base_url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in base_url) or "\\" in base_url:
         raise ValueError("base_url must be an absolute HTTPS URL")
@@ -260,7 +268,13 @@ async def _request(
             follow_redirects=False,
             timeout=timeout,
         ) as client:
-            response = await client.request(method, service_url + path, json=body, data=form, files=files)
+            request = client.build_request(method, service_url + path, json=body, data=form, files=files)
+            if files is not None:
+                request = httpx.Request(
+                    method, request.url, headers=request.headers,
+                    content=_read_off_loop(request.stream), extensions=request.extensions,
+                )
+            response = await client.send(request)
     except httpx.HTTPError:
         raise MemoryError("CoSens Memory request failed") from None
 

@@ -237,7 +237,7 @@ test('a document upload stores the file first, then submits its file id', async 
     path, filename: 'bundle.zip', mimeType: 'application/zip', unpack: true,
     baseUrl: 'https://files.example/root/', apiKey: 'region-key',
   });
-  assert.equal((await documentUpload({ fileIds: [stored.file_id] })).batch_id, 'batch-1');
+  assert.equal((await documentUpload({ fileIds: [stored.file_id], virtualUserId: 'vu_a' })).batch_id, 'batch-1');
   await documentUpload({
     fileIds: ['file_1', 'file_2'], threadId: 't', source: { channel: 'document', workspace_id: 'w' },
     scope: 'team:team_1', mode: 'graph', distill: false, summary: 's', background: 'b',
@@ -257,6 +257,7 @@ test('a document upload stores the file first, then submits its file id', async 
   assert.equal(headers.get('authorization'), 'Bearer fixture-key');
   assert.equal(headers.get('x-auth-type'), 'api_key');
   assert.equal(headers.get('x-virtual-user-id'), 'vu_a');
+  assert.equal(requests[2][1].get('x-virtual-user-id'), 'vu_a');
   assert.equal(headers.get('content-type'), null);
   const form = body as FormData;
   assert.deepEqual([...form.keys()], ['scopeType', 'logicalBucket', 'file']);

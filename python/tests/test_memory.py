@@ -1,6 +1,9 @@
 import asyncio
+import io
 import json
+import threading
 from functools import partial
+from pathlib import Path
 
 import httpx
 import pytest
@@ -221,6 +224,7 @@ def test_two_step_document_upload(monkeypatch, tmp_path):
     assert b'name="logicalBucket"\r\n\r\nmemory-source' in body
     assert b'name="file"; filename="report.pdf"' in body and b"%PDF-bytes" in body
     assert b'name="unpack"' not in body and b'name="filename"' not in body
+    assert requests[2][1]["x-virtual-user-id"] == "vu_a"
     _, headers, body = requests[1]
     assert headers["authorization"] == "Bearer region-key"
     assert b'name="unpack"\r\n\r\ntrue' in body
@@ -297,3 +301,24 @@ def test_a_batch_is_read_by_its_id_and_invalid_fields_are_kept(monkeypatch):
     with pytest.raises(MemoryError) as exc:
         asyncio.run(document_upload(file_ids=["file_1", "file_1"]))
     assert exc.value.details == {"errors": [{"loc": ["body", "file_ids"], "msg": "repeated [REDACTED]"}]}
+
+
+def test_an_uploaded_file_is_read_outside_the_event_loop(monkeypatch):
+    readers = set()
+
+    class Recording(io.BytesIO):
+        def read(self, *args):
+            readers.add(threading.get_ident())
+            return super().read(*args)
+
+    def mock(request):
+        assert request.headers["content-length"] == str(len(request.content))
+        assert "transfer-encoding" not in request.headers
+        assert b"x" * 200_000 in request.content
+        return httpx.Response(201, json={"result": "success", "data": {"file_id": "file_1"}})
+
+    monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: Recording(b"x" * 200_000))
+    assert asyncio.run(upload_file(path="report.pdf")) == {"file_id": "file_1"}
+    assert readers and threading.get_ident() not in readers
