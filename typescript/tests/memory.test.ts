@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   MemoryError,
@@ -8,6 +11,8 @@ import {
   getMemoryJob,
   getMemoryExperience,
   getMemory,
+  uploadFile,
+  documentUpload, getDocumentBatch,
 } from '../src/index.js';
 
 function useFixtureKey(t: import('node:test').TestContext) {
@@ -205,4 +210,143 @@ test('a null explicit key never sends the ambient key to a custom service', asyn
     TypeError,
   );
   assert.equal(calls, 0);
+});
+
+function fixtureFile(t: import('node:test').TestContext, name: string, content: string) {
+  const directory = mkdtempSync(join(tmpdir(), 'cosens-upload-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+test('a document upload stores the file first, then submits its file id', async (t) => {
+  useFixtureKey(t);
+  const requests: Array<[string, Headers, unknown]> = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push([String(url), new Headers(init?.headers), init?.body]);
+    return String(url).endsWith('/v1/files')
+      ? Response.json({ result: 'success', code: 201, data: { file_id: 'file_1' } }, { status: 201 })
+      : Response.json({ ok: true, batch_id: 'batch-1', files: [], rejected: [] });
+  });
+  const path = fixtureFile(t, 'report.pdf', '%PDF-bytes');
+
+  const stored = await uploadFile({ path, virtualUserId: 'vu_a' });
+  assert.deepEqual(stored, { file_id: 'file_1' });
+  await uploadFile({
+    path, filename: 'bundle.zip', mimeType: 'application/zip', unpack: true,
+    baseUrl: 'https://files.example/root/', apiKey: 'region-key',
+  });
+  assert.equal((await documentUpload({ fileIds: [stored.file_id], virtualUserId: 'vu_a' })).batch_id, 'batch-1');
+  await documentUpload({
+    fileIds: ['file_1', 'file_2'], threadId: 't', source: { channel: 'document', workspace_id: 'w' },
+    scope: 'team:team_1', mode: 'graph', distill: false, summary: 's', background: 'b',
+    createdAt: '2026-12-01T10:00:00+08:00', waitSeconds: 60,
+  });
+  for (const fileIds of [[], 'file_1', [''], undefined])
+    assert.throws(() => documentUpload({ fileIds: fileIds as unknown as string[] }), TypeError);
+  assert.throws(() => documentUpload({ fileIds: ['file_1'], waitSeconds: 3601 }), TypeError);
+
+  assert.deepEqual(requests.map(([url]) => url), [
+    'https://api.cosens.ai/v1/files',
+    'https://files.example/root/v1/files',
+    'https://rsi.cosens.ai/api/memory/document/upload',
+    'https://rsi.cosens.ai/api/memory/document/upload',
+  ]);
+  const [, headers, body] = requests[0];
+  assert.equal(headers.get('authorization'), 'Bearer fixture-key');
+  assert.equal(headers.get('x-auth-type'), 'api_key');
+  assert.equal(headers.get('x-virtual-user-id'), 'vu_a');
+  assert.equal(requests[2][1].get('x-virtual-user-id'), 'vu_a');
+  assert.equal(headers.get('content-type'), null);
+  const form = body as FormData;
+  assert.deepEqual([...form.keys()], ['scopeType', 'logicalBucket', 'file']);
+  assert.equal(form.get('scopeType'), 'personal');
+  assert.equal(form.get('logicalBucket'), 'memory-source');
+  const part = form.get('file') as File;
+  assert.equal(part.name, 'report.pdf');
+  assert.equal(await part.text(), '%PDF-bytes');
+  const archive = requests[1][2] as FormData;
+  assert.equal(requests[1][1].get('authorization'), 'Bearer region-key');
+  assert.equal(archive.get('unpack'), 'true');
+  assert.equal(archive.get('filename'), 'bundle.zip');
+  assert.equal((archive.get('file') as File).type, 'application/zip');
+  assert.deepEqual(JSON.parse(String(requests[2][2])), { file_ids: ['file_1'] });
+  assert.deepEqual(JSON.parse(String(requests[3][2])), {
+    file_ids: ['file_1', 'file_2'], thread_id: 't', source: { channel: 'document', workspace_id: 'w' },
+    scope: 'team:team_1', mode: 'graph', distill: false, summary: 's', background: 'b',
+    created_at: '2026-12-01T10:00:00+08:00', wait_seconds: 60,
+  });
+});
+
+test('file service errors keep their code', async (t) => {
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { result: 'failed', code: 413, error_code: 'file_size_exceeded', message: 'too large for fixture-key' },
+      { status: 413 },
+    ),
+  );
+  await assert.rejects(uploadFile({ path: fixtureFile(t, 'a.txt', 'a') }), {
+    name: 'MemoryError',
+    status: 413,
+    code: 'file_size_exceeded',
+    message: 'too large for [REDACTED]',
+  });
+});
+
+test('a fully rejected upload keeps the reason of every file', async (t) => {
+  useFixtureKey(t);
+  const rejected = [{
+    position: 1, file_id: 'file_1', source_status: 'rejected',
+    error: { code: 'FILE_NOT_FOUND', message: 'not found for fixture-key', retryable: false },
+  }];
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { ok: false, error: { code: 'DOCUMENT_UPLOAD_REJECTED', message: 'Every file of the upload is rejected', details: { rejected } } },
+      { status: 422 },
+    ),
+  );
+  await assert.rejects(documentUpload({ fileIds: ['file_1'] }), (error: unknown) => {
+    assert.ok(error instanceof MemoryError);
+    assert.equal(error.code, 'DOCUMENT_UPLOAD_REJECTED');
+    assert.deepEqual((error.details?.rejected as typeof rejected)[0].error, {
+      code: 'FILE_NOT_FOUND', message: 'not found for [REDACTED]', retryable: false,
+    });
+    return true;
+  });
+});
+
+test('error details redact a key that JSON would escape', async (t) => {
+  const apiKey = 'fixture"key\\1';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { error: { code: 'DOCUMENT_UPLOAD_REJECTED', message: 'rejected',
+        details: { [apiKey]: [{ message: `echo ${apiKey}`, retryable: false, position: 1 }] } } },
+      { status: 422 },
+    ),
+  );
+  await assert.rejects(documentUpload({ fileIds: ['file_1'], apiKey, baseUrl: 'https://files.example/root' }), (error: unknown) => {
+    assert.ok(error instanceof MemoryError);
+    assert.deepEqual(error.details, { '[REDACTED]': [{ message: 'echo [REDACTED]', retryable: false, position: 1 }] });
+    return true;
+  });
+});
+
+test('a batch is read by its id and invalid fields are kept', async (t) => {
+  useFixtureKey(t);
+  const seen: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
+    seen.push(`${init?.method} ${url}`);
+    return init?.method === 'GET'
+      ? Response.json({ ok: true, batch_id: 'batch/1', status: 'processing', files: [] })
+      : Response.json({ detail: [{ loc: ['body', 'file_ids'], msg: 'repeated fixture-key' }] }, { status: 422 });
+  });
+  assert.equal((await getDocumentBatch('batch/1')).status, 'processing');
+  assert.deepEqual(seen, ['GET https://rsi.cosens.ai/api/memory/document/batches/batch%2F1']);
+  await assert.rejects(documentUpload({ fileIds: ['file_1', 'file_1'] }), (error: unknown) => {
+    assert.ok(error instanceof MemoryError);
+    assert.deepEqual(error.details, { errors: [{ loc: ['body', 'file_ids'], msg: 'repeated [REDACTED]' }] });
+    return true;
+  });
 });
