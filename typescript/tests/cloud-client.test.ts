@@ -14,7 +14,7 @@ import { MAX_RECIPE_ZIP_BYTES } from '../src/rsi/cloud.js';
 import { CloudClient, RSIClient, RSIError } from '../src/rsi/index.js';
 import { uploadLocalRecipe } from '../src/rsi/local-recipe-upload.js';
 import { Store } from '../src/rsi/store.js';
-import { buildRecipePackage, readRecipePackage } from '../src/rsi/recipe-package.js';
+import { buildRecipePackage, readPublishedRecipe, readRecipePackage } from '../src/rsi/recipe-package.js';
 import type { Execution, Recipe } from '../src/rsi/models.js';
 import { seedRecipe } from './recipe-fixtures.js';
 
@@ -667,6 +667,24 @@ function withLeadingData(archive: Uint8Array, prefix: string) {
   return data;
 }
 
+// Small ZIP64 archives as other tools write them. Both hold originalEntry and notes.txt.
+const infoZip64 = Buffer.from( // Info-ZIP 3.0, `zip -X -fz`: sizes and the directory offset only in ZIP64 fields.
+  'UEsDBC0AAAAIAGgnhV390I7s//////////8JABQAUkVDSVBFLm1kAQAQAFMAAAAAAAAASQAAAAAAAADT1dXlykvMTbVSCChNysks' +
+  'zkhN4UpJLU4uyiwoyczPQxJWCEpNzixI5dIF6vAvykzPzEvMUUjOyS9NUcjMKy4pKk0GaSjW4wIAUEsDBC0AAAAAAGgnhV0Gaij7' +
+  '//////////8JABQAbm90ZXMudHh0AQAQAAQAAAAAAAAABAAAAAAAAABrZXB0UEsBAh4DLQAAAAgAaCeFXf3QjuxJAAAA/////wkA' +
+  'DAAAAAAAAQAAALSBAAAAAFJFQ0lQRS5tZAEACABTAAAAAAAAAFBLAQIeAy0AAAAAAGgnhV0Gaij7BAAAAP////8JAAwAAAAAAAEA' +
+  'AAC0gYQAAABub3Rlcy50eHQBAAgABAAAAAAAAABQSwYGLAAAAAAAAAAeAy0AAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAhgAAAAAA' +
+  'AADDAAAAAAAAAFBLBgcAAAAASQEAAAAAAAABAAAAUEsFBgAAAAACAAIAhgAAAP////8AAA==', 'base64');
+const pythonZip64 = Buffer.from( // Python zipfile past its ZIP64 limit: sizes and entry offsets only in ZIP64 fields.
+  'UEsDBC0AAAAAAGcnhV390I7s//////////8JABQAUkVDSVBFLm1kAQAQAFMAAAAAAAAAUwAAAAAAAAAtLS0KbmFtZTogUHVibGlz' +
+  'aGVkCmRlc2NyaXB0aW9uOiBQdWJsaXNoZWQgUmVjaXBlCi0tLQpPcmlnaW5hbCBjbG91ZCBpbnN0cnVjdGlvbnMuClBLAwQtAAAA' +
+  'AABnJ4VdBmoo+///////////CQAUAG5vdGVzLnR4dAEAEAAEAAAAAAAAAAQAAAAAAAAAa2VwdFBLAQItAy0AAAAAAGcnhV390I7s' +
+  '//////////8JABQAAAAAAAAAAACAAQAAAABSRUNJUEUubWQBABAAUwAAAAAAAABTAAAAAAAAAFBLAQItAy0AAAAAAGcnhV0Gaij7' +
+  '//////////8JABwAAAAAAAAAAACAAf////9ub3Rlcy50eHQBABgABAAAAAAAAAAEAAAAAAAAAI4AAAAAAAAAUEsGBiwAAAAAAAAA' +
+  'LQAtAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAJ4AAAAAAAAAzQAAAAAAAABQSwYHAAAAAGsBAAAAAAAAAQAAAFBLBQYAAAAAAgAC' +
+  'AJ4AAADNAAAAAAA=', 'base64');
+const zip64Files = { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' };
+
 function installedFiles(directory: string) {
   return Object.fromEntries((readdirSync(directory, { recursive: true }) as string[])
     .filter((path) => statSync(join(directory, path)).isFile())
@@ -736,6 +754,9 @@ const originals: Record<string, [Uint8Array, Record<string, string>]> = {
     Buffer.concat([Buffer.from('#!/bin/sh\n'), zipOf({ 'RECIPE.md': originalEntry, 'notes.txt': 'kept' })]),
     { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' },
   ],
+  'a ZIP64 archive from Info-ZIP': [infoZip64, zip64Files],
+  'a ZIP64 archive from Python': [pythonZip64, zip64Files],
+  'a ZIP64 archive behind other bytes': [Buffer.concat([Buffer.from('#!/bin/sh\n'), pythonZip64]), zip64Files],
 };
 
 test('local execution installs a stored package just under the ZIP limit', async (t) => {
@@ -758,6 +779,38 @@ test('local execution installs a stored package just under the ZIP limit', async
     assert.deepEqual([...read.keys()].sort(), Object.keys(files).sort());
     for (const [path, bytes] of read) assert.deepEqual(Buffer.from(bytes), Buffer.from(files[path as keyof typeof files]));
   });
+});
+
+test('ZIP64 records are held to the same limits and must agree', () => {
+  assert.deepEqual([...readPublishedRecipe(infoZip64).keys()].sort(), Object.keys(zip64Files).sort());
+  const changed = (change: (data: Buffer, record: number) => void) => {
+    const data = Buffer.from(pythonZip64);
+    change(data, data.length - 22 - 20 - 56);
+    return data;
+  };
+  const cases: [Buffer, RegExp][] = [
+    // More entries than allowed, said by the ZIP64 record alone.
+    [changed((data, record) => {
+      data.writeBigUInt64LE(257n, record + 24);
+      data.writeBigUInt64LE(257n, record + 32);
+      data.writeUInt32LE(0xffffffff, data.length - 22 + 8);
+    }), /exceeds 256 entries/],
+    // The two end records disagree.
+    [changed((data) => data.writeUInt16LE(1, data.length - 22 + 10)), /invalid central directory/],
+    // A directory size no archive can hold.
+    [changed((data, record) => data.writeBigUInt64LE(1n << 62n, record + 40)), /invalid ZIP64 value/],
+    // An unpacked size over the file limit, said by the entry's ZIP64 field alone.
+    [changed((data) => {
+      const entry = data.indexOf('PK\x01\x02');
+      data.writeBigUInt64LE(BigInt(5 << 20), entry + 46 + data.readUInt16LE(entry + 28) + 4);
+    }), /file exceeds 4 MiB/],
+    // An entry that leaves a value to a ZIP64 field it does not have.
+    [changed((data) => {
+      const entry = data.indexOf('PK\x01\x02');
+      data.writeUInt16LE(2, entry + 46 + data.readUInt16LE(entry + 28));
+    }), /invalid entry/],
+  ];
+  for (const [archive, message] of cases) assert.throws(() => readPublishedRecipe(archive), message);
 });
 
 test('a package that fits compressed is built as before', () => {
