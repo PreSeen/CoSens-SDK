@@ -9,7 +9,9 @@ import {
 import { fail, RSIError, type Recipe, type RecipeContent, type Version } from './models.js';
 import { parseRecipeMarkdown } from './recipe-file.js';
 import { assertCloudRecipeTargetAvailable, recipeIdentityScope, uploadReceiptScope } from './recipe-identity.js';
-import { assertRecipePackageMatches, readRecipePackage, stageRecipePackageFiles } from './recipe-package.js';
+import {
+  assertRecipePackageMatches, readPublishedRecipe, stageRecipePackageFiles, type RecipeDisplay,
+} from './recipe-package.js';
 import { encode, now, type Store } from './store.js';
 
 const bootstrapScope = 'recipe_cloud_bootstrap';
@@ -23,6 +25,7 @@ const cloudRecipe = z.object({
     object_id: identifier,
     publication_state: z.string().nullable(),
     package_sha256: z.string().nullable(),
+    content: z.unknown().optional(),
   }).nullable(),
 });
 
@@ -78,6 +81,14 @@ export function findLocalRecipeBase(store: Store, base: RecipeBase): LocalBase |
     if (!upload && !accepted) return fail('invalid_state', 'base Recipe version has not been approved');
   }
   return { recipe, versionId };
+}
+
+function displayOf(content: unknown): RecipeDisplay {
+  const { name, description } = (content ?? {}) as Record<string, unknown>;
+  return {
+    name: typeof name === 'string' ? name : undefined,
+    description: typeof description === 'string' ? description : undefined,
+  };
 }
 
 async function fetchRecipeZip(url: string): Promise<Uint8Array> {
@@ -138,7 +149,7 @@ export async function fetchCloudRecipeBase(
   const sha256 = createHash('sha256').update(archive).digest('hex');
   if (sha256 !== selected.package_sha256)
     return fail('invalid_response', 'cloud Recipe ZIP does not match its published SHA-256');
-  const files = readRecipePackage(archive);
+  const files = readPublishedRecipe(archive, displayOf(selected.content));
   const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(files.get('RECIPE.md')!);
   return { recipeId, versionId: selected.id, destination, sha256, archive, files, content: parseRecipeMarkdown(markdown).content };
 }
@@ -171,13 +182,14 @@ export function installRecipeVersionFiles(
     if (stat && !stat.isDirectory()) return fail('conflict', 'local Recipe version directory is not usable');
   }
   if (lstatSync(target, { throwIfNoEntry: false })) {
-    assertRecipePackageMatches(target, archive);
+    // Files read before this call carry the header added to an older original, which the archive alone does not.
+    assertRecipePackageMatches(target, archive, files ? () => files : readPublishedRecipe);
     return;
   }
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const staging = mkdtempSync(join(parent, '.cloud-recipe-'));
   try {
-    stageRecipePackageFiles(staging, files ?? readRecipePackage(archive));
+    stageRecipePackageFiles(staging, files ?? readPublishedRecipe(archive));
     renameSync(staging, target);
   } finally {
     rmSync(staging, { recursive: true, force: true });

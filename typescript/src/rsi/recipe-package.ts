@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
-import { Zip, ZipDeflate } from 'fflate';
+import { deflateSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { isMap, parseDocument } from 'yaml';
 import { fail, RecipeMetadataSchema, RSIError } from './models.js';
 
@@ -12,6 +12,11 @@ const MAX_ZIP_BYTES = 8 * 1024 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 256;
+// Longer paths cannot be created on the device, and listing the directories of very deep ones takes much memory.
+const MAX_PATH_BYTES = 1024;
+const MAX_NAME_BYTES = 255;
+const MAX_PATH_DEPTH = 32;
+const ZIP_SIGNATURES = [0x04034b50, 0x06054b50, 0x08074b50];
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const cp437 = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
 
@@ -35,6 +40,12 @@ class PackagePaths {
     if (/[\\:*?"<>|\x00-\x1f\x7f]/u.test(name) ||
         name.split('/').some((part) => part === '' || part === '.' || part === '..')) {
       invalid('Recipe ZIP paths must be relative POSIX paths');
+    }
+    const parts = name.split('/');
+    if (Buffer.byteLength(name) > MAX_PATH_BYTES || parts.length > MAX_PATH_DEPTH ||
+        parts.some((part) => Buffer.byteLength(part) > MAX_NAME_BYTES)) {
+      invalid(`Recipe ZIP path is too long: at most ${MAX_PATH_DEPTH} levels, ` +
+        `${MAX_NAME_BYTES} bytes per name and ${MAX_PATH_BYTES} bytes in total`);
     }
     const key = caseFoldPath(name) + '/';
     if (this.#entries.has(key)) invalid('Recipe ZIP has duplicate or conflicting paths');
@@ -62,6 +73,7 @@ function entryName(data: Uint8Array, flags: number): string {
   return Array.from(data, (byte) => byte < 128 ? String.fromCharCode(byte) : cp437[byte - 128]).join('');
 }
 
+/** The offset of the end record, or -1 when the bytes hold none. */
 function centralDirectoryEnd(data: Buffer): number {
   // The end record is followed by at most 65,535 bytes of ZIP comment.
   for (let offset = data.length - 22; offset >= Math.max(0, data.length - 65_557); offset--) {
@@ -70,12 +82,13 @@ function centralDirectoryEnd(data: Buffer): number {
       return offset;
     }
   }
-  return invalid('Recipe ZIP could not be read');
+  return -1;
 }
 
 function readRegularEntries(bytes: Uint8Array): Map<string, Uint8Array> {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = centralDirectoryEnd(data);
+  if (end < 0) invalid('Recipe ZIP could not be read');
   const count = data.readUInt16LE(end + 10);
   const start = data.readUInt32LE(end + 16);
   if (data.readUInt32LE(end + 4) !== 0 || data.readUInt16LE(end + 8) !== count ||
@@ -147,7 +160,8 @@ function readRegularEntries(bytes: Uint8Array): Map<string, Uint8Array> {
   return files;
 }
 
-function validateEntrypoint(bytes: Uint8Array): void {
+/** The name and description RECIPE.md declares for itself, by the same frontmatter rules as the service. */
+function readHeader(bytes: Uint8Array): { name: string; description: string } {
   let markdown: string;
   try {
     markdown = utf8.decode(bytes);
@@ -170,50 +184,197 @@ function validateEntrypoint(bytes: Uint8Array): void {
   if (!parsed.success) {
     return invalid('Recipe frontmatter requires nonempty string fields name and description');
   }
-  if (Array.from(parsed.data.name).length > 160 || Array.from(parsed.data.description).length > 8000) {
+  return parsed.data;
+}
+
+function validateEntrypoint(bytes: Uint8Array): void {
+  const { name, description } = readHeader(bytes);
+  if (Array.from(name).length > 160 || Array.from(description).length > 8000) {
     invalid('Recipe name must be at most 160 characters and description at most 8000');
   }
 }
 
-function validateManifest(bytes: Uint8Array, files: Map<string, Uint8Array>): void {
-  let manifest: unknown;
-  let fields = 0;
+/** The name and description a cloud version carries outside its published bytes. */
+export type RecipeDisplay = { name?: string; description?: string };
+
+/** RECIPE.md as the cloud reads an older original that has no usable name and description header. */
+function withHeader(content: Uint8Array, { name, description }: RecipeDisplay): Uint8Array {
   try {
-    const text = utf8.decode(bytes);
-    manifest = JSON.parse(text);
-    // A valid manifest only has scalar/list values. Count root keys before JSON.parse can collapse duplicates.
-    let depth = 0;
-    for (const [token] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:]/gu)) {
-      if (token === '{' || token === '[') depth++;
-      if (token === '}' || token === ']') depth--;
-      if (token === ':' && depth === 1) fields++;
-    }
+    readHeader(content);
+    return content;
+  } catch (error) {
+    if (!(error instanceof RSIError)) throw error;
+  }
+  let body: string;
+  try {
+    body = new TextDecoder('utf-8', { fatal: true }).decode(content); // Drops a byte order mark, as the cloud does.
   } catch {
-    return invalid('manifest.json must be a valid UTF-8 JSON object');
+    return content; // Refused when the entrypoint is validated.
   }
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || fields !== 2 ||
-      Object.keys(manifest).length !== 2 || !('entrypoint' in manifest) || manifest.entrypoint !== ENTRYPOINT ||
-      !('files' in manifest) || !Array.isArray(manifest.files) || manifest.files.length !== files.size ||
-      new Set(manifest.files).size !== files.size ||
-      !manifest.files.every((path: unknown) => typeof path === 'string' && files.has(path))) {
-    invalid('manifest.json must list the entrypoint and every Recipe file exactly once');
-  }
+  const title = JSON.stringify(name || 'Recipe');
+  const summary = JSON.stringify(description || name || 'Imported Recipe');
+  const headed = Buffer.from(`---\nname: ${title}\ndescription: ${summary}\n---\n\n${body}`);
+  checkSize(headed.length, headed.length);
+  return headed;
 }
 
-export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
+function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
   if (bytes.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
-  let files: Map<string, Uint8Array>;
   try {
-    files = readRegularEntries(bytes);
+    return readRegularEntries(bytes);
   } catch (error) {
     if (error instanceof RSIError) throw error;
     return invalid('Recipe ZIP could not be read');
   }
+}
+
+type Manifest = Record<string, unknown>;
+
+function readManifest(bytes: Uint8Array): Manifest {
+  let value: unknown;
+  try {
+    const text = utf8.decode(bytes);
+    value = JSON.parse(text);
+    // JSON.parse keeps the last of two equal keys, so look for them in the text, in every object.
+    const open: Set<string>[] = [];
+    let previous = '';
+    for (const [token] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}:]/gu)) {
+      if (token === '{') open.push(new Set());
+      else if (token === '}') open.pop();
+      else if (token === ':') {
+        const key: string = JSON.parse(previous);
+        const keys = open.at(-1)!;
+        if (keys.has(key)) throw new Error('duplicate manifest keys');
+        keys.add(key);
+      }
+      previous = token;
+    }
+  } catch {
+    return invalid('manifest.json must be a valid UTF-8 JSON object');
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Manifest : {};
+}
+
+function hasKeys(manifest: Manifest, keys: string[]): boolean {
+  return Object.keys(manifest).length === keys.length && keys.every((key) => Object.hasOwn(manifest, key));
+}
+
+function listsEveryFile(paths: unknown[], files: Map<string, Uint8Array>): boolean {
+  return paths.length === files.size && new Set(paths).size === files.size &&
+    paths.every((path) => typeof path === 'string' && files.has(path));
+}
+
+function checkFileList(manifest: Manifest, files: Map<string, Uint8Array>): void {
+  const { entrypoint, files: listed } = manifest;
+  if (!hasKeys(manifest, ['entrypoint', 'files']) || entrypoint !== ENTRYPOINT ||
+      !Array.isArray(listed) || !listsEveryFile(listed, files)) {
+    invalid('manifest.json must list the entrypoint and every Recipe file exactly once');
+  }
+}
+
+/** The older bundle manifest, which describes each file instead of only listing it. */
+function checkEntryManifest(manifest: Manifest, files: Map<string, Uint8Array>): void {
+  const { entrypoint, bundle_schema_version: version, entries } = manifest;
+  if (!hasKeys(manifest, ['artifact_format', 'bundle_schema_version', 'entrypoint', 'entries']) ||
+      version !== 1 || entrypoint !== ENTRYPOINT || !Array.isArray(entries) ||
+      !listsEveryFile(entries.map((entry) => entry?.path), files) ||
+      !entries.every((entry) => {
+        const content = files.get(entry.path)!;
+        return entry.size_bytes === content.length &&
+          entry.sha256 === 'sha256:' + createHash('sha256').update(content).digest('hex');
+      })) {
+    invalid('manifest.json does not describe the Recipe files');
+  }
+}
+
+export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
+  const files = unzip(bytes);
   const entrypoint = files.get(ENTRYPOINT);
   const manifest = files.get(MANIFEST);
   if (!entrypoint || !manifest) return invalid('Recipe ZIP requires RECIPE.md and manifest.json at its root');
   files.delete(MANIFEST);
-  validateManifest(manifest, files);
+  checkFileList(readManifest(manifest), files);
+  validateEntrypoint(entrypoint);
+  return files;
+}
+
+type Directories = Map<string, [string, Directories]>;
+
+/**
+ * The installed version is read again later: every directory is a path of its own, and the next package's
+ * manifest.json takes a path, an entry and part of the unpacked size.
+ */
+function checkVersionFiles(files: Map<string, Uint8Array>): void {
+  if (files.size >= MAX_ENTRIES) invalid('Recipe ZIP exceeds 256 entries');
+  const paths = new PackagePaths();
+  paths.add(MANIFEST, false);
+  for (const name of files.keys()) paths.add(name, false);
+  paths.checkConflicts();
+  const directories: Directories = new Map();
+  for (const name of files.keys()) { // A tree, because listing every prefix of a deep path grows with its square.
+    let node = directories;
+    for (const part of name.split('/').slice(0, -1)) {
+      const key = caseFoldPath(part);
+      const entry: [string, Directories] = node.get(key) ?? [part, new Map()];
+      if (entry[0] !== part) invalid('Recipe ZIP has duplicate or conflicting paths');
+      node.set(key, entry);
+      node = entry[1];
+    }
+  }
+  nextManifest(files);
+}
+
+/** The bytes without anything in front of the ZIP that its own offsets do not count. */
+function withoutPrefix(bytes: Uint8Array): Uint8Array {
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const end = centralDirectoryEnd(data);
+  if (end < 0) return bytes;
+  const prefix = end - data.readUInt32LE(end + 12) - data.readUInt32LE(end + 16);
+  return prefix > 0 ? bytes.subarray(prefix) : bytes;
+}
+
+/**
+ * The files to install from a downloaded cloud Recipe.
+ *
+ * The cloud also serves originals older than this package format: a Markdown file, a ZIP without a manifest,
+ * possibly inside one directory, and a ZIP whose manifest describes each file. Files are returned byte for byte,
+ * with one exception the cloud makes too: when a Markdown or manifest-less original has no name and description
+ * header in RECIPE.md, one is added from `display`, the version's name and description. Only the installed copy
+ * differs; the published original and its digest stay as they are.
+ */
+export function readPublishedRecipe(bytes: Uint8Array, display?: RecipeDisplay): Map<string, Uint8Array> {
+  const signature = bytes.byteLength < 4 ? 0 : Buffer.from(bytes.buffer, bytes.byteOffset, 4).readUInt32LE(0);
+  let files: Map<string, Uint8Array>;
+  let older = false;
+  const archive = ZIP_SIGNATURES.includes(signature) ||
+    centralDirectoryEnd(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) >= 0; // A ZIP may follow other bytes.
+  if (!archive) {
+    if (bytes.byteLength > MAX_FILE_BYTES) invalid('Recipe file exceeds 4 MiB');
+    files = new Map([[ENTRYPOINT, bytes]]);
+    older = true;
+  } else {
+    if (bytes.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
+    files = unzip(withoutPrefix(bytes));
+    const manifest = files.get(MANIFEST);
+    if (manifest) {
+      files.delete(MANIFEST);
+      const parsed = readManifest(manifest);
+      if ('entries' in parsed) checkEntryManifest(parsed, files);
+      else checkFileList(parsed, files);
+    } else {
+      older = true;
+      if (!files.has(ENTRYPOINT)) {
+        const roots = new Set([...files.keys()].map((path) => path.split('/', 1)[0]));
+        const prefix = roots.size === 1 ? [...roots][0] + '/' : '';
+        files = new Map([...files].map(([path, content]) =>
+          [path.startsWith(prefix) ? path.slice(prefix.length) : path, content]));
+      }
+    }
+  }
+  let entrypoint = files.get(ENTRYPOINT);
+  if (!entrypoint) return invalid('Recipe ZIP requires RECIPE.md');
+  if (older && display) files.set(ENTRYPOINT, entrypoint = withHeader(entrypoint, display));
+  checkVersionFiles(files);
   validateEntrypoint(entrypoint);
   return files;
 }
@@ -347,23 +508,40 @@ export function assertStagedRecipePackageFiles(directory: string, files: Map<str
   }
 }
 
-export function buildRecipePackage(directory: string): Uint8Array {
-  const files = readDirectory(directory);
-  validateEntrypoint(files.get(ENTRYPOINT)!);
+/** The manifest.json that packaging these files adds, checked against the unpacked limits. */
+function nextManifest(files: Map<string, Uint8Array>): Uint8Array {
   const manifest = new TextEncoder().encode(JSON.stringify({
     entrypoint: ENTRYPOINT,
     files: [...files.keys()].sort(),
   }));
   checkSize(manifest.length, manifest.length + [...files.values()].reduce((sum, file) => sum + file.length, 0));
-  files.set(MANIFEST, manifest);
+  return manifest;
+}
 
+export function buildRecipePackage(directory: string): Uint8Array {
+  const files = readDirectory(directory);
+  validateEntrypoint(files.get(ENTRYPOINT)!);
+  files.set(MANIFEST, nextManifest(files));
+
+  let data = writeZip(files);
+  if (data.byteLength > MAX_ZIP_BYTES) {
+    // Compression makes some bytes larger. An older original holding them can only be packaged by storing those.
+    data = writeZip(files, new Set([...files]
+      .filter(([, content]) => deflateSync(content, { level: 6 }).length >= content.length)
+      .map(([name]) => name)));
+  }
+  if (data.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
+  return data;
+}
+
+function writeZip(files: Map<string, Uint8Array>, stored = new Set<string>()): Buffer {
   const chunks: Uint8Array[] = [];
   const zip = new Zip((error, chunk) => {
     if (error) throw error;
     chunks.push(chunk);
   });
   for (const name of [...files.keys()].sort()) {
-    const entry = new ZipDeflate(name, { level: 6 });
+    const entry = stored.has(name) ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 6 });
     entry.mtime = new Date(1980, 0, 1);
     entry.os = 3;
     entry.attrs = 0o100644 << 16;
@@ -371,14 +549,14 @@ export function buildRecipePackage(directory: string): Uint8Array {
     entry.push(files.get(name)!, true);
   }
   zip.end();
-  const data = Buffer.concat(chunks);
-  if (data.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
-  return data;
+  return Buffer.concat(chunks);
 }
 
-export function assertRecipePackageMatches(directory: string, bytes: Uint8Array): void {
+export function assertRecipePackageMatches(
+  directory: string, bytes: Uint8Array, read = readRecipePackage,
+): void {
   const expected = readDirectory(directory);
-  const received = readRecipePackage(bytes);
+  const received = read(bytes);
   if (expected.size !== received.size || [...expected].some(([name, content]) => {
     const entry = received.get(name);
     return !entry || Buffer.compare(entry, content) !== 0;

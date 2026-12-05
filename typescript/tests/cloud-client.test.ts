@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { strToU8, zipSync } from 'fflate';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
@@ -14,7 +14,7 @@ import { MAX_RECIPE_ZIP_BYTES } from '../src/rsi/cloud.js';
 import { CloudClient, RSIClient, RSIError } from '../src/rsi/index.js';
 import { uploadLocalRecipe } from '../src/rsi/local-recipe-upload.js';
 import { Store } from '../src/rsi/store.js';
-import { buildRecipePackage } from '../src/rsi/recipe-package.js';
+import { buildRecipePackage, readRecipePackage } from '../src/rsi/recipe-package.js';
 import type { Execution, Recipe } from '../src/rsi/models.js';
 import { seedRecipe } from './recipe-fixtures.js';
 
@@ -632,6 +632,276 @@ test('local execution bootstraps a verified cloud Recipe and later publishes int
   });
 });
 
+
+const originalEntry = '---\nname: Published\ndescription: Published Recipe\n---\nOriginal cloud instructions.\n';
+
+function zipOf(files: Record<string, string>) {
+  return zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, strToU8(text)])));
+}
+
+// The older bundle manifest, which describes each file instead of only listing it.
+function describedBundle(files: Record<string, string>, helperSha256?: string, twice?: string) {
+  const entries = Object.entries(files).map(([path, text]) => ({
+    id: path === 'RECIPE.md' ? 'recipe' : 'helper', path, role: path === 'RECIPE.md' ? 'recipe' : 'script',
+    mime_type: path === 'RECIPE.md' ? 'text/markdown' : 'text/x-python',
+    size_bytes: Buffer.byteLength(text),
+    sha256: 'sha256:' + (path !== 'RECIPE.md' && helperSha256 || createHash('sha256').update(text).digest('hex')),
+  }));
+  let manifest = JSON.stringify({
+    artifact_format: 'recipe-bundle', bundle_schema_version: 1, entrypoint: 'RECIPE.md', entries,
+  });
+  if (twice) manifest = manifest.replace(`"${twice}":`, `"${twice}":0,"${twice}":`);
+  return zipOf({ ...files, 'manifest.json': manifest });
+}
+
+// A ZIP behind other bytes whose directory offsets count from the start of the file.
+function withLeadingData(archive: Uint8Array, prefix: string) {
+  const data = Buffer.concat([Buffer.from(prefix), archive]);
+  const end = data.length - 22;
+  let cursor = data.readUInt32LE(end + 16) + prefix.length;
+  data.writeUInt32LE(cursor, end + 16);
+  for (let index = 0; index < data.readUInt16LE(end + 10); index++) {
+    data.writeUInt32LE(data.readUInt32LE(cursor + 42) + prefix.length, cursor + 42);
+    cursor += 46 + data.readUInt16LE(cursor + 28) + data.readUInt16LE(cursor + 30) + data.readUInt16LE(cursor + 32);
+  }
+  return data;
+}
+
+function installedFiles(directory: string) {
+  return Object.fromEntries((readdirSync(directory, { recursive: true }) as string[])
+    .filter((path) => statSync(join(directory, path)).isFile())
+    .map((path) => [path, readFileSync(join(directory, path), 'utf8')]));
+}
+
+async function bootstrapOriginal(
+  t: TestContext, archive: Uint8Array,
+  run: (client: RSIClient, create: (key?: string) => Promise<Execution>) => Promise<void>, content?: unknown,
+) {
+  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-cloud-original-'));
+  const context_path = join(data_dir, 'context.md');
+  writeFileSync(context_path, 'Update the existing Recipe');
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', undefined);
+  const replies: Record<string, [number, unknown]> = {
+    'GET /api/rsi/recipes/recipe_original': [200, {
+      id: 'recipe_original', archived_at: null, active_version_id: 'version_original',
+      selected_version: {
+        id: 'version_original', object_id: 'recipe_original', publication_state: 'published',
+        package_sha256: createHash('sha256').update(archive).digest('hex'),
+        content,
+      },
+    }],
+    'GET /signed-recipe.zip': [200, archive],
+  };
+  await withService(replies, async (base_url) => {
+    replies['POST /api/rsi/recipes/recipe_original/versions/version_original/download-url'] =
+      [200, { url: new URL('/signed-recipe.zip', base_url).href }];
+    const client = new RSIClient({
+      data_dir, model_id: 'fixture', base_url: 'http://localhost:9/v1', api_key: 'fixture-model-key',
+      config: { auto_start: false, rsi_base_url: base_url, headers: { Authorization: 'Bearer fixture' } },
+    });
+    try {
+      await run(client, (idempotency_key = 'original') => client.execution_create({
+        evidence: { context_path, files: [] }, idempotency_key,
+        recipe_reference: { path: context_path, recipe_id: 'recipe_original', recipe_version_id: 'version_original' },
+      }));
+    } finally {
+      client.close();
+      rmSync(data_dir, { recursive: true, force: true });
+    }
+  });
+}
+
+const originals: Record<string, [Uint8Array, Record<string, string>]> = {
+  'a Markdown file': [strToU8(originalEntry), { 'RECIPE.md': originalEntry }],
+  'a Markdown file with a byte order mark': [strToU8('﻿' + originalEntry), { 'RECIPE.md': '﻿' + originalEntry }],
+  'a ZIP without a manifest': [
+    zipOf({ 'RECIPE.md': originalEntry, 'notes.txt': 'kept' }), { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' },
+  ],
+  'a ZIP inside one directory': [
+    zipOf({ 'review/RECIPE.md': originalEntry, 'review/helpers/notes.txt': 'kept' }),
+    { 'RECIPE.md': originalEntry, 'helpers/notes.txt': 'kept' },
+  ],
+  'a described bundle': [
+    describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }),
+    { 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' },
+  ],
+  'a ZIP behind leading data': [
+    withLeadingData(zipOf({
+      'RECIPE.md': originalEntry,
+      'manifest.json': JSON.stringify({ entrypoint: 'RECIPE.md', files: ['RECIPE.md'] }),
+    }), '#!/bin/sh\n'),
+    { 'RECIPE.md': originalEntry },
+  ],
+  'a ZIP behind bytes its offsets ignore': [
+    Buffer.concat([Buffer.from('#!/bin/sh\n'), zipOf({ 'RECIPE.md': originalEntry, 'notes.txt': 'kept' })]),
+    { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' },
+  ],
+};
+
+test('local execution installs a stored package just under the ZIP limit', async (t) => {
+  // These bytes do not compress, so packaging them again would exceed 8 MiB. What was published still installs.
+  const files = {
+    'RECIPE.md': strToU8(originalEntry),
+    'data/a': randomBytes((4 << 20) - 300),
+    'data/b': randomBytes((4 << 20) - 300 - Buffer.byteLength(originalEntry)),
+  };
+  const manifest = strToU8(JSON.stringify({ entrypoint: 'RECIPE.md', files: Object.keys(files) }));
+  await bootstrapOriginal(t, zipSync({ ...files, 'manifest.json': manifest }, { level: 0 }), async (client, create) => {
+    await create();
+    const recipe = await client.recipe_get('recipe_original', 'version_original');
+    const directory = join(client.data_dir, recipe.storage_path, 'version_original');
+    assert.deepEqual(readFileSync(join(directory, 'data/b')), files['data/b']);
+    // The Task ZIP made from these files stores what compression would only make larger.
+    const packaged = buildRecipePackage(directory);
+    assert.ok(packaged.byteLength <= 8 << 20);
+    const read = readRecipePackage(packaged);
+    assert.deepEqual([...read.keys()].sort(), Object.keys(files).sort());
+    for (const [path, bytes] of read) assert.deepEqual(Buffer.from(bytes), Buffer.from(files[path as keyof typeof files]));
+  });
+});
+
+test('a package that fits compressed is built as before', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'rsi-package-'));
+  writeFileSync(join(directory, 'RECIPE.md'), originalEntry);
+  writeFileSync(join(directory, 'empty'), '');
+  const data = Buffer.from(buildRecipePackage(directory));
+  rmSync(directory, { recursive: true, force: true });
+  // The compression method of every central directory record.
+  const methods = new Set<number>();
+  for (let at = data.indexOf('PK\x01\x02'); at >= 0; at = data.indexOf('PK\x01\x02', at + 4))
+    methods.add(data.readUInt16LE(at + 10));
+  assert.deepEqual([...methods], [8]);
+});
+
+const longest = {
+  ['a'.repeat(255)]: '1', ['é'.repeat(127)]: '2', [Array(32).fill('b').join('/')]: '3',
+  [[...Array(3).fill('c'.repeat(255)), 'd'.repeat(254), 'e'].join('/')]: '4',
+};
+
+test('local execution installs the longest paths allowed', async (t) => {
+  await bootstrapOriginal(t, zipOf({ 'RECIPE.md': originalEntry, ...longest }), async (client, create) => {
+    await create();
+    const recipe = await client.recipe_get('recipe_original', 'version_original');
+    assert.deepEqual(installedFiles(join(client.data_dir, recipe.storage_path, 'version_original')),
+      { 'RECIPE.md': originalEntry, ...longest });
+  });
+});
+
+for (const [kind, [archive, expected]] of Object.entries(originals)) {
+  test(`local execution installs ${kind} byte for byte`, async (t) => {
+    await bootstrapOriginal(t, archive, async (client, create) => {
+      await create();
+      const recipe = await client.recipe_get('recipe_original', 'version_original');
+      const directory = join(client.data_dir, recipe.storage_path, 'version_original');
+      assert.deepEqual(installedFiles(directory), expected);
+      // The next version made from this base is a package of its own and uploads as one.
+      assert.deepEqual([...readRecipePackage(buildRecipePackage(directory))]
+        .map(([path, bytes]) => [path, Buffer.from(bytes).toString('utf8')]).sort(), Object.entries(expected).sort());
+    });
+  });
+}
+
+const body = '# Month end\n\nCheck the ledger.\n';
+const catalog = { name: 'Month "end": über', description: 'Close the month\nbefore reporting', instructions: 'x' };
+const catalogHeader = '---\nname: "Month \\"end\\": über"\ndescription: "Close the month\\nbefore reporting"\n---\n\n';
+const partial = '---\nname: Only a name\n---\n\nCheck the ledger.\n';
+const headerless: Record<string, [Uint8Array, Record<string, string>]> = {
+  'a Markdown file': [strToU8(body), { 'RECIPE.md': catalogHeader + body }],
+  'a Markdown file with a byte order mark': [strToU8('\uFEFF' + body), { 'RECIPE.md': catalogHeader + body }],
+  'a header without a description': [strToU8(partial), { 'RECIPE.md': catalogHeader + partial }],
+  'a ZIP without a manifest': [
+    zipOf({ 'RECIPE.md': body, 'notes.txt': 'kept' }), { 'RECIPE.md': catalogHeader + body, 'notes.txt': 'kept' },
+  ],
+  'a ZIP inside one directory': [zipOf({ 'review/RECIPE.md': body }), { 'RECIPE.md': catalogHeader + body }],
+};
+
+for (const [kind, [archive, expected]] of Object.entries(headerless)) {
+  test(`local execution adds the catalog header to the installed copy of ${kind}`, async (t) => {
+    await bootstrapOriginal(t, archive, async (client, create) => {
+      const created = await create();
+      const recipe = await client.recipe_get('recipe_original', 'version_original');
+      const directory = join(client.data_dir, recipe.storage_path, 'version_original');
+      assert.deepEqual(installedFiles(directory), expected);
+      assert.equal(recipe.selected_version?.content.name, catalog.name);
+      assert.equal(recipe.selected_version?.content.description, catalog.description);
+      // The digest recorded for the base is the one of the original, and the installed copy is found again.
+      assert.equal(recipe.selected_version?.provenance.package_sha256, createHash('sha256').update(archive).digest('hex'));
+      assert.notEqual((await create('again')).id, created.id);
+      assert.deepEqual([...readRecipePackage(buildRecipePackage(directory))]
+        .map(([path, bytes]) => [path, Buffer.from(bytes).toString('utf8')]).sort(), Object.entries(expected).sort());
+    }, catalog);
+  });
+}
+
+test('a header the catalog cannot fill takes the cloud defaults', async (t) => {
+  await bootstrapOriginal(t, strToU8(body), async (client, create) => {
+    await create();
+    const recipe = await client.recipe_get('recipe_original', 'version_original');
+    assert.deepEqual(installedFiles(join(client.data_dir, recipe.storage_path, 'version_original')),
+      { 'RECIPE.md': '---\nname: "Recipe"\ndescription: "Imported Recipe"\n---\n\n' + body });
+  });
+});
+
+const refused: Record<string, [Uint8Array, RegExp]> = {
+  // A package that carries a manifest.json is held to its own RECIPE.md, as in the cloud.
+  'a listed package without frontmatter': [
+    zipOf({ 'RECIPE.md': body, 'manifest.json': JSON.stringify({ entrypoint: 'RECIPE.md', files: ['RECIPE.md'] }) }),
+    /frontmatter/,
+  ],
+  'a described bundle without frontmatter': [describedBundle({ 'RECIPE.md': body }), /frontmatter/],
+  'bytes that are not text': [Uint8Array.from([0xff, 0xfe, 0x20]), /UTF-8/],
+  'a header that would not fit the entrypoint': [new Uint8Array(4 << 20).fill(0x78), /exceeds/],
+  'a ZIP with two top directories': [zipOf({ 'review/RECIPE.md': originalEntry, 'other/notes.txt': '' }), /RECIPE\.md/],
+  'a described bundle with a wrong digest': [
+    describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, '0'.repeat(64)), /manifest\.json/,
+  ],
+  // The installed folder must stay readable: its next package adds its own manifest.json and counts it.
+  'a second spelling of manifest.json': [
+    zipOf({ 'RECIPE.md': originalEntry, 'Manifest.json': '{}' }), /conflicting paths/,
+  ],
+  'a nested manifest.json': [
+    zipOf({ 'review/RECIPE.md': originalEntry, 'review/manifest.json': '{}' }), /conflicting paths/,
+  ],
+  'too many files to package again': [
+    zipOf({
+      'RECIPE.md': originalEntry,
+      ...Object.fromEntries(Array.from({ length: 255 }, (_, index) => [`notes/${index}.txt`, ''])),
+    }), /256 entries/,
+  ],
+  'two spellings of one directory': [
+    zipOf({ 'RECIPE.md': originalEntry, 'Docs/one.txt': '', 'docs/two.txt': '' }), /conflicting paths/,
+  ],
+  'a name the device cannot hold': [zipOf({ 'RECIPE.md': originalEntry, ['a'.repeat(256)]: '' }), /path is too long/],
+  'a name with too many bytes': [zipOf({ 'RECIPE.md': originalEntry, ['é'.repeat(128)]: '' }), /path is too long/],
+  'too many directory levels': [
+    zipOf({ 'RECIPE.md': originalEntry, [Array(33).fill('a').join('/')]: '' }), /path is too long/,
+  ],
+  'a path with too many bytes': [
+    zipOf({ 'RECIPE.md': originalEntry, [Array(5).fill('a'.repeat(255)).join('/')]: '' }), /path is too long/,
+  ],
+  // Exactly 32 MiB unpacked: no room is left for the manifest.json of the next package.
+  'contents with no room for the next manifest': [
+    zipSync({
+      'RECIPE.md': strToU8(originalEntry),
+      ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`data/${index}`, new Uint8Array(4 << 20)])),
+      'data/rest': new Uint8Array((4 << 20) - Buffer.byteLength(originalEntry)),
+    }), /unpacked contents exceed/,
+  ],
+  'a described bundle naming one field twice': [
+    describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, undefined, 'size_bytes'),
+    /manifest\.json/,
+  ],
+};
+
+for (const [kind, [archive, message]] of Object.entries(refused)) {
+  test(`local execution refuses ${kind}`, async (t) => {
+    await bootstrapOriginal(t, archive, async (client, create) => {
+      await assert.rejects(create(), message);
+      assert.deepEqual(await client.execution_list(), []);
+      assert.deepEqual(await client.recipe_list(), []);
+    });
+  });
+}
 
 test('local upsert selects the exact Task ZIP and replays even when its ZIP is pruned', async (t) => {
   const data_dir = mkdtempSync(join(tmpdir(), 'rsi-local-zip-'));
