@@ -85,16 +85,93 @@ function centralDirectoryEnd(data: Buffer): number {
   return -1;
 }
 
+/** A ZIP64 number. One that cannot be held exactly lies far outside any archive read here. */
+function readUInt64(data: Buffer, offset: number): number {
+  const value = data.readBigUInt64LE(offset);
+  return value > BigInt(Number.MAX_SAFE_INTEGER) ? invalid('Recipe ZIP has an invalid ZIP64 value') : Number(value);
+}
+
+type CentralDirectory = { count: number; size: number; offset: number; end: number };
+
+const zip64Record = Buffer.from('PK\x06\x06', 'latin1');
+
+/** Where a ZIP64 end record that ends at the locator starts, found by its signature and stated length. */
+function longerZip64Record(data: Buffer, locator: number): number | undefined {
+  for (let at = locator - 57; at >= 0; at--) {
+    at = data.lastIndexOf(zip64Record, at);
+    if (at < 0) break;
+    if (data.readBigUInt64LE(at + 4) === BigInt(locator - at - 12)) return at;
+  }
+  return undefined;
+}
+
+/**
+ * What the end record at `end` says about the central directory, or the ZIP64 records in front of it when the
+ * archive has them. The directory stops where those records start. Returns nothing for records that disagree.
+ */
+function centralDirectory(data: Buffer, end: number): CentralDirectory | undefined {
+  const disks = [data.readUInt16LE(end + 4), data.readUInt16LE(end + 6)];
+  const counts = [data.readUInt16LE(end + 8), data.readUInt16LE(end + 10)];
+  const size = data.readUInt32LE(end + 12);
+  const offset = data.readUInt32LE(end + 16);
+  const classic = () => disks[0] || disks[1] || counts[0] !== counts[1] ? undefined : { count: counts[1], size, offset, end };
+  const locator = end - 20;
+  let record = locator - 56;
+  if (record < 0 || data.readUInt32LE(locator) !== 0x07064b50) return classic();
+  // The ZIP64 record ends where its locator starts. One with an extensible data sector is longer than usual and
+  // starts where the locator says, unless other bytes in front of the archive make that place stale.
+  const stated = readUInt64(data, locator + 8);
+  const recordAt = (at: number) => data.readUInt32LE(at) === zip64Record.readUInt32LE(0);
+  if (stated < record && recordAt(stated)) record = stated;
+  else if (!recordAt(record)) record = longerZip64Record(data, locator) ?? record;
+  if (!recordAt(record)) return classic();
+  const found = {
+    count: readUInt64(data, record + 32), size: readUInt64(data, record + 40),
+    offset: readUInt64(data, record + 48), end: record,
+  };
+  // The classic record repeats each value, or leaves all ones to say it is only in the ZIP64 record.
+  const agrees = (value: number, full: number, ones: number) => value === ones || value === full;
+  if (data.readUInt32LE(locator + 4) !== 0 || data.readUInt32LE(locator + 16) > 1 ||
+      stated !== found.offset + found.size || readUInt64(data, record + 4) !== locator - record - 12 ||
+      data.readUInt32LE(record + 16) !== 0 || data.readUInt32LE(record + 20) !== 0 ||
+      readUInt64(data, record + 24) !== found.count || !disks.every((disk) => agrees(disk, 0, 0xffff)) ||
+      !counts.every((count) => agrees(count, found.count, 0xffff)) ||
+      !agrees(size, found.size, 0xffffffff) || !agrees(offset, found.offset, 0xffffffff)) {
+    return undefined;
+  }
+  return found;
+}
+
+/** An entry's sizes, offset and disk, taking from its ZIP64 extra field those the directory leaves all ones. */
+function entryNumbers(data: Buffer, cursor: number, extra: Buffer) {
+  const values = [data.readUInt32LE(cursor + 24), data.readUInt32LE(cursor + 20), data.readUInt32LE(cursor + 42)];
+  let disk = data.readUInt16LE(cursor + 34);
+  if (values.includes(0xffffffff) || disk === 0xffff) {
+    let at = 0;
+    while (at + 4 <= extra.length && extra.readUInt16LE(at) !== 1) at += 4 + extra.readUInt16LE(at + 2);
+    if (at + 4 > extra.length) invalid('Recipe ZIP has an invalid entry');
+    const field = extra.subarray(at + 4, at + 4 + extra.readUInt16LE(at + 2));
+    let next = 0;
+    for (let index = 0; index < values.length; index++) { // The field holds them in this order.
+      if (values[index] !== 0xffffffff) continue;
+      values[index] = readUInt64(field, next);
+      next += 8;
+    }
+    if (disk === 0xffff) disk = field.readUInt32LE(next);
+  }
+  const [size, compressedSize, local] = values;
+  return { size, compressedSize, local, disk };
+}
+
 function readRegularEntries(bytes: Uint8Array): Map<string, Uint8Array> {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const end = centralDirectoryEnd(data);
-  if (end < 0) invalid('Recipe ZIP could not be read');
-  const count = data.readUInt16LE(end + 10);
-  const start = data.readUInt32LE(end + 16);
-  if (data.readUInt32LE(end + 4) !== 0 || data.readUInt16LE(end + 8) !== count ||
-      start + data.readUInt32LE(end + 12) !== end) {
+  const found = centralDirectoryEnd(data);
+  if (found < 0) invalid('Recipe ZIP could not be read');
+  const directory = centralDirectory(data, found);
+  if (!directory || directory.offset + directory.size !== directory.end) {
     invalid('Recipe ZIP has an invalid central directory');
   }
+  const { count, offset: start, end } = directory;
   if (count > MAX_ENTRIES) invalid('Recipe ZIP exceeds 256 entries');
 
   const paths = new PackagePaths();
@@ -109,14 +186,13 @@ function readRegularEntries(bytes: Uint8Array): Map<string, Uint8Array> {
     const flags = data.readUInt16LE(cursor + 8);
     const method = data.readUInt16LE(cursor + 10);
     const checksum = data.readUInt32LE(cursor + 16);
-    const compressedSize = data.readUInt32LE(cursor + 20);
-    const size = data.readUInt32LE(cursor + 24);
     const nameEnd = cursor + 46 + data.readUInt16LE(cursor + 28);
-    const next = nameEnd + data.readUInt16LE(cursor + 30) + data.readUInt16LE(cursor + 32);
+    const extraEnd = nameEnd + data.readUInt16LE(cursor + 30);
+    const next = extraEnd + data.readUInt16LE(cursor + 32);
     const kind = (data.readUInt32LE(cursor + 38) >>> 16) & 0o170000;
-    const local = data.readUInt32LE(cursor + 42);
-    if (next > end || data.readUInt16LE(cursor + 34) !== 0 ||
-        local + 30 > start || data.readUInt32LE(local) !== 0x04034b50) {
+    if (next > end) invalid('Recipe ZIP has an invalid entry');
+    const { size, compressedSize, local, disk } = entryNumbers(data, cursor, data.subarray(nameEnd, extraEnd));
+    if (disk !== 0 || local + 30 > start || data.readUInt32LE(local) !== 0x04034b50) {
       invalid('Recipe ZIP has an invalid entry');
     }
     const name = entryName(data.subarray(cursor + 46, nameEnd), flags);
@@ -328,8 +404,9 @@ function checkVersionFiles(files: Map<string, Uint8Array>): void {
 function withoutPrefix(bytes: Uint8Array): Uint8Array {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = centralDirectoryEnd(data);
-  if (end < 0) return bytes;
-  const prefix = end - data.readUInt32LE(end + 12) - data.readUInt32LE(end + 16);
+  const directory = end < 0 ? undefined : centralDirectory(data, end);
+  if (!directory) return bytes;
+  const prefix = directory.end - directory.size - directory.offset;
   return prefix > 0 ? bytes.subarray(prefix) : bytes;
 }
 
