@@ -144,10 +144,12 @@ async def document_upload(
     is true. The service takes ``wait_seconds`` up to 3600, but a gateway ends a
     request at its own time limit (at most 60 seconds on the default one), which
     also covers accepting the files and loses the response and its ``batch_id``.
-    Leave it 0 there unless a short wait is needed.
+    Leave it 0 there unless a short wait is needed, and read the outcome later with
+    :func:`get_document_batch` and the returned ``batch_id``.
 
     When every file is rejected, ``MemoryError.details["rejected"]`` lists each one
-    with its ``error`` (``code``, ``message``, ``retryable``).
+    with its ``error`` (``code``, ``message``, ``retryable``). When the request itself
+    is invalid, ``MemoryError.details["errors"]`` lists the refused fields.
     """
     if (
         not isinstance(file_ids, (list, tuple))
@@ -176,6 +178,11 @@ async def document_upload(
         timeout=120.0 + (wait_seconds or 0),
         virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
     )
+
+
+async def get_document_batch(batch_id, *, virtual_user_id=None, base_url=None, api_key=None):
+    """Read the processing status of an upload batch and of each of its files."""
+    return await _request("GET", f"/document/batches/{_path_part(batch_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
 
 
 async def get_memory_items(*, limit=200, virtual_user_id=None, base_url=None, api_key=None):
@@ -293,6 +300,8 @@ async def _request(
         )
         code = error.get("code", structured.get("code", payload.get("error_code")))
         details = error.get("details", structured.get("details"))
+        if details is None and isinstance(detail, list):
+            details = {"errors": detail}
         raise MemoryError(
             redact(message),
             status=status,

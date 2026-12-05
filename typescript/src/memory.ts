@@ -63,6 +63,12 @@ export interface DocumentUploadResult extends Record<string, unknown> {
   files: Record<string, unknown>[];
   rejected: Record<string, unknown>[];
 }
+export interface DocumentBatch extends Record<string, unknown> {
+  batch_id: string;
+  status: string;
+  files_total: number;
+  files: Record<string, unknown>[];
+}
 export class MemoryError extends Error {
   constructor(
     message: string,
@@ -189,10 +195,12 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
  * is true. The service takes `waitSeconds` up to 3600, but a gateway ends a
  * request at its own time limit (at most 60 seconds on the default one), which
  * also covers accepting the files and loses the response and its `batch_id`.
- * Leave it 0 there unless a short wait is needed.
+ * Leave it 0 there unless a short wait is needed, and read the outcome later with
+ * `getDocumentBatch` and the returned `batch_id`.
  *
  * When every file is rejected, `MemoryError.details.rejected` lists each one with
- * its `error` (`code`, `message`, `retryable`).
+ * its `error` (`code`, `message`, `retryable`). When the request itself is
+ * invalid, `MemoryError.details.errors` lists the refused fields.
  */
 export function documentUpload(options: DocumentUpload) {
   const { fileIds, waitSeconds, baseUrl, apiKey } = options;
@@ -211,6 +219,12 @@ export function documentUpload(options: DocumentUpload) {
     created_at: options.createdAt,
     wait_seconds: waitSeconds,
   }, options, { baseUrl, apiKey }, { timeoutMs: 120_000 + (waitSeconds ?? 0) * 1000 });
+}
+
+/** Reads the processing status of an upload batch and of each of its files. */
+export function getDocumentBatch(batchId: string, options: MemoryEndpointOptions & VirtualUserSelection = {}) {
+  const { baseUrl, apiKey } = options;
+  return request<DocumentBatch>('GET', `/document/batches/${pathPart(batchId)}`, undefined, options, { baseUrl, apiKey });
 }
 
 export function getMemoryItems(options: MemoryEndpointOptions & VirtualUserSelection & { limit?: number } = {}) {
@@ -359,7 +373,7 @@ async function request<T = Record<string, unknown>>(
       errorPayload?.error_code;
     const details =
       errorPayload?.error?.details ??
-      (typeof detail === 'string' ? undefined : detail?.details);
+      (Array.isArray(detail) ? { errors: detail } : typeof detail === 'string' ? undefined : detail?.details);
     throw new MemoryError(
       redact(String(message)),
       response.status,

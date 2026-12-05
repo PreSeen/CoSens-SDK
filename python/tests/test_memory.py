@@ -8,6 +8,7 @@ import pytest
 from cosens import (
     MemoryError,
     document_upload,
+    get_document_batch,
     get_memory,
     get_memory_experience,
     get_memory_items,
@@ -278,3 +279,21 @@ def test_error_details_redact_a_key_that_json_would_escape(monkeypatch):
     with pytest.raises(MemoryError) as exc:
         asyncio.run(document_upload(file_ids=["file_1"], api_key=key, base_url="https://files.example/root"))
     assert exc.value.details == {"[REDACTED]": [{"message": "echo [REDACTED]", "retryable": False, "position": 1}]}
+
+
+def test_a_batch_is_read_by_its_id_and_invalid_fields_are_kept(monkeypatch):
+    seen = []
+
+    def mock(request):
+        seen.append((request.method, request.url.raw_path.decode()))
+        if request.method == "GET":
+            return httpx.Response(200, json={"ok": True, "batch_id": "batch/1", "status": "processing", "files": []})
+        return httpx.Response(422, json={"detail": [{"loc": ["body", "file_ids"], "msg": "repeated fixture-key"}]})
+
+    monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    assert asyncio.run(get_document_batch("batch/1"))["status"] == "processing"
+    assert seen == [("GET", "/api/memory/document/batches/batch%2F1")]
+    with pytest.raises(MemoryError) as exc:
+        asyncio.run(document_upload(file_ids=["file_1", "file_1"]))
+    assert exc.value.details == {"errors": [{"loc": ["body", "file_ids"], "msg": "repeated [REDACTED]"}]}

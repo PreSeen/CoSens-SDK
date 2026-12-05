@@ -9,6 +9,7 @@ export {
   getMemory,
   uploadFile,
   documentUpload,
+  getDocumentBatch,
 } from './memory.js';
 export type {
   MemoryIngest,
@@ -19,4 +20,5 @@ export type {
   EpisodeSource,
   DocumentUpload,
   DocumentUploadResult,
+  DocumentBatch,
 } from './memory.js';

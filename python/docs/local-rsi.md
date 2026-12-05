@@ -349,6 +349,7 @@ execution = client.execution_get(retry["execution_id"])
 | `memoryIngest` | `memory_ingest` | `content`（字符串）、`requestKey` / `request_key`（1–256 字符） | `sourceKind` / `source_kind`（默认 `"decision"`）、`durable`（布尔值，默认 `true`）、`sourceId` / `source_id`（非空字符串）、`expectedRevision` / `expected_revision`（非负整数） | `POST /memory/ingest` |
 | `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/v1/files` |
 | `documentUpload` | `document_upload` | `fileIds` / `file_ids`（文件 ID 数组） | `threadId` / `thread_id`、`source`、`scope`（`personal` 默认、`company`、`team:<team_id>`）、`mode`（`auto` 默认、`event`、`semantic`、`graph`）、`distill`（`auto` 默认、`true`、`false`；`true` 不能与 `mode=event` 同用）、`summary`、`background`、`createdAt` / `created_at`（带时区的 ISO 8601）、`waitSeconds` / `wait_seconds`（0–3600，默认 0；经网关请用 0 或较短的值，见下文） | `POST /memory/document/upload` |
+| `getDocumentBatch` | `get_document_batch` | `batchId` / `batch_id`（上传返回的批次 ID） | 无 | `GET /memory/document/batches/{batch_id}` |
 | `getMemoryItems` | `get_memory_items` | 无 | `limit`（整数，默认 200，范围 1–500） | `GET /memory/items` |
 | `getMemoryJob` | `get_memory_job` | `jobId` / `job_id`（任务 ID） | 无 | `GET /memory/jobs/{job_id}` |
 | `getMemoryExperience` | `get_memory_experience` | `experienceId` / `experience_id`（经验 ID） | `revision`（版本号） | `GET /memory/experiences/{experience_id}` |
@@ -358,20 +359,22 @@ execution = client.execution_get(retry["execution_id"])
 
 文档上传分两步。先用 `uploadFile` / `upload_file` 把文件存入 CoSens 文件服务（单个文件上限 100 MiB），再把返回的 `file_id` 交给 `documentUpload` / `document_upload`。上传 zip 时传 `unpack`，返回 `files`（每个解包文件一个 `file_id`）和 `skipped`；未解包的 zip 不能作为文档。两步使用同一个 API Key 和 Virtual User。文件服务默认地址是 `https://api.cosens.ai`；在 `uploadFile` / `upload_file` 上，`baseUrl` / `base_url` 指文件服务地址。`documentUpload` / `document_upload` 返回 `batch_id`、逐文件的 `files` 和被拒的 `rejected`。全部文件被拒时抛出 `MemoryError`，`details.rejected` / `details["rejected"]` 列出每个文件的 `error`（`code`、`message`、`retryable`）。
 
-受理不等于处理完成：`files` 里的条目可能是 `status="failed"`，只有 `recall_ready` 为 `true` 才确认可检索。`wait_seconds` 的服务端上限是 3600，但网关按自己的时限结束请求（默认网关最长 60 秒，含受理文件的时间），被结束的请求拿不到响应和 `batch_id`，而文件可能已经受理。经网关请用 0，确需等待时只设较短的值。请求被结束后，可用同样的 `file_ids`、`wait_seconds=0` 重新提交；内容完全相同的文件复用已有文档。
+受理不等于处理完成：`files` 里的条目可能是 `status="failed"`，只有 `recall_ready` 为 `true` 才确认可检索。`wait_seconds` 的服务端上限是 3600，但网关按自己的时限结束请求（默认网关最长 60 秒，含受理文件的时间），被结束的请求拿不到响应和 `batch_id`，而文件可能已经受理。经网关请用 0，确需等待时只设较短的值。结果用返回的 `batch_id` 查询：`getDocumentBatch` / `get_document_batch` 返回批次 `status` 和逐文件状态。请求被结束而拿不到响应时，用同一个 API Key 和 Virtual User 重新提交原请求：`file_ids`、`scope`、`mode`、`distill` 等参数保持不变，只把 `wait_seconds` 改为 0；目标范围和处理参数相同、内容完全相同的文件复用已有文档。
 
 ```ts
-import { uploadFile, documentUpload } from 'cosens-sdk/memory';
+import { uploadFile, documentUpload, getDocumentBatch } from 'cosens-sdk/memory';
 
 const { file_id } = await uploadFile({ path: './report.pdf' });
-await documentUpload({ fileIds: [file_id] });
+const batch = await documentUpload({ fileIds: [file_id] });
+const status = await getDocumentBatch(batch.batch_id);
 ```
 
 ```python
-from cosens.memory import upload_file, document_upload
+from cosens.memory import upload_file, document_upload, get_document_batch
 
 stored = await upload_file(path="./report.pdf")
-await document_upload(file_ids=[stored["file_id"]])
+batch = await document_upload(file_ids=[stored["file_id"]])
+status = await get_document_batch(batch["batch_id"])
 ```
 
 ```ts

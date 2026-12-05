@@ -12,7 +12,7 @@ import {
   getMemoryExperience,
   getMemory,
   uploadFile,
-  documentUpload,
+  documentUpload, getDocumentBatch,
 } from '../src/index.js';
 
 function useFixtureKey(t: import('node:test').TestContext) {
@@ -328,6 +328,24 @@ test('error details redact a key that JSON would escape', async (t) => {
   await assert.rejects(documentUpload({ fileIds: ['file_1'], apiKey, baseUrl: 'https://files.example/root' }), (error: unknown) => {
     assert.ok(error instanceof MemoryError);
     assert.deepEqual(error.details, { '[REDACTED]': [{ message: 'echo [REDACTED]', retryable: false, position: 1 }] });
+    return true;
+  });
+});
+
+test('a batch is read by its id and invalid fields are kept', async (t) => {
+  useFixtureKey(t);
+  const seen: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
+    seen.push(`${init?.method} ${url}`);
+    return init?.method === 'GET'
+      ? Response.json({ ok: true, batch_id: 'batch/1', status: 'processing', files: [] })
+      : Response.json({ detail: [{ loc: ['body', 'file_ids'], msg: 'repeated fixture-key' }] }, { status: 422 });
+  });
+  assert.equal((await getDocumentBatch('batch/1')).status, 'processing');
+  assert.deepEqual(seen, ['GET https://rsi.cosens.ai/api/memory/document/batches/batch%2F1']);
+  await assert.rejects(documentUpload({ fileIds: ['file_1', 'file_1'] }), (error: unknown) => {
+    assert.ok(error instanceof MemoryError);
+    assert.deepEqual(error.details, { errors: [{ loc: ['body', 'file_ids'], msg: 'repeated [REDACTED]' }] });
     return true;
   });
 });

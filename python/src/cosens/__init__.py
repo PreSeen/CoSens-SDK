@@ -3,6 +3,7 @@
 from .memory import (
     MemoryError,
     document_upload,
+    get_document_batch,
     get_memory,
     get_memory_experience,
     get_memory_items,
@@ -15,6 +16,7 @@ from .memory import (
 __all__ = [
     "MemoryError",
     "document_upload",
+    "get_document_batch",
     "get_memory",
     "get_memory_experience",
     "get_memory_items",
