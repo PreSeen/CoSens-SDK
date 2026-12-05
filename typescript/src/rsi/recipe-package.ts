@@ -93,6 +93,18 @@ function readUInt64(data: Buffer, offset: number): number {
 
 type CentralDirectory = { count: number; size: number; offset: number; end: number };
 
+const zip64Record = Buffer.from('PK\x06\x06', 'latin1');
+
+/** Where a ZIP64 end record that ends at the locator starts, found by its signature and stated length. */
+function longerZip64Record(data: Buffer, locator: number): number | undefined {
+  for (let at = locator - 57; at >= 0; at--) {
+    at = data.lastIndexOf(zip64Record, at);
+    if (at < 0) break;
+    if (data.readBigUInt64LE(at + 4) === BigInt(locator - at - 12)) return at;
+  }
+  return undefined;
+}
+
 /**
  * What the end record at `end` says about the central directory, or the ZIP64 records in front of it when the
  * archive has them. The directory stops where those records start. Returns nothing for records that disagree.
@@ -107,10 +119,12 @@ function centralDirectory(data: Buffer, end: number): CentralDirectory | undefin
   let record = locator - 56;
   if (record < 0 || data.readUInt32LE(locator) !== 0x07064b50) return classic();
   // The ZIP64 record ends where its locator starts. One with an extensible data sector is longer than usual and
-  // starts where the locator says; behind other bytes that place is stale, and only the usual length is found.
+  // starts where the locator says, unless other bytes in front of the archive make that place stale.
   const stated = readUInt64(data, locator + 8);
-  if (stated < record && data.readUInt32LE(stated) === 0x06064b50) record = stated;
-  if (data.readUInt32LE(record) !== 0x06064b50) return classic();
+  const recordAt = (at: number) => data.readUInt32LE(at) === zip64Record.readUInt32LE(0);
+  if (stated < record && recordAt(stated)) record = stated;
+  else if (!recordAt(record)) record = longerZip64Record(data, locator) ?? record;
+  if (!recordAt(record)) return classic();
   const found = {
     count: readUInt64(data, record + 32), size: readUInt64(data, record + 40),
     offset: readUInt64(data, record + 48), end: record,

@@ -766,6 +766,8 @@ const originals: Record<string, [Uint8Array, Record<string, string>]> = {
   'a ZIP64 archive from Python': [pythonZip64, zip64Files],
   'a ZIP64 archive behind other bytes': [Buffer.concat([Buffer.from('#!/bin/sh\n'), pythonZip64]), zip64Files],
   'a ZIP64 archive with a longer end record': [withExtensibleData(pythonZip64, Buffer.from('EXTR')), zip64Files],
+  'a ZIP64 archive with a longer end record behind other bytes': [
+    Buffer.concat([Buffer.from('#!/bin/sh\n'), withExtensibleData(pythonZip64, Buffer.from('EXTR'))]), zip64Files],
 };
 
 test('local execution installs a stored package just under the ZIP limit', async (t) => {
