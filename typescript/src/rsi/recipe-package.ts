@@ -102,11 +102,15 @@ function centralDirectory(data: Buffer, end: number): CentralDirectory | undefin
   const counts = [data.readUInt16LE(end + 8), data.readUInt16LE(end + 10)];
   const size = data.readUInt32LE(end + 12);
   const offset = data.readUInt32LE(end + 16);
+  const classic = () => disks[0] || disks[1] || counts[0] !== counts[1] ? undefined : { count: counts[1], size, offset, end };
   const locator = end - 20;
-  const record = locator - 56;
-  if (record < 0 || data.readUInt32LE(locator) !== 0x07064b50 || data.readUInt32LE(record) !== 0x06064b50) {
-    return disks[0] || disks[1] || counts[0] !== counts[1] ? undefined : { count: counts[1], size, offset, end };
-  }
+  let record = locator - 56;
+  if (record < 0 || data.readUInt32LE(locator) !== 0x07064b50) return classic();
+  // The ZIP64 record ends where its locator starts. One with an extensible data sector is longer than usual and
+  // starts where the locator says; behind other bytes that place is stale, and only the usual length is found.
+  const stated = readUInt64(data, locator + 8);
+  if (stated < record && data.readUInt32LE(stated) === 0x06064b50) record = stated;
+  if (data.readUInt32LE(record) !== 0x06064b50) return classic();
   const found = {
     count: readUInt64(data, record + 32), size: readUInt64(data, record + 40),
     offset: readUInt64(data, record + 48), end: record,
@@ -114,7 +118,7 @@ function centralDirectory(data: Buffer, end: number): CentralDirectory | undefin
   // The classic record repeats each value, or leaves all ones to say it is only in the ZIP64 record.
   const agrees = (value: number, full: number, ones: number) => value === ones || value === full;
   if (data.readUInt32LE(locator + 4) !== 0 || data.readUInt32LE(locator + 16) > 1 ||
-      readUInt64(data, locator + 8) !== found.offset + found.size || readUInt64(data, record + 4) !== 44 ||
+      stated !== found.offset + found.size || readUInt64(data, record + 4) !== locator - record - 12 ||
       data.readUInt32LE(record + 16) !== 0 || data.readUInt32LE(record + 20) !== 0 ||
       readUInt64(data, record + 24) !== found.count || !disks.every((disk) => agrees(disk, 0, 0xffff)) ||
       !counts.every((count) => agrees(count, found.count, 0xffff)) ||

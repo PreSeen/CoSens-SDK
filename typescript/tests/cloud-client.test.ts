@@ -685,6 +685,14 @@ const pythonZip64 = Buffer.from( // Python zipfile past its ZIP64 limit: sizes a
   'AJ4AAADNAAAAAAA=', 'base64');
 const zip64Files = { 'RECIPE.md': originalEntry, 'notes.txt': 'kept' };
 
+// The ZIP64 end record may carry an extensible data sector, which makes it longer than usual.
+function withExtensibleData(archive: Buffer, sector: Buffer) {
+  const locator = archive.length - 22 - 20;
+  const data = Buffer.concat([archive.subarray(0, locator), sector, archive.subarray(locator)]);
+  data.writeBigUInt64LE(BigInt(44 + sector.length), locator - 56 + 4);
+  return data;
+}
+
 function installedFiles(directory: string) {
   return Object.fromEntries((readdirSync(directory, { recursive: true }) as string[])
     .filter((path) => statSync(join(directory, path)).isFile())
@@ -757,6 +765,7 @@ const originals: Record<string, [Uint8Array, Record<string, string>]> = {
   'a ZIP64 archive from Info-ZIP': [infoZip64, zip64Files],
   'a ZIP64 archive from Python': [pythonZip64, zip64Files],
   'a ZIP64 archive behind other bytes': [Buffer.concat([Buffer.from('#!/bin/sh\n'), pythonZip64]), zip64Files],
+  'a ZIP64 archive with a longer end record': [withExtensibleData(pythonZip64, Buffer.from('EXTR')), zip64Files],
 };
 
 test('local execution installs a stored package just under the ZIP limit', async (t) => {
@@ -795,6 +804,8 @@ test('ZIP64 records are held to the same limits and must agree', () => {
       data.writeBigUInt64LE(257n, record + 32);
       data.writeUInt32LE(0xffffffff, data.length - 22 + 8);
     }), /exceeds 256 entries/],
+    // The ZIP64 record states another length than it has.
+    [changed((data, record) => data.writeBigUInt64LE(48n, record + 4)), /invalid central directory/],
     // The two end records disagree.
     [changed((data) => data.writeUInt16LE(1, data.length - 22 + 10)), /invalid central directory/],
     // A directory size no archive can hold.
