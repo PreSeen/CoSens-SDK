@@ -56,7 +56,8 @@ def _setup(tmp_path, monkeypatch, *, shared_headers=True, rsi_base_url=None, reg
 
 
 def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published="published", sha256=None,
-           authorization="Bearer fixture-cloud-token", metadata_barrier=None, host="rsi.example", mount="/api/rsi"):
+           authorization="Bearer fixture-cloud-token", metadata_barrier=None, host="rsi.example", mount="/api/rsi",
+           content=None):
     calls = []
     signed = f"https://objects.example/{selected}.zip?signature=fixture"
 
@@ -91,6 +92,7 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
                 "selected_version": {
                     "id": selected, "object_id": RECIPE, "publication_state": published,
                     "package_sha256": sha256 or hashlib.sha256(archive).hexdigest(),
+                    **({} if content is None else {"content": content}),
                 },
             })
         pytest.fail(f"Unexpected Recipe request: {request.method} {request.url.path}")
@@ -406,9 +408,65 @@ def test_bootstrap_installs_published_originals_byte_for_byte(tmp_path, monkeypa
     assert read_recipe_package(build_recipe_package(directory)) == expected
 
 
+BODY = b"# Month end\n\nCheck the ledger.\n"
+CATALOG = {"name": 'Month "end": \u00fcber', "description": "Close the month\nbefore reporting", "instructions": "x"}
+HEADER = ('---\nname: "Month \\"end\\": \u00fcber"\ndescription: "Close the month\\nbefore reporting"\n---\n\n').encode()
+PARTIAL = b"---\nname: Only a name\n---\n\nCheck the ledger.\n"
+HEADERLESS = {
+    "markdown": (BODY, {"RECIPE.md": HEADER + BODY}),
+    "markdown-with-bom": (b"\xef\xbb\xbf" + BODY, {"RECIPE.md": HEADER + BODY}),
+    "header-without-description": (PARTIAL, {"RECIPE.md": HEADER + PARTIAL}),
+    "zip-without-manifest": (
+        _zip({"RECIPE.md": BODY, "notes.txt": b"kept"}), {"RECIPE.md": HEADER + BODY, "notes.txt": b"kept"}),
+    "zip-in-one-directory": (_zip({"review/RECIPE.md": BODY}), {"RECIPE.md": HEADER + BODY}),
+}
+
+
+@pytest.mark.parametrize("kind", HEADERLESS)
+def test_an_original_without_a_header_gets_one_from_the_catalog_in_the_installed_copy(tmp_path, monkeypatch, kind):
+    archive, expected = HEADERLESS[kind]
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, archive, content=CATALOG)
+    created = client.execution_create(**request)
+    recipe = client.recipe_get(RECIPE, version=VERSION)
+    directory = client.data_dir / recipe["storage_path"] / VERSION
+    assert _installed(directory) == expected
+    assert recipe["selected_version"]["content"]["name"] == CATALOG["name"]
+    assert recipe["selected_version"]["content"]["description"] == CATALOG["description"]
+    # The digest recorded for the base is the one of the original, and the installed copy is found again.
+    store = client._queue.store
+    assert recipe["selected_version"]["provenance"]["package_sha256"] == hashlib.sha256(archive).hexdigest()
+    assert client.execution_create(**{**request, "idempotency_key": "again"})["id"] != created["id"]
+    with store.connect() as conn:
+        saved = store.get_in(conn, RECIPE, "recipe")
+    assert install_recipe_version_files(
+        store, saved, VERSION, archive, display=(CATALOG["name"], CATALOG["description"])) == directory
+    assert read_recipe_package(build_recipe_package(directory)) == expected
+
+
+def test_a_header_the_catalog_cannot_fill_takes_the_cloud_defaults(tmp_path, monkeypatch):
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, BODY)
+    client.execution_create(**request)
+    recipe = client.recipe_get(RECIPE, version=VERSION)
+    assert _installed(client.data_dir / recipe["storage_path"] / VERSION) == {
+        "RECIPE.md": b'---\nname: "Recipe"\ndescription: "Imported Recipe"\n---\n\n' + BODY}
+
+
+def test_a_header_that_would_not_fit_the_entrypoint_is_refused(tmp_path, monkeypatch):
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    _cloud(monkeypatch, b"x" * (4 << 20), content=CATALOG)
+    with pytest.raises(ValueError, match="exceeds"):
+        client.execution_create(**request)
+    assert client.execution_list() == [] and client.recipe_list() == []
+
+
 @pytest.mark.parametrize(("archive", "reason"), [
-    (b"# Month end\n\nCheck the ledger.\n", "frontmatter"),
-    (_zip({"review/RECIPE.md": b"Check the ledger.\n"}), "frontmatter"),
+    # A package that carries a manifest.json is held to its own RECIPE.md, as in the cloud.
+    (_zip({"RECIPE.md": BODY, "manifest.json": json.dumps({"entrypoint": "RECIPE.md", "files": ["RECIPE.md"]})}),
+     "frontmatter"),
+    (_described_bundle({"RECIPE.md": BODY}), "frontmatter"),
+    (b"\xff\xfe not text", "UTF-8"),
     (_zip({"review/RECIPE.md": ENTRY, "other/notes.txt": b""}), "RECIPE.md"),
     (_described_bundle({"RECIPE.md": ENTRY, "scripts/check.py": b"print(1)\n"}, sha256="sha256:" + "0" * 64),
      "manifest.json"),

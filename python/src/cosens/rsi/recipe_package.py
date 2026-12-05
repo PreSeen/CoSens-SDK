@@ -94,12 +94,34 @@ def _unique_manifest_keys(pairs):
     return data
 
 
-def _validate_entrypoint(content: bytes) -> None:
+def _read_header(content: bytes) -> dict:
     # The existing Markdown reader applies the same frontmatter rules as the service.
     with TemporaryDirectory(prefix="cosens-recipe-") as directory:
         path = Path(directory) / ENTRYPOINT
         path.write_bytes(content)
-        metadata, _ = read_recipe_file(path)
+        return read_recipe_file(path)[0]
+
+
+def _with_header(content: bytes, name, description) -> bytes:
+    """RECIPE.md as the cloud reads an older original that has no usable name and description header."""
+    try:
+        _read_header(content)
+        return content
+    except ValueError:
+        pass
+    try:
+        body = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return content  # Refused when the entrypoint is validated.
+    title = json.dumps(name or "Recipe", ensure_ascii=False)
+    summary = json.dumps(description or name or "Imported Recipe", ensure_ascii=False)
+    content = f"---\nname: {title}\ndescription: {summary}\n---\n\n{body}".encode("utf-8")
+    _check_size(len(content), len(content))
+    return content
+
+
+def _validate_entrypoint(content: bytes) -> None:
+    metadata = _read_header(content)
     if len(metadata["name"]) > 160 or len(metadata["description"]) > 8000:
         raise ValueError("Recipe name must be at most 160 characters and description at most 8000")
 
@@ -182,17 +204,21 @@ def _check_version_files(files: dict[str, bytes]) -> None:
     _next_manifest(files)
 
 
-def read_published_recipe(data: bytes) -> dict[str, bytes]:
-    """Return the files to install from a downloaded cloud Recipe, byte for byte.
+def read_published_recipe(data: bytes, display: tuple[str | None, str | None] | None = None) -> dict[str, bytes]:
+    """Return the files to install from a downloaded cloud Recipe.
 
     The cloud also serves originals older than this package format: a Markdown file, a ZIP without a manifest,
-    possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
-    RECIPE.md still needs its own name and description header.
+    possibly inside one directory, and a ZIP whose manifest describes each file. Files are returned byte for byte,
+    with one exception the cloud makes too: when a Markdown or manifest-less original has no name and description
+    header in RECIPE.md, one is added from ``display``, the version's name and description. Only the installed
+    copy differs; the published original and its digest stay as they are.
     """
+    older = False
     if not data.startswith(_ZIP_SIGNATURES) and not is_zipfile(io.BytesIO(data)):  # A ZIP may follow other bytes.
         if len(data) > MAX_FILE_BYTES:
             raise ValueError(f"Recipe file exceeds {MAX_FILE_BYTES} bytes")
         files = {ENTRYPOINT: data}
+        older = True
     else:
         files = _unzip(data)
         if MANIFEST in files:
@@ -201,12 +227,16 @@ def read_published_recipe(data: bytes) -> dict[str, bytes]:
                 _check_entry_manifest(manifest, files)
             else:
                 _check_file_list(manifest, files)
-        elif ENTRYPOINT not in files:
-            roots = {path.split("/", 1)[0] for path in files}
-            prefix = f"{roots.pop()}/" if len(roots) == 1 else ""
-            files = {path.removeprefix(prefix): content for path, content in files.items()}
+        else:
+            older = True
+            if ENTRYPOINT not in files:
+                roots = {path.split("/", 1)[0] for path in files}
+                prefix = f"{roots.pop()}/" if len(roots) == 1 else ""
+                files = {path.removeprefix(prefix): content for path, content in files.items()}
         if ENTRYPOINT not in files:
             raise ValueError(f"Recipe ZIP requires {ENTRYPOINT}")
+    if older and display is not None:
+        files[ENTRYPOINT] = _with_header(files[ENTRYPOINT], *display)
     _check_version_files(files)
     _validate_entrypoint(files[ENTRYPOINT])
     return files

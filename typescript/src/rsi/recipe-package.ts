@@ -150,7 +150,8 @@ function readRegularEntries(bytes: Uint8Array): Map<string, Uint8Array> {
   return files;
 }
 
-function validateEntrypoint(bytes: Uint8Array): void {
+/** The name and description RECIPE.md declares for itself, by the same frontmatter rules as the service. */
+function readHeader(bytes: Uint8Array): { name: string; description: string } {
   let markdown: string;
   try {
     markdown = utf8.decode(bytes);
@@ -173,9 +174,38 @@ function validateEntrypoint(bytes: Uint8Array): void {
   if (!parsed.success) {
     return invalid('Recipe frontmatter requires nonempty string fields name and description');
   }
-  if (Array.from(parsed.data.name).length > 160 || Array.from(parsed.data.description).length > 8000) {
+  return parsed.data;
+}
+
+function validateEntrypoint(bytes: Uint8Array): void {
+  const { name, description } = readHeader(bytes);
+  if (Array.from(name).length > 160 || Array.from(description).length > 8000) {
     invalid('Recipe name must be at most 160 characters and description at most 8000');
   }
+}
+
+/** The name and description a cloud version carries outside its published bytes. */
+export type RecipeDisplay = { name?: string; description?: string };
+
+/** RECIPE.md as the cloud reads an older original that has no usable name and description header. */
+function withHeader(content: Uint8Array, { name, description }: RecipeDisplay): Uint8Array {
+  try {
+    readHeader(content);
+    return content;
+  } catch (error) {
+    if (!(error instanceof RSIError)) throw error;
+  }
+  let body: string;
+  try {
+    body = new TextDecoder('utf-8', { fatal: true }).decode(content); // Drops a byte order mark, as the cloud does.
+  } catch {
+    return content; // Refused when the entrypoint is validated.
+  }
+  const title = JSON.stringify(name || 'Recipe');
+  const summary = JSON.stringify(description || name || 'Imported Recipe');
+  const headed = Buffer.from(`---\nname: ${title}\ndescription: ${summary}\n---\n\n${body}`);
+  checkSize(headed.length, headed.length);
+  return headed;
 }
 
 function unzip(bytes: Uint8Array): Map<string, Uint8Array> {
@@ -258,13 +288,6 @@ export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
   return files;
 }
 
-/**
- * The files to install from a downloaded cloud Recipe, byte for byte.
- *
- * The cloud also serves originals older than this package format: a Markdown file, a ZIP without a manifest,
- * possibly inside one directory, and a ZIP whose manifest describes each file. Nothing is rewritten, so
- * RECIPE.md still needs its own name and description header.
- */
 type Directories = Map<string, [string, Directories]>;
 
 /**
@@ -300,14 +323,25 @@ function withoutPrefix(bytes: Uint8Array): Uint8Array {
   return prefix > 0 ? bytes.subarray(prefix) : bytes;
 }
 
-export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> {
+/**
+ * The files to install from a downloaded cloud Recipe.
+ *
+ * The cloud also serves originals older than this package format: a Markdown file, a ZIP without a manifest,
+ * possibly inside one directory, and a ZIP whose manifest describes each file. Files are returned byte for byte,
+ * with one exception the cloud makes too: when a Markdown or manifest-less original has no name and description
+ * header in RECIPE.md, one is added from `display`, the version's name and description. Only the installed copy
+ * differs; the published original and its digest stay as they are.
+ */
+export function readPublishedRecipe(bytes: Uint8Array, display?: RecipeDisplay): Map<string, Uint8Array> {
   const signature = bytes.byteLength < 4 ? 0 : Buffer.from(bytes.buffer, bytes.byteOffset, 4).readUInt32LE(0);
   let files: Map<string, Uint8Array>;
+  let older = false;
   const archive = ZIP_SIGNATURES.includes(signature) ||
     centralDirectoryEnd(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) >= 0; // A ZIP may follow other bytes.
   if (!archive) {
     if (bytes.byteLength > MAX_FILE_BYTES) invalid('Recipe file exceeds 4 MiB');
     files = new Map([[ENTRYPOINT, bytes]]);
+    older = true;
   } else {
     if (bytes.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
     files = unzip(withoutPrefix(bytes));
@@ -317,15 +351,19 @@ export function readPublishedRecipe(bytes: Uint8Array): Map<string, Uint8Array> 
       const parsed = readManifest(manifest);
       if ('entries' in parsed) checkEntryManifest(parsed, files);
       else checkFileList(parsed, files);
-    } else if (!files.has(ENTRYPOINT)) {
-      const roots = new Set([...files.keys()].map((path) => path.split('/', 1)[0]));
-      const prefix = roots.size === 1 ? [...roots][0] + '/' : '';
-      files = new Map([...files].map(([path, content]) =>
-        [path.startsWith(prefix) ? path.slice(prefix.length) : path, content]));
+    } else {
+      older = true;
+      if (!files.has(ENTRYPOINT)) {
+        const roots = new Set([...files.keys()].map((path) => path.split('/', 1)[0]));
+        const prefix = roots.size === 1 ? [...roots][0] + '/' : '';
+        files = new Map([...files].map(([path, content]) =>
+          [path.startsWith(prefix) ? path.slice(prefix.length) : path, content]));
+      }
     }
   }
-  const entrypoint = files.get(ENTRYPOINT);
+  let entrypoint = files.get(ENTRYPOINT);
   if (!entrypoint) return invalid('Recipe ZIP requires RECIPE.md');
+  if (older && display) files.set(ENTRYPOINT, entrypoint = withHeader(entrypoint, display));
   checkVersionFiles(files);
   validateEntrypoint(entrypoint);
   return files;

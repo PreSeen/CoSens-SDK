@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,10 +36,11 @@ def _version_path(store, recipe, version_id):
     return directory
 
 
-def install_recipe_version_files(store, recipe, version_id, archive, *, staged=None):
+def install_recipe_version_files(store, recipe, version_id, archive, *, staged=None, display=None):
     directory = _version_path(store, recipe, version_id)
+    read = partial(read_published_recipe, display=display)
     if directory.exists():
-        assert_recipe_package_matches(directory, archive, read_published_recipe)
+        assert_recipe_package_matches(directory, archive, read)
     else:
         directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if staged is not None:
@@ -46,7 +48,7 @@ def install_recipe_version_files(store, recipe, version_id, archive, *, staged=N
         else:
             with TemporaryDirectory(dir=directory.parent) as temporary:
                 package = Path(temporary) / "version"
-                stage_recipe_package_files(package, read_published_recipe(archive))
+                stage_recipe_package_files(package, read(archive))
                 package.rename(directory)
     return directory
 
@@ -99,11 +101,16 @@ def _download_active(cloud, recipe_id, version_id):
     archive = cloud._download_recipe_zip(signed_url)
     if hashlib.sha256(archive).hexdigest() != sha256:
         raise Conflict("cloud Recipe ZIP SHA-256 does not match the selected version")
-    return selected_id, archive, sha256
+    content = selected.get("content")
+    content = content if isinstance(content, dict) else {}
+    display = tuple(
+        value if isinstance(value, str) else None for value in (content.get("name"), content.get("description"))
+    )
+    return selected_id, archive, sha256, display
 
 
-def _install(store, recipe_id, version_id, archive, sha256, destination):
-    files = read_published_recipe(archive)
+def _install(store, recipe_id, version_id, archive, sha256, display, destination):
+    files = read_published_recipe(archive, display)
     with TemporaryDirectory(prefix="recipe-bootstrap-", dir=store.root) as temporary:
         staged = Path(temporary) / "version"
         staged.mkdir(mode=0o700)
@@ -126,13 +133,13 @@ def _install(store, recipe_id, version_id, archive, sha256, destination):
                 cached = journal_entry(conn, BOOTSTRAP, version_id) or journal_entry(conn, RECEIPT, version_id)
                 if existing["recipe_id"] != recipe_id or not cached or cached[0].get("zip_sha256") != sha256:
                     raise Conflict("cloud Recipe version conflicts with a local version")
-                install_recipe_version_files(store, recipe, version_id, archive, staged=staged)
+                install_recipe_version_files(store, recipe, version_id, archive, staged=staged, display=display)
                 return _pinned(store, conn, recipe, version_id)
             require_unclaimed_upload_target(conn, recipe_id)
             if recipe is None:
                 recipe = store.insert(conn, "recipe", {"id": recipe_id, "name": content["name"], "active_version_id": None})
                 store.remember(conn, IDENTITY, recipe_id, destination, {})
-            install_recipe_version_files(store, recipe, version_id, archive, staged=staged)
+            install_recipe_version_files(store, recipe, version_id, archive, staged=staged, display=display)
             store.append_version(
                 conn, recipe, content, recipe_markdown=markdown, version_id=version_id,
                 provenance={"source": "cloud", "package_sha256": sha256},
@@ -186,7 +193,7 @@ def resolve_base(store, base, cloud_factory):
     cloud = cloud_factory()
     try:
         destination = cloud._recipe_upload_destination()
-        version_id, archive, sha256 = _download_active(cloud, recipe_id, requested)
+        downloaded = _download_active(cloud, recipe_id, requested)
     finally:
         cloud.close()
-    return _install(store, recipe_id, version_id, archive, sha256, destination)
+    return _install(store, recipe_id, *downloaded, destination)
