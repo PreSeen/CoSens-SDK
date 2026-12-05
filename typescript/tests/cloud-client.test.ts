@@ -736,6 +736,22 @@ const originals: Record<string, [Uint8Array, Record<string, string>]> = {
   ],
 };
 
+test('local execution installs a stored package just under the ZIP limit', async (t) => {
+  // These bytes do not compress, so packaging them again would exceed 8 MiB. What was published still installs.
+  const files = {
+    'RECIPE.md': strToU8(originalEntry),
+    'data/a': randomBytes((4 << 20) - 300),
+    'data/b': randomBytes((4 << 20) - 300 - Buffer.byteLength(originalEntry)),
+  };
+  const manifest = strToU8(JSON.stringify({ entrypoint: 'RECIPE.md', files: Object.keys(files) }));
+  await bootstrapOriginal(t, zipSync({ ...files, 'manifest.json': manifest }, { level: 0 }), async (client, create) => {
+    await create();
+    const recipe = await client.recipe_get('recipe_original', 'version_original');
+    const installed = join(client.data_dir, recipe.storage_path, 'version_original', 'data/b');
+    assert.deepEqual(readFileSync(installed), files['data/b']);
+  });
+});
+
 for (const [kind, [archive, expected]] of Object.entries(originals)) {
   test(`local execution installs ${kind} byte for byte`, async (t) => {
     await bootstrapOriginal(t, archive, async (client, create) => {
@@ -780,14 +796,6 @@ const refused: Record<string, [Uint8Array, RegExp]> = {
       ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`data/${index}`, new Uint8Array(4 << 20)])),
       'data/rest': new Uint8Array((4 << 20) - Buffer.byteLength(originalEntry)),
     }), /unpacked contents exceed/,
-  ],
-  // Under 8 MiB as stored, over it once packaged again: these bytes do not compress.
-  'contents that do not fit a ZIP again': [
-    zipSync({
-      'RECIPE.md': strToU8(originalEntry),
-      'data/a': randomBytes((4 << 20) - 300),
-      'data/b': randomBytes((4 << 20) - 300 - Buffer.byteLength(originalEntry)),
-    }, { level: 0 }), /ZIP exceeds 8 MiB/,
   ],
   'a described bundle naming one field twice': [
     describedBundle({ 'RECIPE.md': originalEntry, 'scripts/check.py': 'print(1)\n' }, undefined, 'size_bytes'),

@@ -268,8 +268,8 @@ export function readRecipePackage(bytes: Uint8Array): Map<string, Uint8Array> {
 type Directories = Map<string, [string, Directories]>;
 
 /**
- * The installed version is read and packaged again later, so it must fit what that does: every directory is a
- * path of its own, and the next package adds its manifest.json within the same limits.
+ * The installed version is read again later: every directory is a path of its own, and the next package's
+ * manifest.json takes a path, an entry and part of the unpacked size.
  */
 function checkVersionFiles(files: Map<string, Uint8Array>): void {
   if (files.size >= MAX_ENTRIES) invalid('Recipe ZIP exceeds 256 entries');
@@ -288,7 +288,7 @@ function checkVersionFiles(files: Map<string, Uint8Array>): void {
       node = entry[1];
     }
   }
-  packageFiles(files);
+  nextManifest(files);
 }
 
 /** The bytes without anything in front of the ZIP that its own offsets do not count. */
@@ -460,38 +460,38 @@ export function assertStagedRecipePackageFiles(directory: string, files: Map<str
   }
 }
 
-/** The deterministic ZIP of these files and their manifest. */
-function packageFiles(files: Map<string, Uint8Array>): Uint8Array {
+/** The manifest.json that packaging these files adds, checked against the unpacked limits. */
+function nextManifest(files: Map<string, Uint8Array>): Uint8Array {
   const manifest = new TextEncoder().encode(JSON.stringify({
     entrypoint: ENTRYPOINT,
     files: [...files.keys()].sort(),
   }));
   checkSize(manifest.length, manifest.length + [...files.values()].reduce((sum, file) => sum + file.length, 0));
-  const entries = new Map(files).set(MANIFEST, manifest);
+  return manifest;
+}
+
+export function buildRecipePackage(directory: string): Uint8Array {
+  const files = readDirectory(directory);
+  validateEntrypoint(files.get(ENTRYPOINT)!);
+  files.set(MANIFEST, nextManifest(files));
 
   const chunks: Uint8Array[] = [];
   const zip = new Zip((error, chunk) => {
     if (error) throw error;
     chunks.push(chunk);
   });
-  for (const name of [...entries.keys()].sort()) {
+  for (const name of [...files.keys()].sort()) {
     const entry = new ZipDeflate(name, { level: 6 });
     entry.mtime = new Date(1980, 0, 1);
     entry.os = 3;
     entry.attrs = 0o100644 << 16;
     zip.add(entry);
-    entry.push(entries.get(name)!, true);
+    entry.push(files.get(name)!, true);
   }
   zip.end();
   const data = Buffer.concat(chunks);
   if (data.byteLength > MAX_ZIP_BYTES) invalid('Recipe ZIP exceeds 8 MiB');
   return data;
-}
-
-export function buildRecipePackage(directory: string): Uint8Array {
-  const files = readDirectory(directory);
-  validateEntrypoint(files.get(ENTRYPOINT)!);
-  return packageFiles(files);
 }
 
 export function assertRecipePackageMatches(
