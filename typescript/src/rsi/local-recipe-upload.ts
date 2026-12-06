@@ -6,7 +6,6 @@ import {
   createRecipeCloudClient,
   matchesRecipeCloudDestination,
   openRecipeZip,
-  recipeCloudBaseAliases,
   recipeCloudDestination,
   serializeUploadRubrics,
   uploadRecipeZip,
@@ -143,12 +142,12 @@ function assertAvailableTaskUploadKey(store: Store, taskId: string, request: Upl
   if (request.idempotency_key === undefined) return;
   const used = store.db.prepare(`
     SELECT 1 FROM idempotency WHERE scope IN (?,?,?)
-      AND json_extract(request, '$.base_url') IN (SELECT value FROM json_each(?))
+      AND json_extract(request, '$.base_url')=?
       AND json_extract(request, '$.virtual_user_id') IS ?
       AND json_extract(request, '$.idempotency_key')=? AND json_extract(request, '$.task_id') IS NOT ?
     LIMIT 1
   `).get(pendingUploadScope, taskUploadReceiptScope, uploadReceiptScope,
-    encode(recipeCloudBaseAliases(request.base_url)), request.virtual_user_id, request.idempotency_key, taskId);
+    request.base_url, request.virtual_user_id, request.idempotency_key, taskId);
   if (used) fail('conflict', 'idempotency key is already used by another Recipe upload');
 }
 

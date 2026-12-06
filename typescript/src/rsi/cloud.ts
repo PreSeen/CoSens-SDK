@@ -73,8 +73,8 @@ function cloudBase(address: string | undefined, optionName: BaseUrlOption = 'COS
   const base = URL.parse(address);
   if (!base || !['http:', 'https:'].includes(base.protocol) || base.href !== base.origin + base.pathname)
     throw new TypeError(`${optionName} must be an HTTP(S) address without embedded credentials, query or fragment`);
-  const prefix = base.pathname.replace(/\/+$/u, '').replace(/\/(?:api\/rsi|api(?:\/v1)?|v1)$/u, '');
-  base.pathname = prefix + CLOUD_API_PATH;
+  const path = base.pathname.replace(/\/+$/u, '');
+  base.pathname = path.endsWith(CLOUD_API_PATH) ? path : path + CLOUD_API_PATH;
   return base.href;
 }
 
@@ -96,15 +96,8 @@ export function createRecipeCloudClient(
   return new CloudClient(internalOptions, sharedHeaders);
 }
 
-// Older journals used either /v1 or the gateway prefix without a version.
-export function recipeCloudBaseAliases(baseUrl: string) {
-  const mount = baseUrl.slice(0, -CLOUD_API_PATH.length);
-  return [baseUrl, `${mount}/api/v1`, `${mount}/api`, `${mount}/v1`, mount];
-}
-
 export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, current: RecipeCloudDestination) {
-  return recipeCloudBaseAliases(current.base_url).includes(recorded.base_url)
-    && recorded.virtual_user_id === current.virtual_user_id;
+  return recorded.base_url === current.base_url && recorded.virtual_user_id === current.virtual_user_id;
 }
 
 type EvidenceInput = {
@@ -284,8 +277,8 @@ export class CloudClient {
       throw new TypeError(
         'upload exceeds the 10 MiB cloud request limit; send fewer or smaller files, or use local mode',
       );
-    // Accept routes relative to the API and paths carrying the current or legacy prefix.
-    const route = path.replace(/^\/(?:api\/rsi|v1)(?=\/|$)/u, '');
+    // Accept routes relative to the API and paths that carry the /api/rsi mount.
+    const route = path.replace(/^\/api\/rsi(?=\/|$)/u, '');
     const url = new URL(this.#base + route);
     for (const [key, value] of Object.entries(params ?? {}))
       url.searchParams.set(key, value);

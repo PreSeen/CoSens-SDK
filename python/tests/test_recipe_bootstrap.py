@@ -106,14 +106,14 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
     ("CN", None, "friday-rsi-cn.stardust-ai.com"),
     ("CN-dev", None, "friday-memeory-dev.rosettalab.top"),
     ("US", None, "rsi.cosens.ai"),
-    ("CN", "https://rsi.example/api/v1/", "rsi.example"),
+    ("CN", "https://rsi.example/", "rsi.example"),
 ])
 def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(
     tmp_path, monkeypatch, region, rsi_base_url, host,
 ):
     client, request, archive = _setup(tmp_path, monkeypatch, rsi_base_url=rsi_base_url, region=region)
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://ignored.example/api")
-    calls = _cloud(monkeypatch, archive, host=host, mount="/api/v1" if rsi_base_url else "/api/rsi")
+    calls = _cloud(monkeypatch, archive, host=host, mount="/api/rsi")
     created = client.execution_create(**request)
     assert created["recipe_id"] == RECIPE
     assert [(method, selector) for method, _, selector in calls] == [("GET", "active"), ("POST", None), ("GET", None)]
