@@ -21,7 +21,7 @@ const CLOUD_API_PATH = '/api/rsi';
 const CLOUD_GATEWAYS = {
   CN: 'https://friday-rsi-cn.stardust-ai.com',
   'CN-dev': 'https://friday-memeory-dev.rosettalab.top',
-  US: 'https://cosens-rsi.corpintra.cosens.ai',
+  US: 'https://rsi.cosens.ai',
 };
 const REGION_ERROR = 'region must be CN, CN-dev or US';
 export const regionBaseUrl = z.enum(

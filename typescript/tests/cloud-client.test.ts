@@ -152,7 +152,7 @@ test('cloud RSI selects a regional gateway or normalizes its configured address 
   assert.deepEqual(seen, [
     'https://friday-rsi-cn.stardust-ai.com/api/rsi/executions/run',
     'https://friday-memeory-dev.rosettalab.top/api/rsi/executions/run',
-    'https://cosens-rsi.corpintra.cosens.ai/api/rsi/executions/run',
+    'https://rsi.cosens.ai/api/rsi/executions/run',
     ...Array<string>(5).fill('https://stage.example/mounted/api/rsi/executions/run'),
     'https://stage.example/mounted/api/rsi/recipes/recipe_1',
     'https://direct.example/api/rsi/recipes/recipe_2',

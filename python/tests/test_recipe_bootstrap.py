@@ -105,7 +105,7 @@ def _cloud(monkeypatch, archive, *, selected=VERSION, active=VERSION, published=
 @pytest.mark.parametrize(("region", "rsi_base_url", "host"), [
     ("CN", None, "friday-rsi-cn.stardust-ai.com"),
     ("CN-dev", None, "friday-memeory-dev.rosettalab.top"),
-    ("US", None, "cosens-rsi.corpintra.cosens.ai"),
+    ("US", None, "rsi.cosens.ai"),
     ("CN", "https://rsi.example/api/v1/", "rsi.example"),
 ])
 def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(

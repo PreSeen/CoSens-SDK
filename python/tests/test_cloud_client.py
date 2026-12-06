@@ -83,7 +83,7 @@ def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch
 @pytest.mark.parametrize(("region", "gateway"), [
     ("CN", "https://friday-rsi-cn.stardust-ai.com"),
     ("CN-dev", "https://friday-memeory-dev.rosettalab.top"),
-    ("US", "https://cosens-rsi.corpintra.cosens.ai"),
+    ("US", "https://rsi.cosens.ai"),
 ])
 def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch, region, gateway):
     urls = []

@@ -38,7 +38,7 @@ Region = Literal["CN", "CN-dev", "US"]
 _REGION_GATEWAYS: dict[Region, str] = {
     "CN": "https://friday-rsi-cn.stardust-ai.com",
     "CN-dev": "https://friday-memeory-dev.rosettalab.top",
-    "US": "https://cosens-rsi.corpintra.cosens.ai",
+    "US": "https://rsi.cosens.ai",
 }
 # The CoSens gateway accepts request bodies up to 10 MiB.
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
