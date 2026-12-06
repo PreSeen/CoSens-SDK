@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import {
   createRecipeCloudClient, DEFAULT_CLOUD_TIMEOUT_SECONDS, MAX_RECIPE_ZIP_BYTES,
-  recipeCloudBaseAliases, recipeCloudDestination, type RecipeCloudDestination,
+  recipeCloudDestination, type RecipeCloudDestination,
 } from './cloud.js';
 import { fail, RSIError, type Recipe, type RecipeContent, type Version } from './models.js';
 import { parseRecipeMarkdown } from './recipe-file.js';
@@ -46,8 +46,7 @@ function replayDestination(store: Store, scope: string, key: string, request: Re
     .get(scope, key) as { request: string } | undefined;
   if (!row) return false;
   const recorded: RecipeCloudDestination = JSON.parse(row.request);
-  if (!recipeCloudBaseAliases(request.base_url).includes(recorded.base_url)
-      || encode({ ...recorded, base_url: request.base_url }) !== encode(request))
+  if (encode(recorded) !== encode(request))
     return fail('conflict', 'idempotency key reused with different arguments');
   return true;
 }
@@ -212,10 +211,10 @@ export function installCloudRecipeBase(store: Store, bootstrap: Bootstrap): Loca
   const imported = replayDestination(store, bootstrapScope, versionId, request);
   const uploaded = row && !imported && store.db.prepare(`
     SELECT 1 FROM idempotency WHERE scope=? AND key=?
-      AND json_extract(request, '$.base_url') IN (SELECT value FROM json_each(?))
+      AND json_extract(request, '$.base_url')=?
       AND json_extract(request, '$.virtual_user_id') IS ?
       AND json_extract(request, '$.zip_sha256')=? AND json_extract(result, '$.recipe_id')=?
-  `).get(uploadReceiptScope, versionId, encode(recipeCloudBaseAliases(destination.base_url)),
+  `).get(uploadReceiptScope, versionId, destination.base_url,
     destination.virtual_user_id, sha256, recipeId);
   if (row && (row.recipe_id !== recipeId || (!imported && !uploaded)))
     return fail('conflict', 'cloud Recipe version ID already belongs to a local version');

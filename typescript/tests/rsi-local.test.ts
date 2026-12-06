@@ -303,7 +303,7 @@ test('schema v8 adopts previously synchronized Recipe and version IDs', async (t
   const plan = {
     local_recipe_id: recipe.id, local_recipe_version_id: localVersion,
     zip_sha256: 'fixture', idempotency_key: 'old-key', cloud_recipe_id: null,
-    base_url: 'https://rsi.example/api', virtual_user_id: null,
+    base_url: 'https://rsi.example/api/rsi', virtual_user_id: null,
   };
   const db = new Database(join(data_dir, 'rsi-ts.sqlite3'));
   try {

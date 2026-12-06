@@ -155,7 +155,7 @@ def test_local_upload_uses_upload_headers(tmp_path, monkeypatch):
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://ignored.example/api")
     config = {
         "auto_start": False,
-        "rsi_base_url": "https://rsi.example/api/v1/",
+        "rsi_base_url": "https://rsi.example/",
         "headers": {
             "Authorization": "Bearer fixture-access-token",
             "X-Auth-Type": "access_token",
@@ -180,7 +180,7 @@ def test_local_upload_uses_upload_headers(tmp_path, monkeypatch):
         assert calls[-1] == ("upload-key", {"file": path.read_bytes()})
         return httpx.Response(200, json=V1)
 
-    calls = _transport(monkeypatch, receive, authorization="Bearer fixture-access-token", paths=("/api/v1/recipes_upsert",))
+    calls = _transport(monkeypatch, receive, authorization="Bearer fixture-access-token")
     assert client.recipes_upsert(task_id, idempotency_key="upload-key") == V1
     monkeypatch.delenv("COSENS_RSI_BASE_URL")
     tenant_only = _publishing_client(tmp_path, headers={"X-Virtual-User-Id": "vu_fixture"})
@@ -446,7 +446,7 @@ def test_schema_8_adopts_already_uploaded_ids(tmp_path, monkeypatch):
     execution_id = _completed_execution(client, recipe_id, version_id)
     package = _zip(tmp_path / "base.zip")
     plan = {
-        "base_url": "https://rsi.example/api",
+        "base_url": RSI_URL,
         "virtual_user_id": None,
         "local_recipe_id": recipe_id,
         "local_recipe_version_id": version_id,
@@ -479,7 +479,7 @@ def test_schema_8_adopts_already_uploaded_ids(tmp_path, monkeypatch):
     calls = _transport(
         monkeypatch, lambda _, __: pytest.fail("migration issued an upload")
     )
-    assert _upload(reopened, recipe_id, version_id, package, base_url="https://rsi.example/api") == V1
+    assert _upload(reopened, recipe_id, version_id, package, base_url=RSI_URL) == V1
     assert calls == []
     with sqlite3.connect(tmp_path / "rsi.sqlite3") as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (10,)
@@ -768,22 +768,22 @@ def test_local_upload_retries_task_with_original_frozen_zip_after_timeout(tmp_pa
 
     def receive(request, calls):
         if len(calls) == 1:
-            assert request.url.path == "/api/v1/recipes_upsert"
             raise httpx.ReadTimeout("fixture timeout", request=request)
-        assert request.url.path == "/api/rsi/recipes_upsert"
         return httpx.Response(200, json=V1)
 
-    calls = _transport(monkeypatch, receive, paths=("/api/rsi/recipes_upsert", "/api/v1/recipes_upsert"))
+    cn = "https://friday-rsi-cn.stardust-ai.com"
+    calls = _transport(monkeypatch, receive)
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://different.example/api/")
     with pytest.raises(RSIError, match="could not be reached"):
-        _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com/api/v1").recipes_upsert(task_id, idempotency_key="retry-task")
-    with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
-        _publishing_client(tmp_path).recipes_upsert(task_id, idempotency_key="retry-task")
+        _publishing_client(tmp_path, rsi_base_url=cn).recipes_upsert(task_id, idempotency_key="retry-task")
+    for other in (None, cn + "/api/v1", cn + "/v1"):
+        with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
+            _publishing_client(tmp_path, rsi_base_url=other).recipes_upsert(task_id, idempotency_key="retry-task")
     monkeypatch.delenv("COSENS_RSI_BASE_URL")
     with pytest.raises(InvalidState, match="COSENS_RSI_BASE_URL"):
         _publishing_client(tmp_path).recipes_upsert(task_id, idempotency_key="retry-task")
 
-    assert _publishing_client(tmp_path, rsi_base_url="https://friday-rsi-cn.stardust-ai.com").recipes_upsert(task_id, idempotency_key="retry-task") == V1
+    assert _publishing_client(tmp_path, rsi_base_url=cn + "/api/rsi/").recipes_upsert(task_id, idempotency_key="retry-task") == V1
     assert calls[0] == calls[1]
 
 
@@ -1036,7 +1036,7 @@ def test_historical_upload_preserves_formal_ids_without_reconstructing_different
 def test_retry_cannot_switch_between_independent_custom_mounts(tmp_path, monkeypatch):
     client, recipe = _fixture_recipe(tmp_path)
     task_id = _completed_execution(client, recipe["id"], recipe["active_version_id"])
-    publications = {"/nested/api/rsi/recipes_upsert": {}, "/nested/api/v1/recipes_upsert": {}}
+    publications = {"/nested/api/rsi/recipes_upsert": {}, "/nested/api/v1/api/rsi/recipes_upsert": {}}
 
     def receive(request, calls):
         ledger = publications[request.url.path]

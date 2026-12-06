@@ -22,7 +22,7 @@ const run = await cloud.execution_create({
 
 All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `region`, `timeout` in seconds (default 60), and `virtualUserId`. Service errors are `RSIError` with the service's `code` and the HTTP `status`.
 
-Use `region: 'CN'` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region: 'US'` for `https://rsi.cosens.ai/api/rsi`, or `region: 'CN-dev'` for `https://friday-memeory-dev.rosettalab.top/api/rsi`. If you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway URL. The SDK resolves the RSI API under `/api/rsi` for each gateway.
+Use `region: 'CN'` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region: 'US'` for `https://rsi.cosens.ai/api/rsi`, or `region: 'CN-dev'` for `https://friday-memeory-dev.rosettalab.top/api/rsi`. If you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway URL or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1` or `/v1`.
 
 To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the constructor. GPT-6.2 Sol and Astra use Responses for tool calls. A `base_url` ending in `/responses` also selects that protocol for a custom model ID. Other model configurations use Chat Completions with tool calls. For an upstream HTTP error, `execution_get()` can expose the provider's error code, type, parameter, and request ID in `error.upstream_error`.
 
