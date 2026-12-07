@@ -15,6 +15,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from model_stream import stream_body
 
 pytest.importorskip("langgraph.checkpoint.sqlite")
 
@@ -274,27 +275,9 @@ def gateway(monkeypatch):
                             },
                         }
                     ]
-                response = {
-                    "id": "chatcmpl-fixture",
-                    "object": "chat.completion",
-                    "created": int(time.time()),
-                    "model": "local-test",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "message": message,
-                            "finish_reason": "tool_calls" if name else "stop",
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 10,
-                        "completion_tokens": 10,
-                        "total_tokens": 20,
-                    },
-                }
-                body = json.dumps(response).encode()
+                body = stream_body(message, "tool_calls" if name else "stop")
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
