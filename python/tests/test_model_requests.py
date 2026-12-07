@@ -5,11 +5,12 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
+from model_stream import stream_body
 from pydantic import BaseModel, ValidationError
 
 from cosens.rsi import RSIClient
-from cosens.rsi.chat_completions import request_completion
-from cosens.rsi.models import ModelConfig
+from cosens.rsi.chat_completions import ModelUnavailable, read_stream, request_completion
+from cosens.rsi.models import ModelConfig, ModelOutputError
 from cosens.rsi.runtime import parse_structured
 
 
@@ -21,18 +22,9 @@ def endpoint():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append({"headers": dict(self.headers), "body": body})
-            data = json.dumps(
-                {
-                    "choices": [
-                        {
-                            "message": {"role": "assistant", "content": "ok"},
-                            "finish_reason": "stop",
-                        }
-                    ]
-                }
-            ).encode()
+            data = stream_body({"role": "assistant", "content": "ok"})
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -55,6 +47,53 @@ def test_budget_is_left_to_the_endpoint_unless_configured(endpoint):
     )
     assert "max_tokens" not in seen[0]["body"]
     assert seen[1]["body"]["max_tokens"] == 16384
+
+
+def sse(*choices):
+    return [b": keep-alive\n"] + [
+        b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n" for choice in choices
+    ]
+
+
+def test_streamed_fragments_are_joined_into_one_message():
+    def call(index, arguments, **first):
+        function = {"arguments": arguments}
+        if first:
+            function["name"] = first.pop("name")
+        return {"delta": {"tool_calls": [{"index": index, **first, "function": function}]}}
+
+    message = read_stream(
+        sse(
+            {"delta": {"role": "assistant", "reasoning_content": "think "}},
+            {"delta": {"reasoning_content": "more", "content": "Hel"}},
+            {"delta": {"content": "lo"}},
+            call(0, '{"a":', id="c1", type="function", name="first"),
+            call(1, "{}", id="c2", type="function", name="second"),
+            call(0, "1}"),
+            {"delta": {}, "finish_reason": "tool_calls"},
+        )
+        + [b'data: {"choices": [], "usage": {"total_tokens": 3}}\n', b"data: [DONE]\n"]
+    )
+    assert message.content == "Hello" and message.reasoning_content == "think more"
+    assert [(c.id, c.function.name, c.function.arguments) for c in message.tool_calls] == [
+        ("c1", "first", '{"a":1}'),
+        ("c2", "second", "{}"),
+    ]
+
+
+def test_a_stream_without_a_finish_reason_is_not_an_answer():
+    with pytest.raises(ModelUnavailable):
+        read_stream(sse({"delta": {"content": "half"}}))
+    with pytest.raises(ModelUnavailable):
+        read_stream([b'data: {"error": {"code": "upstream"}}\n'])
+    with pytest.raises(ModelOutputError):
+        read_stream(sse({"delta": {"content": "half"}, "finish_reason": "length"}))
+
+
+def test_requests_ask_for_a_stream(endpoint):
+    base_url, seen = endpoint
+    assert request_completion(ModelConfig(model="m", base_url=base_url), {}, [], []).content == "ok"
+    assert seen[0]["body"]["stream"] is True
 
 
 def test_requests_name_the_sdk_in_the_user_agent(endpoint):

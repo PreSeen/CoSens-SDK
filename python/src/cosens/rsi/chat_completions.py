@@ -65,13 +65,33 @@ class Assistant(BaseModel):
     reasoning_content: str | None = None
 
 
-class Choice(BaseModel):
-    message: Assistant
+class FunctionDelta(BaseModel):
+    name: str | None = None
+    arguments: str | None = None
+
+
+class ToolCallDelta(BaseModel):
+    index: int
+    id: str | None = None
+    type: str | None = None
+    function: FunctionDelta | None = None
+
+
+class Delta(BaseModel):
+    content: str | None = None
+    reasoning_content: str | None = None
+    tool_calls: list[ToolCallDelta] | None = None
+
+
+class ChunkChoice(BaseModel):
+    index: int = 0
+    delta: Delta = Field(default_factory=Delta)
     finish_reason: str | None = None
 
 
-class Completion(BaseModel):
-    choices: list[Choice] = Field(min_length=1, max_length=1)
+class Chunk(BaseModel):
+    choices: list[ChunkChoice] = Field(default_factory=list, max_length=1)
+    error: object = None
 
 
 def function_definition(name, description, schema):
@@ -100,6 +120,58 @@ class Tool:
         return self.handler(**args.model_dump())
 
 
+def read_stream(lines):
+    """Join the server-sent chunks of one completion into its final message."""
+    content, reasoning, calls, finish = [], [], {}, None
+    for line in lines:
+        if not line.startswith(b"data:"):
+            continue
+        data = line[len(b"data:") :].strip()
+        if data == b"[DONE]":
+            break
+        chunk = Chunk.model_validate_json(data)
+        if chunk.error is not None:
+            raise ModelUnavailable("Model request could not be completed")
+        for choice in chunk.choices:
+            if choice.index != 0:
+                raise ModelOutputError("Invalid model response envelope")
+            finish = choice.finish_reason or finish
+            delta = choice.delta
+            if delta.content is not None:
+                content.append(delta.content)
+            if delta.reasoning_content is not None:
+                reasoning.append(delta.reasoning_content)
+            for part in delta.tool_calls or []:
+                call = calls.setdefault(
+                    part.index, {"id": "", "name": "", "arguments": []}
+                )
+                call["id"] = part.id or call["id"]
+                if part.function:
+                    call["name"] = part.function.name or call["name"]
+                    call["arguments"].append(part.function.arguments or "")
+    # A connection closed early looks like a clean end of body.
+    if finish is None:
+        raise ModelUnavailable("Model response stream ended early")
+    if finish in {"length", "content_filter"}:
+        raise ModelOutputError("Model response ended before completion")
+    message = {"role": "assistant", "content": "".join(content) if content else None}
+    if reasoning:
+        message["reasoning_content"] = "".join(reasoning)
+    if calls:
+        message["tool_calls"] = [
+            {
+                "id": call["id"],
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": "".join(call["arguments"]),
+                },
+            }
+            for _, call in sorted(calls.items())
+        ]
+    return Assistant.model_validate(message)
+
+
 def request_completion(config, headers, messages, tools):
     base = config.base_url or "https://api.openai.com/v1"
     request = Request(
@@ -121,6 +193,8 @@ def request_completion(config, headers, messages, tools):
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": "auto",
+                # Long generations outlast proxy idle timeouts unless bytes keep coming.
+                "stream": True,
             },
             ensure_ascii=False,
         ).encode("utf-8"),
@@ -129,7 +203,7 @@ def request_completion(config, headers, messages, tools):
         with build_opener(NoRedirect()).open(
             request, timeout=config.timeout
         ) as response:
-            raw = response.read()
+            message = read_stream(response)
     except HTTPError as error:
         error.close()
         raise ModelStatusError(error.code) from None
@@ -141,13 +215,9 @@ def request_completion(config, headers, messages, tools):
         raise ModelUnavailable("Model request could not be completed") from None
     except (OSError, HTTPException):
         raise ModelUnavailable("Model request could not be completed") from None
-    try:
-        choice = Completion.model_validate_json(raw).choices[0]
     except ValidationError:
         raise ModelOutputError("Invalid model response envelope") from None
-    if choice.finish_reason in {"length", "content_filter"}:
-        raise ModelOutputError("Model response ended before completion")
-    ids = [call.id for call in choice.message.tool_calls or []]
+    ids = [call.id for call in message.tool_calls or []]
     if len(set(ids)) != len(ids):
         raise ModelOutputError("Model repeated tool call IDs in one response")
-    return choice.message
+    return message
