@@ -167,25 +167,16 @@ def _cloud_base_url(base_url=None, *, region: Region | None = None, option=None,
     if url.scheme not in {"http", "https"} or not url.host or url.userinfo or "?" in value or "#" in value:
         raise ValueError(f"{option or 'COSENS_RSI_BASE_URL'} must be an HTTP(S) address without embedded credentials, query or fragment")
     base = value.rstrip("/")
-    if base.endswith(("/api", "/api/v1", _RSI_API_PREFIX, "/v1")):
-        return base
-    return base + _RSI_API_PREFIX
+    return base if base.endswith(_RSI_API_PREFIX) else base + _RSI_API_PREFIX
 
 
 def _recipe_destination(url, virtual_user_id):
     return {"base_url": _cloud_base_url(url), "virtual_user_id": virtual_user_id}
 
 
-def _recipe_base_aliases(base_url):
-    # Match pending uploads saved under the previous CN default.
-    cn_gateway = _REGION_GATEWAYS["CN"]
-    cn_aliases = (cn_gateway + _RSI_API_PREFIX, cn_gateway + "/api/v1")
-    return cn_aliases if base_url in cn_aliases else (base_url,)
-
-
 def _matches_recipe_destination(recorded, current):
     return (
-        recorded.get("base_url") in _recipe_base_aliases(current["base_url"])
+        recorded.get("base_url") == current["base_url"]
         and recorded.get("virtual_user_id") == current["virtual_user_id"]
     )
 

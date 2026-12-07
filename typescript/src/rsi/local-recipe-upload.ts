@@ -6,7 +6,6 @@ import {
   createRecipeCloudClient,
   matchesRecipeCloudDestination,
   openRecipeZip,
-  recipeCloudBaseAliases,
   recipeCloudDestination,
   serializeUploadRubrics,
   uploadRecipeZip,
@@ -143,12 +142,12 @@ function assertAvailableTaskUploadKey(store: Store, taskId: string, request: Upl
   if (request.idempotency_key === undefined) return;
   const used = store.db.prepare(`
     SELECT 1 FROM idempotency WHERE scope IN (?,?,?)
-      AND json_extract(request, '$.base_url') IN (SELECT value FROM json_each(?))
+      AND json_extract(request, '$.base_url')=?
       AND json_extract(request, '$.virtual_user_id') IS ?
       AND json_extract(request, '$.idempotency_key')=? AND json_extract(request, '$.task_id') IS NOT ?
     LIMIT 1
   `).get(pendingUploadScope, taskUploadReceiptScope, uploadReceiptScope,
-    encode(recipeCloudBaseAliases(request.base_url)), request.virtual_user_id, request.idempotency_key, taskId);
+    request.base_url, request.virtual_user_id, request.idempotency_key, taskId);
   if (used) fail('conflict', 'idempotency key is already used by another Recipe upload');
 }
 
@@ -213,10 +212,10 @@ export async function uploadLocalTaskRecipe(
     const saved = publishedUpload(store, ids.local_recipe_version_id, task);
     if (configuredBaseUrl === undefined && !saved)
       return fail('invalid_state', 'set config.rsi_base_url, region or COSENS_RSI_BASE_URL to upload a Recipe');
-    // A saved receipt can be checked locally without a configured gateway.
-    const destination = recipeCloudDestination(
-      {}, uploadHeaders, configuredBaseUrl ?? saved?.request.base_url, 'config.rsi_base_url',
-    );
+    // An offline receipt lookup uses the stored address verbatim and makes no cloud request.
+    const destination = configuredBaseUrl === undefined && saved
+      ? { base_url: saved.request.base_url, virtual_user_id: uploadHeaders?.get('X-Virtual-User-Id') ?? null }
+      : recipeCloudDestination({}, uploadHeaders, configuredBaseUrl, 'config.rsi_base_url');
     const selection = { ...ids, ...destination, idempotency_key };
     if (saved) {
       if (!sameUploadSelection(store, saved.request, selection)

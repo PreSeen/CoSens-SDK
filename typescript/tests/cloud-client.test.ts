@@ -73,7 +73,7 @@ async function withService(
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}/api`;
+  const baseUrl = `http://127.0.0.1:${port}`;
   const priorBaseUrl = process.env.COSENS_RSI_BASE_URL;
   process.env.COSENS_RSI_BASE_URL = baseUrl;
   try {
@@ -89,7 +89,7 @@ test('new RSIClient() is cloud; data_dir selects local', (t) => {
   setTestEnv(t, 'COSENS_API_KEY', 'k');
   setTestEnv(t, 'COSENS_RSI_BASE_URL', undefined);
   assert.throws(() => new RSIClient(), /region.*COSENS_RSI_BASE_URL/);
-  process.env.COSENS_RSI_BASE_URL = 'https://gateway.example/api';
+  process.env.COSENS_RSI_BASE_URL = 'https://gateway.example';
   const dir = mkdtempSync(join(tmpdir(), 'rsi-mode-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(new RSIClient().mode, 'cloud');
@@ -132,13 +132,14 @@ test('cloud RSI selects a regional gateway or normalizes its configured address 
   process.env.COSENS_RSI_BASE_URL = 'https://unused.example/';
   await new CloudClient({ api_key: 'fixture', region: 'CN-dev' }).execution_get('run');
   await new CloudClient({ api_key: 'fixture', region: 'US' }).execution_get('run');
-  for (const path of ['', '/api', '/v1', '/api/v1', '/api/rsi']) {
+  for (const path of ['', '/api/rsi', '/api', '/v1', '/api/v1', '/api/rsi/v1']) {
     process.env.COSENS_RSI_BASE_URL = `https://stage.example/mounted${path}/`;
     await new CloudClient({ api_key: 'fixture' }).execution_get('run');
   }
-  await new CloudClient({ api_key: 'fixture' }).request('GET', '/v1/recipes/recipe_1');
-  process.env.COSENS_RSI_BASE_URL = 'https://direct.example/';
+  process.env.COSENS_RSI_BASE_URL = 'https://direct.example';
+  await new CloudClient({ api_key: 'fixture' }).request('GET', '/recipes/recipe_1');
   await new CloudClient({ api_key: 'fixture' }).request('GET', '/api/rsi/recipes/recipe_2');
+  await new CloudClient({ api_key: 'fixture' }).request('GET', '/v1/recipes/recipe_3');
   for (const region of ['EU', 'cn', 'cn-dev', 'CN-DEV', 'toString', null]) {
     assert.throws(() => new CloudClient({ api_key: 'fixture', region: region as never }), /region must be CN, CN-dev or US/);
   }
@@ -153,9 +154,14 @@ test('cloud RSI selects a regional gateway or normalizes its configured address 
     'https://friday-rsi-cn.stardust-ai.com/api/rsi/executions/run',
     'https://friday-memeory-dev.rosettalab.top/api/rsi/executions/run',
     'https://rsi.cosens.ai/api/rsi/executions/run',
-    ...Array<string>(5).fill('https://stage.example/mounted/api/rsi/executions/run'),
-    'https://stage.example/mounted/api/rsi/recipes/recipe_1',
+    ...Array<string>(2).fill('https://stage.example/mounted/api/rsi/executions/run'),
+    'https://stage.example/mounted/api/api/rsi/executions/run',
+    'https://stage.example/mounted/v1/api/rsi/executions/run',
+    'https://stage.example/mounted/api/v1/api/rsi/executions/run',
+    'https://stage.example/mounted/api/rsi/v1/api/rsi/executions/run',
+    'https://direct.example/api/rsi/recipes/recipe_1',
     'https://direct.example/api/rsi/recipes/recipe_2',
+    'https://direct.example/api/rsi/v1/recipes/recipe_3',
   ]);
 });
 
@@ -344,7 +350,7 @@ test('cloud timeout is in seconds and must be positive', async (t) => {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
-  setTestEnv(t, 'COSENS_RSI_BASE_URL', `http://127.0.0.1:${port}/api`);
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', `http://127.0.0.1:${port}`);
   try {
     const client = new RSIClient({
       mode: 'cloud',
@@ -436,7 +442,7 @@ test('cloud recipe_download validates signed URLs', async (t) => {
     assert.equal(url.host, 'gateway.example');
     return Response.json({ url: signedUrl });
   });
-  setTestEnv(t, 'COSENS_RSI_BASE_URL', 'https://gateway.example/api');
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', 'https://gateway.example');
   const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
   assert.equal(await client.recipe_download('recipe_1', 'version_1'), signedUrl);
 
@@ -1084,16 +1090,24 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
     await assert.rejects(otherTenant.recipes_upsert(selectedUpload), /another upload is pending/);
     assert.equal(seen.length, 1);
     const pendingKey = seen[0].headers['idempotency-key'];
-    uploadStore.db.prepare("UPDATE idempotency SET request=json_set(request, '$.base_url', ?) WHERE scope=?")
-      .run(base_url + '/v1', 'recipe_cloud_upload_pending');
+    const setPendingBase = (value: string) => uploadStore.db
+      .prepare("UPDATE idempotency SET request=json_set(request, '$.base_url', ?) WHERE scope=?")
+      .run(value, 'recipe_cloud_upload_pending');
     seen.length = 0;
     rmSync(task.artifact.zip_path);
     replies['POST /api/rsi/recipes_upsert'] = [200, first];
     process.env.COSENS_RSI_BASE_URL = base_url + '/wrong';
     const uploadOnly = new RSIClient({
-      data_dir, region: 'US', config: { headers, rsi_base_url: base_url },
+      data_dir, region: 'US', config: { headers, rsi_base_url: `${base_url}/` },
     });
     try {
+      // A pending upload resumes only on the exact recorded RSI mount.
+      for (const recorded of [`${base_url}/v1`, `${base_url}/api/v1`, `${base_url}/api`, base_url]) {
+        setPendingBase(recorded);
+        await assert.rejects(uploadOnly.recipes_upsert(selectedUpload), /another upload is pending/);
+      }
+      assert.equal(seen.length, 0);
+      setPendingBase(`${base_url}/api/rsi`);
       assert.deepEqual(await uploadOnly.recipes_upsert(selectedUpload), first);
     } finally {
       uploadOnly.close();
@@ -1135,13 +1149,17 @@ test('local upsert selects the exact Task ZIP and replays even when its ZIP is p
     });
 
     const nextZip = join(data_dir, 'recipe-v2.zip');
-    uploadStore.db.prepare("UPDATE idempotency SET request=json_set(request, '$.base_url', ?) WHERE scope IN (?,?)")
-      .run(base_url, 'recipe_cloud_upload_receipt', 'recipe_cloud_identity');
+    const setSyncedBase = (value: string) => uploadStore.db
+      .prepare("UPDATE idempotency SET request=json_set(request, '$.base_url', ?) WHERE scope IN (?,?)")
+      .run(value, 'recipe_cloud_upload_receipt', 'recipe_cloud_identity');
     writeFileSync(nextZip, buildRecipePackage(join(data_dir, recipe.storage_path, secondLocalVersion)));
     replies['POST /api/rsi/recipes_upsert'] = [200, second];
-    assert.deepEqual(await uploadVersion(nextZip, {
-      ...initial, local_recipe_version_id: secondLocalVersion,
-    }), second);
+    const nextUpload = { ...initial, local_recipe_version_id: secondLocalVersion };
+    // A Recipe synchronized under another mount stays bound to that mount.
+    setSyncedBase(base_url);
+    await assert.rejects(uploadVersion(nextZip, nextUpload), /different cloud endpoint/);
+    setSyncedBase(`${base_url}/api/rsi`);
+    assert.deepEqual(await uploadVersion(nextZip, nextUpload), second);
     assert.equal(seen[1].body.get('recipe_id'), first.recipe_id);
     assert.deepEqual(await uploadVersion(zip, initial), first);
     assert.deepEqual(await uploadVersion(zip, {
@@ -1247,7 +1265,7 @@ test('local publication can bind an explicit cloud target and safely resume that
   const replies: Record<string, [number, unknown]> = {
     [endpoint]: [503, { error: { code: 'unavailable', message: 'retry the target' } }],
   };
-  await withService(replies, async (_baseUrl, seen) => {
+  await withService(replies, async (baseUrl, seen) => {
     const upload = { task_id: first.task_id };
     await assert.rejects(client.recipes_upsert({ ...upload, recipe_id: target }), /retry the target/);
     assert.equal(seen[0].body.get('recipe_id'), target);
@@ -1376,6 +1394,11 @@ test('local publication can bind an explicit cloud target and safely resume that
     assert.deepEqual(store.db.prepare('SELECT recipe_id,recipe_version_id,recipe_zip_path FROM recipes WHERE id=?').get(other.task_id), {
       ...linked, recipe_zip_path: null,
     });
+    const historicalReceipt = store.db.prepare(`UPDATE idempotency
+      SET request=json_set(request, '$.base_url', ?)
+      WHERE scope='task_recipe_upload_receipt' AND key=?`).run(`${baseUrl}/api/v1`, other.task_id);
+    assert.equal(historicalReceipt.changes, 1);
+    await assert.rejects(client.recipes_upsert(link), /different arguments/);
     delete process.env.COSENS_RSI_BASE_URL;
     const offline = new RSIClient({ data_dir, config: null });
     const totalRequests = seen.length;

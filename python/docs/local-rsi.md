@@ -40,7 +40,7 @@ TS 用 `new RSIClient({ data_dir, model_id, api_key, base_url, region, config })
 | `region` | 选填。 | 为云端 Recipe 上传和下载选择网关。可取 `"CN"`、`"CN-dev"` 或 `"US"`，与云端模式使用同一映射。 |
 | `config` | 选填。 | 本地运行和 Recipe 云端读写选项。 |
 | `config.headers` | 选填，省略等同 `{}`。 | 本地 SDK 查找、下载和上传云端 Recipe 时使用的 HTTP 请求头，键和值都是字符串。 |
-| `config.rsi_base_url` | 选填。 | 自定义 RSI 网关地址。网关选择顺序为 `config.rsi_base_url`、`region`、`COSENS_RSI_BASE_URL`。SDK 会将地址规范为 `/api/rsi` 前缀。 |
+| `config.rsi_base_url` | 选填。 | 自定义 RSI 网关地址。网关选择顺序为 `config.rsi_base_url`、`region`、`COSENS_RSI_BASE_URL`。以 `/api/rsi` 结尾的地址原样使用，其他地址（包括以 `/api`、`/api/v1` 或 `/v1` 结尾的地址）由 SDK 追加 `/api/rsi`。 |
 | `config.credential_scope` | 选填。需要在 token 刷新后自动匹配同账号任务时传入。 | 宿主为已认证账号指定的稳定非空标识。同账号刷新 token 时沿用该值，共用 `data_dir` 的不同账号使用不同值。SQLite 保存标识的哈希。 |
 | `config.auto_start` | 选填，默认 `true`。 | 为 `true` 时入队后自动调度 Worker，为 `false` 时由宿主调用 `recover()`。 |
 | `config.max_tokens` | 选填。 | 正整数，限制单次模型调用的输出。省略时由模型服务决定。 |
