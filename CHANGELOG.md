@@ -9,14 +9,14 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 ### Breaking
 
 - The RSI address resolves only one way: an address that ends in `/api/rsi` is used as is, and any other address gets `/api/rsi` appended. Addresses ending in `/api`, `/api/v1` or `/v1` are no longer kept as the RSI mount, because the RSI service no longer serves `/v1`. Set `COSENS_RSI_BASE_URL` or `config.rsi_base_url` to the gateway address or to its `/api/rsi` mount.
-- A pending or completed local Recipe upload matches only the exact RSI address and Virtual User it was recorded with. Records saved under the former CN `/api/v1` mount no longer match `/api/rsi`.
+- A pending or completed local Recipe upload matches only the exact RSI address and Virtual User it was recorded with. Records saved under the former CN `/api/v1` mount no longer match `/api/rsi`. Before upgrading, use Python SDK 0.11.1 with the same CN gateway's `/api/rsi` mount and the same Virtual User to finish pending uploads.
 
 ## TypeScript 0.10.3
 
 ### Breaking
 
-- The RSI address resolves only one way, as in Python: an address that ends in `/api/rsi` is used as is, and any other address gets `/api/rsi` appended. Addresses ending in `/api`, `/api/v1` or `/v1` are no longer rewritten to `/api/rsi`, because the RSI service no longer serves `/v1`.
-- A pending or completed local Recipe upload matches only the exact RSI address and Virtual User it was recorded with. Records saved under `/v1`, `/api/v1`, `/api` or the bare gateway no longer match `/api/rsi`.
+- The RSI address resolves only one way, as in Python: an address that ends in `/api/rsi` is used as is, and any other address gets `/api/rsi` appended. Addresses ending in `/api`, `/api/v1` or `/v1` are no longer rewritten to `/api/rsi`, because the RSI service no longer serves `/v1`. Set `COSENS_RSI_BASE_URL` or `config.rsi_base_url` to the gateway address or to its `/api/rsi` mount.
+- A pending or completed local Recipe upload matches only the exact RSI address and Virtual User it was recorded with. Records saved under `/v1`, `/api/v1`, `/api` or the bare gateway no longer match `/api/rsi`. Before upgrading, use the previous SDK with the same gateway's `/api/rsi` mount and the same Virtual User to finish pending uploads. Completed receipts remain readable offline with no gateway configured.
 - `CloudClient.request()` no longer strips a leading `/v1` from the route; pass routes relative to the mount (a leading `/api/rsi` is still accepted).
 
 ## Python 0.11.1

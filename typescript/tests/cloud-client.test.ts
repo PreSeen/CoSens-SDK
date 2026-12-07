@@ -1265,7 +1265,7 @@ test('local publication can bind an explicit cloud target and safely resume that
   const replies: Record<string, [number, unknown]> = {
     [endpoint]: [503, { error: { code: 'unavailable', message: 'retry the target' } }],
   };
-  await withService(replies, async (_baseUrl, seen) => {
+  await withService(replies, async (baseUrl, seen) => {
     const upload = { task_id: first.task_id };
     await assert.rejects(client.recipes_upsert({ ...upload, recipe_id: target }), /retry the target/);
     assert.equal(seen[0].body.get('recipe_id'), target);
@@ -1394,6 +1394,11 @@ test('local publication can bind an explicit cloud target and safely resume that
     assert.deepEqual(store.db.prepare('SELECT recipe_id,recipe_version_id,recipe_zip_path FROM recipes WHERE id=?').get(other.task_id), {
       ...linked, recipe_zip_path: null,
     });
+    const historicalReceipt = store.db.prepare(`UPDATE idempotency
+      SET request=json_set(request, '$.base_url', ?)
+      WHERE scope='task_recipe_upload_receipt' AND key=?`).run(`${baseUrl}/api/v1`, other.task_id);
+    assert.equal(historicalReceipt.changes, 1);
+    await assert.rejects(client.recipes_upsert(link), /different arguments/);
     delete process.env.COSENS_RSI_BASE_URL;
     const offline = new RSIClient({ data_dir, config: null });
     const totalRequests = seen.length;
