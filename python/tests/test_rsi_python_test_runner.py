@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from model_stream import stream_body
 from pydantic import ValidationError
 
 pytest.importorskip("langgraph.checkpoint.sqlite")
@@ -73,15 +74,13 @@ def gateway(completion):
                 assert self.headers["Authorization"] == "Bearer synthetic-fixture"
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 message = completion(None, None, request["messages"], request["tools"])
-                response = json.dumps({
-                    "choices": [{"message": message.model_dump(exclude_unset=True)}]
-                }).encode()
+                response = stream_body(message.model_dump(exclude_unset=True))
             except (AssertionError, ValueError, KeyError, IndexError, TypeError) as error:
                 errors.append(error)
                 self.send_error(500)
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
             self.wfile.write(response)
