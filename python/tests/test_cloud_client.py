@@ -86,6 +86,7 @@ def test_cloud_api_requires_gateway_and_normalizes_configured_prefix(monkeypatch
     ("CN", "https://friday-rsi-cn.stardust-ai.com"),
     ("CN-dev", "https://friday-memeory-dev.rosettalab.top"),
     ("US", "https://rsi.cosens.ai"),
+    ("US-dev", "https://rsi-dev.cosens.ai"),
 ])
 def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_path, monkeypatch, region, gateway):
     urls = []
@@ -104,9 +105,9 @@ def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_pa
         client.execution_get("run")
     assert urls == [f"{gateway}/api/rsi/executions/run"] * 2
     for invalid_region in ("EU", "CN-DEV", "cn-dev"):
-        with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
+        with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', 'US', or 'US-dev'"):
             RSIClient(api_key="k", region=invalid_region)
-    with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', or 'US'"):
+    with pytest.raises(ValueError, match="region must be 'CN', 'CN-dev', 'US', or 'US-dev'"):
         RSIClient(data_dir=tmp_path, region="EU", config={"rsi_base_url": "https://rsi.example"})
     with pytest.raises(ValueError, match="region.*base_url"):
         RSIClient(api_key="k", base_url="https://old.example")

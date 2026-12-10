@@ -2,7 +2,7 @@
 
 Install with `pip install --upgrade cosens-sdk`.
 
-Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region="US"` for `https://rsi.cosens.ai/api/rsi`, or `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway address or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1`, or `/v1`. Routes such as `/executions` are relative to the mount.
+Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region="US"` for `https://rsi.cosens.ai/api/rsi`, `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`, or `region="US-dev"` for `https://rsi-dev.cosens.ai/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway address or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1`, or `/v1`. Routes such as `/executions` are relative to the mount.
 
 ```python
 from cosens.rsi import RSIClient
@@ -36,7 +36,7 @@ rsi = RSIClient(
 )
 ```
 
-The model must support OpenAI-compatible Chat Completions and tool calls. For cloud Recipe operations from a local client, pass `region="CN"`, `region="CN-dev"`, or `region="US"` to `RSIClient`. The SDK selects the gateway from `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`. Use `config.headers` to authorize those operations. Local `execution_create()` can download a missing published Recipe before queuing an update, and `recipe_reference.recipe_version_id` can pin the baseline. After rotating the model key, create a Client with the same data directory and `config.credential_scope` and the new `api_key`. `rsi.recover()` resumes that account's unfinished work with the new Client settings, and `rsi.recover(recipe_id=recipe_id)` limits recovery to one SDK Recipe. Local Recipe reads include a `storage_path` relative to `data_dir`. See the [atomic API and Hook lifecycle](docs/local-rsi.md) and the [Python Hook example](examples/05_rsi_sdk_v2.py).
+The model must support OpenAI-compatible Chat Completions and tool calls. For cloud Recipe operations from a local client, pass `region="CN"`, `region="CN-dev"`, `region="US"`, or `region="US-dev"` to `RSIClient`. The SDK selects the gateway from `config.rsi_base_url`, then `region`, then `COSENS_RSI_BASE_URL`. Use `config.headers` to authorize those operations. Local `execution_create()` can download a missing published Recipe before queuing an update, and `recipe_reference.recipe_version_id` can pin the baseline. After rotating the model key, create a Client with the same data directory and `config.credential_scope` and the new `api_key`. `rsi.recover()` resumes that account's unfinished work with the new Client settings, and `rsi.recover(recipe_id=recipe_id)` limits recovery to one SDK Recipe. Local Recipe reads include a `storage_path` relative to `data_dir`. See the [atomic API and Hook lifecycle](docs/local-rsi.md) and the [Python Hook example](examples/05_rsi_sdk_v2.py).
 
 ### Virtual User selection
 

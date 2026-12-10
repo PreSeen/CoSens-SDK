@@ -4,6 +4,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Python 0.11.2
 
+- RSI clients support `region="US-dev"` for the CoSens US Dev gateway.
 - Local RSI streams Chat Completions model responses so long generations can keep proxy connections active.
 
 ### Breaking
@@ -12,6 +13,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 - A pending or completed local Recipe upload matches only the exact RSI address and Virtual User it was recorded with. Records saved under the former CN `/api/v1` mount no longer match `/api/rsi`. Before upgrading, use Python SDK 0.11.1 with the same CN gateway's `/api/rsi` mount and the same Virtual User to finish pending uploads.
 
 ## TypeScript 0.10.3
+
+- RSI clients support `region: 'US-dev'` for the CoSens US Dev gateway.
 
 ### Breaking
 

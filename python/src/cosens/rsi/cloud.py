@@ -34,11 +34,12 @@ from .models import (
 )
 
 _RSI_API_PREFIX = "/api/rsi"
-Region = Literal["CN", "CN-dev", "US"]
+Region = Literal["CN", "CN-dev", "US", "US-dev"]
 _REGION_GATEWAYS: dict[Region, str] = {
     "CN": "https://friday-rsi-cn.stardust-ai.com",
     "CN-dev": "https://friday-memeory-dev.rosettalab.top",
     "US": "https://rsi.cosens.ai",
+    "US-dev": "https://rsi-dev.cosens.ai",
 }
 # The CoSens gateway accepts request bodies up to 10 MiB.
 MAX_REQUEST_BYTES = 10 * 1024 * 1024
@@ -149,7 +150,7 @@ def _region_gateway(region: Region | None) -> str | None:
     if region is None:
         return None
     if not isinstance(region, str) or region not in _REGION_GATEWAYS:
-        raise ValueError("region must be 'CN', 'CN-dev', or 'US'")
+        raise ValueError("region must be 'CN', 'CN-dev', 'US', or 'US-dev'")
     return _REGION_GATEWAYS[region]
 
 

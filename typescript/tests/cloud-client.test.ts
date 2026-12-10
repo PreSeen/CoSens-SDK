@@ -97,14 +97,14 @@ test('new RSIClient() is cloud; data_dir selects local', (t) => {
   const local = new RSIClient({ data_dir: dir, config: null });
   assert.equal(local.mode, 'local');
   local.close();
-  for (const region of ['CN', 'CN-dev', 'US'] as const) {
+  for (const region of ['CN', 'CN-dev', 'US', 'US-dev'] as const) {
     const regional = new RSIClient({ data_dir: dir, region });
     assert.equal(regional.mode, 'local');
     regional.close();
   }
   assert.throws(() => new RSIClient({
     data_dir: dir, region: 'cn-dev', config: { rsi_base_url: 'https://gateway.example' },
-  } as never), /region must be CN, CN-dev or US/);
+  } as never), /region must be CN, CN-dev, US or US-dev/);
   const uploadOnly = new RSIClient({ data_dir: dir, config: { headers: { 'X-Test-Auth': 'fixture' } } });
   assert.equal(uploadOnly.mode, 'local');
   uploadOnly.close();
@@ -132,6 +132,7 @@ test('cloud RSI selects a regional gateway or normalizes its configured address 
   process.env.COSENS_RSI_BASE_URL = 'https://unused.example/';
   await new CloudClient({ api_key: 'fixture', region: 'CN-dev' }).execution_get('run');
   await new CloudClient({ api_key: 'fixture', region: 'US' }).execution_get('run');
+  await new CloudClient({ api_key: 'fixture', region: 'US-dev' }).execution_get('run');
   for (const path of ['', '/api/rsi', '/api', '/v1', '/api/v1', '/api/rsi/v1']) {
     process.env.COSENS_RSI_BASE_URL = `https://stage.example/mounted${path}/`;
     await new CloudClient({ api_key: 'fixture' }).execution_get('run');
@@ -141,7 +142,7 @@ test('cloud RSI selects a regional gateway or normalizes its configured address 
   await new CloudClient({ api_key: 'fixture' }).request('GET', '/api/rsi/recipes/recipe_2');
   await new CloudClient({ api_key: 'fixture' }).request('GET', '/v1/recipes/recipe_3');
   for (const region of ['EU', 'cn', 'cn-dev', 'CN-DEV', 'toString', null]) {
-    assert.throws(() => new CloudClient({ api_key: 'fixture', region: region as never }), /region must be CN, CN-dev or US/);
+    assert.throws(() => new CloudClient({ api_key: 'fixture', region: region as never }), /region must be CN, CN-dev, US or US-dev/);
   }
   const removed = { api_key: 'fixture', base_url: 'https://removed.example' };
   assert.throws(() => new CloudClient(removed), /base_url.*region/);
@@ -154,6 +155,7 @@ test('cloud RSI selects a regional gateway or normalizes its configured address 
     'https://friday-rsi-cn.stardust-ai.com/api/rsi/executions/run',
     'https://friday-memeory-dev.rosettalab.top/api/rsi/executions/run',
     'https://rsi.cosens.ai/api/rsi/executions/run',
+    'https://rsi-dev.cosens.ai/api/rsi/executions/run',
     ...Array<string>(2).fill('https://stage.example/mounted/api/rsi/executions/run'),
     'https://stage.example/mounted/api/api/rsi/executions/run',
     'https://stage.example/mounted/v1/api/rsi/executions/run',

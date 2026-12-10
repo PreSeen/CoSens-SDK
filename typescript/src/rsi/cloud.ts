@@ -22,8 +22,9 @@ const CLOUD_GATEWAYS = {
   CN: 'https://friday-rsi-cn.stardust-ai.com',
   'CN-dev': 'https://friday-memeory-dev.rosettalab.top',
   US: 'https://rsi.cosens.ai',
+  'US-dev': 'https://rsi-dev.cosens.ai',
 };
-const REGION_ERROR = 'region must be CN, CN-dev or US';
+const REGION_ERROR = 'region must be CN, CN-dev, US or US-dev';
 export const regionBaseUrl = z.enum(
   Object.keys(CLOUD_GATEWAYS) as (keyof typeof CLOUD_GATEWAYS)[],
   REGION_ERROR,
