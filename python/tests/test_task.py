@@ -107,3 +107,18 @@ def test_appending_evidence_rejects_stale_clarification(tmp_path):
     assert detail["pending_questions"] == []
     assert detail["execution_ids"] == [execution_id]
     assert detail["status"] == "queued"
+
+
+def test_restart_with_an_unchanged_context_attaches_no_material(tmp_path):
+    source = tmp_path / "context.txt"
+    source.write_text("initial context")
+    evidence = {"context_path": str(source), "files": []}
+    client = RSIClient(
+        data_dir=tmp_path / "data", model_id="fixture", api_key="fixture",
+        base_url="https://model.example/v1", config={"auto_start": False},
+    )
+    root = client.execution_create(evidence=evidence, idempotency_key="first")
+    restarted = client.task_restart(root["id"], idempotency_key="restart", evidence=evidence)
+    successor = client.execution_get(restarted["execution_id"])
+    assert successor["evidence"] == root["evidence"]
+    assert len(list((tmp_path / "data" / "materials").iterdir())) == 1

@@ -88,7 +88,7 @@ export function parseStoredLocalConfig(value: unknown): LocalConfig {
   return LocalConfigSchema.parse(value);
 }
 export const ManifestSchema = z.strictObject({
-  context_path: text,
+  context_path: text.nullish(),
   files: z
     .array(
       z.strictObject({

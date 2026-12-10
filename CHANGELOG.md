@@ -2,6 +2,16 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.3
+
+- `execution_append_evidence()` and `task_restart()` take `evidence.context_path` only when the context changed. Omit it to append files alone. A context byte-identical to the Execution's latest stored context is not stored again, so an append of the same context with no files changes nothing. Cloud appends send no `context` when `context_path` is omitted.
+- Local analysis and feedback extraction read only the latest context of an Execution; an earlier context that a later one replaced is left out of the evidence catalog.
+
+## TypeScript 0.10.4
+
+- `execution_append_evidence()` and `task_restart()` take `evidence.context_path` only when the context changed, as in Python. A context byte-identical to the Execution's latest stored context is not stored again, and cloud appends send no `context` when `context_path` is omitted.
+- Local analysis and feedback extraction read only the latest context. Friday replay still takes the original request from the first context.
+
 ## Python 0.11.2
 
 - RSI clients support `region="US-dev"` for the CoSens US Dev gateway.

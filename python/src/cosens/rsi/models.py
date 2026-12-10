@@ -123,7 +123,7 @@ class RecipeReference(Contract):
 
 
 class MaterialManifest(Contract):
-    context_path: str
+    context_path: str | None = None
     files: list[FileRef] = Field(default_factory=list, max_length=1000)
     source_session_id: str | None = None
     source_task_id: str | None = None

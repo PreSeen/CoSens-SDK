@@ -1554,6 +1554,27 @@ test('cloud create and append forward only an explicitly supplied original time'
   });
 });
 
+test('cloud append may omit an unchanged context', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-append-context-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const feedback = join(dir, 'feedback.md');
+  writeFileSync(feedback, 'Keep it short.');
+  await withService({}, async (_baseUrl, seen) => {
+    const client = new RSIClient({ mode: 'cloud', api_key: 'fixture' });
+    await client.execution_append_evidence('first', { files: [{ path: feedback, role: 'feedback' }] });
+    assert.deepEqual(seen.at(-1)!.body, {
+      files: [{ name: 'feedback.md', content: 'Keep it short.', encoding: 'utf-8', role: 'feedback' }],
+    });
+    const count = seen.length;
+    await assert.rejects(client.execution_append_evidence('first', { files: [] }), /context_path or files/);
+    await assert.rejects(
+      client.execution_create({ evidence: { files: [] } as never, idempotency_key: 'second' }),
+      /context_path/,
+    );
+    assert.equal(seen.length, count);
+  });
+});
+
 test('cloud sends the time validated before reading the evidence files', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rsi-evidence-time-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

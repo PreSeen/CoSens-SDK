@@ -10,7 +10,13 @@ import sys
 import time
 
 from . import task
-from .materials import authorized_test_files, digest, snapshot
+from .materials import (
+    authorized_test_files,
+    digest,
+    drop_unchanged_context,
+    latest_context,
+    snapshot,
+)
 from .model_headers import is_header_binding
 from .models import (
     TERMINAL,
@@ -478,12 +484,23 @@ class RSIClient:
         def append(conn, data):
             execution = self.store.get_in(conn, execution_id, "execution")
             validate(execution)
-            for material_id in execution["material_ids"]:
-                existing = self.store.get_in(conn, material_id, "material")["files"]
-                if len(existing) == len(data["files"]) and all(
-                    (before["path"], before["role"], before["sha256"])
-                    == (after["path"], after["role"], after["sha256"])
-                    for before, after in zip(existing, data["files"], strict=True)
+            attached = [
+                self.store.get_in(conn, material_id, "material")["files"]
+                for material_id in execution["material_ids"]
+            ]
+            data = drop_unchanged_context(data, [file for files in attached for file in files])
+            if not data["files"]:
+                return execution, False
+            if latest_context(data["files"]) is None:
+                # A context change is always new; otherwise skip files that are already attached.
+                incoming = [(file["path"], file["role"], file["sha256"]) for file in data["files"]]
+                if any(
+                    incoming == [
+                        (file["path"], file["role"], file["sha256"])
+                        for file in files
+                        if file["role"] != "context"
+                    ]
+                    for files in attached
                 ):
                     return execution, False
             material = self.store.insert(conn, "material", data)
@@ -543,11 +560,14 @@ class RSIClient:
             material_ids = list(current["material_ids"])
             policy = current["policy"]
             if data is not None:
-                files = [
+                attached = [
                     file
                     for material_id in material_ids
                     for file in self.store.get_in(conn, material_id, "material")["files"]
-                ] + data["files"]
+                ]
+                data = drop_unchanged_context(data, attached)
+            if data is not None and data["files"]:
+                files = attached + data["files"]
                 learning_paths = {file["path"] for file in files if file["role"] != "input"}
                 if any(file["role"] == "input" and file["path"] in learning_paths for file in files):
                     raise ValueError("current case inputs cannot also have a learning-only role")
@@ -581,7 +601,7 @@ class RSIClient:
             self.store.save(conn, {**current, "continuation_execution_id": successor["id"]})
             task.write_task_recipe(self.store, conn, successor)
             self.store.remember(conn, scope, idempotency_key, request, {"execution_id": successor["id"]})
-            return task.summary(self.store, conn, [root, successor]), data is not None
+            return task.summary(self.store, conn, [root, successor]), bool(data and data["files"])
 
         if evidence is None:
             with self.store.transaction() as conn:

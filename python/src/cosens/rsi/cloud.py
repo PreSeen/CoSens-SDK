@@ -68,11 +68,17 @@ def _upload(path, extra=None):
     return {"name": file.name, "content": content, "encoding": encoding, **(extra or {})}
 
 
-def _evidence(evidence, recipe_reference=None):
+def _evidence(evidence, recipe_reference=None, *, append=False):
+    """Build the upload body; an append may omit context_path when the context is unchanged."""
     reference = RecipeReference.model_validate(recipe_reference) if recipe_reference is not None else None
     if reference is not None and reference.recipe_version_id is not None:
         raise ValueError("recipe_reference.recipe_version_id requires local mode")
-    if not isinstance(evidence, dict) or not evidence.get("context_path"):
+    if not isinstance(evidence, dict):
+        raise ValueError("evidence needs context_path and files")
+    if append:
+        if not evidence.get("context_path") and not evidence.get("files"):
+            raise ValueError("evidence needs context_path or files")
+    elif not evidence.get("context_path"):
         raise ValueError("evidence needs context_path and files")
     created_at = evidence.get("created_at")
     if created_at is not None:
@@ -95,7 +101,9 @@ def _evidence(evidence, recipe_reference=None):
         if reference.recipe_id is not None:
             extra["recipe_id"] = reference.recipe_id
         files.append(_upload(reference.path, extra))
-    body = {"context": _upload(evidence["context_path"]), "files": files}
+    body = {"files": files}
+    if evidence.get("context_path"):
+        body = {"context": _upload(evidence["context_path"]), **body}
     if created_at is not None:
         body["created_at"] = created_at
     return body
@@ -300,7 +308,7 @@ class CloudRSIClient:
     def execution_append_evidence(self, execution_id, *, evidence):
         if isinstance(evidence, dict) and "input_text" in evidence:
             raise ValueError("input_text requires execution_create")
-        body = _evidence(evidence)
+        body = _evidence(evidence, append=True)
         return self._request("POST", f"/executions/{_segment(execution_id)}/evidence", json=body)
 
     def execution_cancel(self, execution_id):

@@ -11,6 +11,7 @@ from pydantic import (
     StrictInt,
     StringConstraints,
     TypeAdapter,
+    model_validator,
 )
 
 from . import task
@@ -53,11 +54,19 @@ class File(Contract):
 
 
 class ExecutionEvidence(Contract):
-    context_path: Text
+    # Omit context_path when the context has not changed since the last submission.
+    context_path: Text | None = None
     files: list[File] = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def has_content(self):
+        if self.context_path is None and not self.files:
+            raise ValueError("evidence needs context_path or files")
+        return self
 
 
 class ExecutionCreateEvidence(ExecutionEvidence):
+    context_path: Text
     input_text: Annotated[str | None, BeforeValidator(validate_task_input_text)] = None
 
 

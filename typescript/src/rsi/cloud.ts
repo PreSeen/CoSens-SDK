@@ -102,7 +102,7 @@ export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, 
 }
 
 type EvidenceInput = {
-  context_path: string;
+  context_path?: string;
   created_at?: string;
   files: { path: string; role: string }[];
 };
@@ -132,12 +132,16 @@ async function upload(
   return { name: basename(path), content, encoding, ...extra };
 }
 
+/** Build the upload body; an append may omit context_path when the context is unchanged. */
 async function evidenceBody(
   evidence: EvidenceInput,
   recipeReference?: RecipeReference,
+  append = false,
 ) {
-  if (!evidence?.context_path || !Array.isArray(evidence.files))
+  if (!Array.isArray(evidence?.files) || (!append && !evidence.context_path))
     throw new TypeError('evidence needs context_path and files');
+  if (!evidence.context_path && !evidence.files.length)
+    throw new TypeError('evidence needs context_path or files');
   const createdAt = evidence.created_at;
   if (createdAt !== undefined && !EvidenceCreatedAtSchema.safeParse(createdAt).success)
     throw new TypeError('evidence.created_at must be an ISO 8601 date and time with a timezone');
@@ -159,7 +163,7 @@ async function evidenceBody(
     files.push(await upload(path, { role: 'recipe', recipe_id }));
   }
   return {
-    context: await upload(evidence.context_path),
+    ...(evidence.context_path ? { context: await upload(evidence.context_path) } : {}),
     files,
     ...(createdAt === undefined ? {} : { created_at: createdAt }),
   };
@@ -356,7 +360,7 @@ export class CloudClient {
   async execution_append_evidence(id: string, evidence: EvidenceInput) {
     if (Object.hasOwn(evidence ?? {}, 'input_text'))
       throw new TypeError('input_text requires execution_create');
-    const body = await evidenceBody(evidence);
+    const body = await evidenceBody(evidence, undefined, true);
     return this.request('POST', `/executions/${segment(id)}/evidence`, {
       body,
     });

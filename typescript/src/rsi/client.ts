@@ -3,7 +3,13 @@ import { existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { authorizedTestFiles, digest, snapshot } from './materials.js';
+import {
+  authorizedTestFiles,
+  digest,
+  dropUnchangedContext,
+  latestContext,
+  snapshot,
+} from './materials.js';
 import { restartExecution } from './progress.js';
 import { Store, uid, now, encode, type RetryTarget } from './store.js';
 import { isHeaderBinding } from './model-headers.js';
@@ -485,11 +491,15 @@ export class RSIClient {
     const result = this.writeExecutionEvidence(
       evidence,
       current.runtime_config,
-      (data) => {
+      (snapshotted) => {
         const execution = this.store.get<Execution>(id, 'execution');
         validate(execution);
-        const alreadyAttached = execution.material_ids.some((materialId) => {
-          const existing = this.material_get(materialId).files;
+        const attached = execution.material_ids.map((materialId) => this.material_get(materialId).files);
+        const data = dropUnchangedContext(snapshotted, attached.flat());
+        if (!data.files.length) return { execution, attached: false };
+        // A context change is always new; otherwise skip files that are already attached.
+        const alreadyAttached = !latestContext(data.files) && attached.some((files) => {
+          const existing = files.filter(({ role }) => role !== 'context');
           return (
             existing.length === data.files.length &&
             existing.every((file, index) => {
@@ -523,7 +533,7 @@ export class RSIClient {
       return previous.execution_id;
     }
 
-    const restart = (data?: ReturnType<typeof snapshot>) => {
+    const restart = (snapshotted?: ReturnType<typeof snapshot>) => {
       const saved = replay();
       if (saved) return { execution: this.store.get<Execution>(saved.execution_id, 'execution'), attached: false };
       const [root, ...continuations] = readTaskChain(this.store, taskId);
@@ -539,8 +549,10 @@ export class RSIClient {
       const material_ids = [...current.material_ids];
       const task = current.policy.test_task;
       let policy = current.policy;
-      if (data) {
-        const files = [...this.execution_evidence(current), ...data.files];
+      const attachedFiles = snapshotted ? this.execution_evidence(current) : [];
+      const data = snapshotted && dropUnchangedContext(snapshotted, attachedFiles);
+      if (data?.files.length) {
+        const files = [...attachedFiles, ...data.files];
         const learningPaths = new Set(files.filter(({ role }) => role !== 'input').map(({ path }) => path));
         const inputs = files.filter(({ role }) => role === 'input');
         if (inputs.some(({ path }) => learningPaths.has(path)))
@@ -563,7 +575,7 @@ export class RSIClient {
       }, config);
       this.store.save({ ...parent, continuation_execution_id: execution.id });
       this.store.remember(scope, idempotencyKey, request, { execution_id: execution.id });
-      return { execution, attached: !!data };
+      return { execution, attached: !!data?.files.length };
     };
 
     const current = readTaskChain(this.store, taskId).at(-1)!;

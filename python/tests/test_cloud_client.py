@@ -418,6 +418,24 @@ def test_cloud_evidence_forwards_only_an_explicit_creation_time(tmp_path, create
             assert request["body"]["created_at"] == created_at
 
 
+def test_cloud_append_may_omit_an_unchanged_context(tmp_path):
+    feedback = tmp_path / "feedback.md"
+    feedback.write_text("Keep it short.", encoding="utf-8")
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", transport=transport)
+    client.execution_append_evidence(
+        "first", evidence={"files": [{"path": str(feedback), "role": "feedback"}]}
+    )
+    assert seen[0]["body"] == {
+        "files": [{"name": "feedback.md", "content": "Keep it short.", "encoding": "utf-8", "role": "feedback"}]
+    }
+    with pytest.raises(ValueError, match="context_path or files"):
+        client.execution_append_evidence("first", evidence={"files": []})
+    with pytest.raises(ValueError, match="context_path"):
+        client.execution_create(evidence={"files": []}, idempotency_key="second")
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize("created_at", [
     "20261123", "2026-11-23T09:00:00", "2026-02-30T09:00:00Z", 20261123,
     "0000-01-01T00:00:00Z", "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:00-01:00",

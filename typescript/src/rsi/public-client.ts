@@ -49,14 +49,20 @@ const evidenceFile = z.strictObject({
   path: text,
   role: z.enum(['input', 'artifact', 'reference', 'feedback']),
 });
-const evidence = z.strictObject({
+const createEvidence = z.strictObject({
   context_path: text,
   created_at: EvidenceCreatedAtSchema.optional(),
   files: z.array(evidenceFile).max(1000),
 });
-const localEvidence = evidence.omit({ created_at: true });
+// Omit context_path when the context has not changed since the last submission.
+const evidence = createEvidence.extend({ context_path: text.optional() });
+const hasContent = ({ context_path, files }: { context_path?: string; files: unknown[] }) =>
+  context_path !== undefined || files.length > 0;
+const localEvidence = evidence
+  .omit({ created_at: true })
+  .refine(hasContent, { message: 'evidence needs context_path or files' });
 const executionCreate = z.strictObject({
-  evidence: evidence.extend({ input_text: TaskInputTextSchema.optional() }),
+  evidence: createEvidence.extend({ input_text: TaskInputTextSchema.optional() }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
 });

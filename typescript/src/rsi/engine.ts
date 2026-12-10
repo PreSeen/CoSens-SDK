@@ -9,6 +9,7 @@ import type { RSIClient } from './client.js';
 import {
   atomic_json,
   authorizedTestFiles,
+  currentFiles,
   digest,
   inside,
   read_snapshot,
@@ -104,9 +105,9 @@ export class Engine {
   }
 
   private evidence(execution: Execution, forTest = false): EvidenceFile[] {
-    const files = execution.material_ids.flatMap(
+    const files = currentFiles(execution.material_ids.flatMap(
       (id) => this.client.material_get(id).files,
-    );
+    ));
     const task = execution.policy.test_task;
     if (forTest) return authorizedTestFiles(files, task);
     if (task?.replay_current_case) return files;
@@ -540,7 +541,10 @@ export class Engine {
     if (host &&
         !inputs.some((file) => file.path === file.snapshot && basename(file.path) === TASK_INPUT_FILENAME)) {
       // Explicit input_text takes precedence over the request in the host's sealed transcript.
-      const context = this.evidence(execution).find((file) => file.role === 'context');
+      // The first context holds the request frozen at creation; a later context does not replace it.
+      const context = execution.material_ids
+        .flatMap((id) => this.client.material_get(id).files)
+        .find((file) => file.role === 'context');
       const request = context && replayUserRequest(read_snapshot_text(context), host);
       if (request !== undefined) {
         testTask = { ...task, instruction: `${task.instruction}\n\nOriginal user request:\n${request}` };
