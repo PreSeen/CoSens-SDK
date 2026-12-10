@@ -62,8 +62,10 @@ def snapshot(root, manifest, config, *, input_bytes=None):
             "role": "context",
             "description": "Complete host context",
         }
-    ]
+    ] if manifest.context_path is not None else []
     refs.extend(f.model_dump() for f in manifest.files)
+    if not refs and input_bytes is None:
+        raise ValueError("material needs a context or files")
     files, total = [], 0
 
     def write_attachment(file, data):
@@ -112,11 +114,37 @@ def snapshot(root, manifest, config, *, input_bytes=None):
             "manifest": manifest.model_dump(),
             "files": files,
             "status": "ready",
-            "name": Path(manifest.context_path).name,
+            "name": Path(refs[0]["path"]).name if refs else TASK_INPUT_FILENAME,
         }
     except BaseException:
         shutil.rmtree(directory)
         raise
+
+
+def latest_context(files):
+    """Return the most recent context file; a later context replaces earlier ones."""
+    return next((file for file in reversed(files) if file["role"] == "context"), None)
+
+
+def current_files(files):
+    """Leave out the context files that a later context replaced."""
+    latest = latest_context(files)
+    return [file for file in files if file["role"] != "context" or file is latest]
+
+
+def drop_unchanged_context(data, files):
+    """Leave the context out of a new material when it repeats the latest stored context."""
+    stored, context = latest_context(files), latest_context(data["files"])
+    if stored is None or context is None or context["sha256"] != stored["sha256"]:
+        return data
+    Path(context["snapshot"]).unlink()
+    remaining = [file for file in data["files"] if file is not context]
+    return {
+        **data,
+        "manifest": {**data["manifest"], "context_path": None},
+        "files": remaining,
+        "name": Path(remaining[0]["path"]).name if remaining else data["name"],
+    }
 
 
 def read_snapshot_text(file):

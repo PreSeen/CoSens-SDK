@@ -133,7 +133,7 @@ run = client.execution_create(
 )
 ```
 
-`execution_append_evidence()` 的 `evidence` 使用相同的 `context_path`、`files`、`path` 和 `role` 规则，角色限于 `input`、`artifact`、`reference`、`feedback`。
+`execution_append_evidence()` 的 `evidence` 使用相同的 `files`、`path` 和 `role` 规则，角色限于 `input`、`artifact`、`reference`、`feedback`。追加时 `context_path` 选填：上下文有变化时传入改写后的完整上下文；未变化时省略。传入的上下文与该 Execution 最近一次保存的上下文逐字节相同时，SDK 不再重复保存。`context_path` 和 `files` 至少提供一项。`task_restart()` 的 `evidence` 遵循同样规则。分析只读取最近一次保存的上下文。
 
 本地完整文本上下文随 `context_path` 创建快照，无固定单文件或批次大小上限。Agent 通过 `read_evidence(locator, offset?, limit?, query?)` 读取，每页最多 8192 字符。按 `next_offset` 继续读取，或用 `query` 从指定位置查找下一处精确匹配。在较长的工具调用历史中，旧页的正文会从发给模型的请求中移除，原始快照和读取轨迹可供追查。普通附件以及云端上传仍适用各自的大小限制。
 
@@ -285,7 +285,7 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 
 ### 更新和澄清参数
 
-- `execution_append_evidence` 接收新增的 `context_path` 和 `files`。新证据递增输入版本并触发重新分析，测试继续使用创建时的输入范围。重试相同证据批次会复用原快照。
+- `execution_append_evidence` 接收新增的 `files`，上下文有变化时再传 `context_path`。与最近一次上下文相同的 `context_path` 不会重复保存；只含相同上下文、没有新文件的追加不产生变化。新证据递增输入版本并触发重新分析，测试继续使用创建时的输入范围。重试相同证据批次会复用原快照。
 - `question_id` 和 `question_revision` 来自 `execution_get().questions`。`answer` 为同一道题选中的选项 ID 数组或非空文本。多道题逐题提交到原 Execution。只要还有待回答的问题，SDK 就只保存答案，返回 `continuation_execution_id: null`。
 - 最后一道题回答后，SDK 创建一个继承全部答案的子 Execution，并返回 `continuation_execution_id`。原执行尚在排队或运行时，会停止并标记为 `cancelled`。原执行已经完成时，保留已有测试结果。重试最后一道相同答案将复用同一个子 Execution。
 - 宿主从返回的子 Execution ID 跟踪重新分析、生成和测试。子执行后续再次提出澄清问题时，按同样流程回答。

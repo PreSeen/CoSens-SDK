@@ -1441,6 +1441,82 @@ def test_public_input_text_is_snapshotted_for_replay(tmp_path):
     assert client.execution_get(created["id"])["result"]["test_status"] == "passed"
 
 
+def test_append_stores_the_context_only_when_it_changes(tmp_path):
+    client = PublicRSIClient(
+        data_dir=tmp_path / "sdk",
+        model_id="local-test",
+        api_key="fixture-key",
+        base_url="http://127.0.0.1:1/v1",
+        config={"auto_start": False},
+    )
+    context = tmp_path / "context.md"
+    context.write_text("User: write the answer to answer.txt")
+    source = tmp_path / "input.txt"
+    source.write_text("42")
+    feedback = tmp_path / "feedback.md"
+    feedback.write_text("User: keep the answer on one line")
+    created = client.execution_create(
+        evidence={"context_path": str(context), "files": [{"path": str(source), "role": "input"}]},
+        idempotency_key="delivery",
+    )
+
+    def roles(execution):
+        return [file["role"] for file in execution["evidence"]]
+
+    same = {"context_path": str(context), "files": [{"path": str(feedback), "role": "feedback"}]}
+    updated = client.execution_append_evidence(created["id"], evidence=same)
+    assert roles(updated) == ["context", "input", "feedback"]
+    material_id = updated["evidence"][-1]["locator"].split("/")[0]
+    assert [path.name for path in (client.data_dir / "materials" / material_id).iterdir()] == ["1.md"]
+    assert client.execution_append_evidence(created["id"], evidence=same) == updated
+    assert client.execution_append_evidence(
+        created["id"], evidence={"context_path": str(context), "files": []}
+    ) == updated
+    assert client.execution_append_evidence(
+        created["id"], evidence={"files": [{"path": str(feedback), "role": "feedback"}]}
+    ) == updated
+    with pytest.raises(ValidationError, match="context_path or files"):
+        client.execution_append_evidence(created["id"], evidence={"files": []})
+
+    more = tmp_path / "more.md"
+    more.write_text("User: also add a trailing newline")
+    without_context = client.execution_append_evidence(
+        created["id"], evidence={"files": [{"path": str(more), "role": "feedback"}]}
+    )
+    assert roles(without_context) == ["context", "input", "feedback", "feedback"]
+    context.write_text("User: write the answer to answer.txt\nUser: keep it on one line")
+    changed = client.execution_append_evidence(
+        created["id"], evidence={"context_path": str(context), "files": []}
+    )
+    assert roles(changed) == ["context", "input", "feedback", "feedback", "context"]
+    assert changed["input_revision"] == 4
+
+    class Recording(FileRuntime):
+        def analyze(self, context, files, trace_path):
+            self.analyzed = files
+            return super().analyze(context, files, trace_path)
+
+    runtime = Recording()
+    client._queue.run_pending(runtime=runtime)
+    contexts = [file for file in runtime.analyzed if file["role"] == "context"]
+    assert [file["sha256"] for file in contexts] == [changed["evidence"][-1]["sha256"]]
+    assert [file["role"] for file in runtime.analyzed] == ["input", "feedback", "feedback", "context"]
+
+
+def test_current_files_keep_only_the_latest_context():
+    from cosens.rsi.materials import current_files, latest_context
+
+    files = [
+        {"role": "context", "locator": "m1/0"},
+        {"role": "input", "locator": "m1/1"},
+        {"role": "context", "locator": "m2/0"},
+        {"role": "feedback", "locator": "m2/1"},
+    ]
+    assert latest_context(files)["locator"] == "m2/0"
+    assert [file["locator"] for file in current_files(files)] == ["m1/1", "m2/0", "m2/1"]
+    assert latest_context(files[1:2]) is None
+
+
 def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     from cosens.rsi import RSIClient as PublicClient
 

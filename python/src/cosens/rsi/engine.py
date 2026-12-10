@@ -7,7 +7,13 @@ from typing import TypedDict
 from pydantic import ValidationError
 
 from .chat_completions import ModelStatusError, ModelTimeout, ModelUnavailable
-from .materials import atomic_json, authorized_test_files, digest, read_snapshot
+from .materials import (
+    atomic_json,
+    authorized_test_files,
+    current_files,
+    digest,
+    read_snapshot,
+)
 from .models import (
     Analysis,
     Assessment,
@@ -94,11 +100,11 @@ class Engine:
         )
 
     def files(self, execution, *, test=False):
-        files = [
+        files = current_files([
             f
             for material_id in execution["material_ids"]
             for f in self.client.material_get(material_id)["files"]
-        ]
+        ])
         task = execution["policy"].get("test_task")
         if test:
             return authorized_test_files(files, task)

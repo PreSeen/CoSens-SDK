@@ -84,13 +84,15 @@ export function snapshot(
   const directory = join(root, 'materials', id);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const refs = [
-    {
+    ...(manifest.context_path == null ? [] : [{
       path: manifest.context_path,
-      role: 'context',
+      role: 'context' as const,
       description: 'Complete host context',
-    },
+    }]),
     ...manifest.files,
   ];
+  if (!refs.length && !inputText)
+    fail('invalid_argument', 'material needs a context or files');
   const files: EvidenceFile[] = [];
   let total = 0;
   const writeAttachment = (file: Omit<EvidenceFile, 'sha256' | 'size'>, data: Uint8Array) => {
@@ -136,13 +138,42 @@ export function snapshot(
       manifest,
       files,
       status: 'ready' as const,
-      name: basename(manifest.context_path),
+      name: refs.length ? basename(refs[0].path) : TASK_INPUT_FILENAME,
     };
   } catch (error) {
     rmSync(directory, { recursive: true, force: true });
     throw error;
   }
 }
+/** The most recent context file; a later context replaces earlier ones. */
+export function latestContext(files: EvidenceFile[]) {
+  return [...files].reverse().find((file) => file.role === 'context');
+}
+
+/** Leave out the context files that a later context replaced. */
+export function currentFiles(files: EvidenceFile[]) {
+  const latest = latestContext(files);
+  return files.filter((file) => file.role !== 'context' || file === latest);
+}
+
+/** Leave the context out of a new material when it repeats the latest stored context. */
+export function dropUnchangedContext<T extends { manifest: { context_path?: string | null }; files: EvidenceFile[]; name: string }>(
+  data: T,
+  files: EvidenceFile[],
+): T {
+  const stored = latestContext(files);
+  const context = latestContext(data.files);
+  if (!stored || !context || context.sha256 !== stored.sha256) return data;
+  rmSync(context.snapshot);
+  const remaining = data.files.filter((file) => file !== context);
+  return {
+    ...data,
+    manifest: { ...data.manifest, context_path: null },
+    files: remaining,
+    name: remaining.length ? basename(remaining[0].path) : data.name,
+  };
+}
+
 export function read_snapshot_text(file: EvidenceFile): string {
   const data = readFileSync(file.snapshot);
   if (digest(data) !== file.sha256)

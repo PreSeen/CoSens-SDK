@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { RSIClient as WorkerClient } from '../src/rsi/client.js';
 import { RSIClient } from '../src/rsi/index.js';
-import type { Execution, Question } from '../src/rsi/models.js';
+import type { Execution, Question, Runtime } from '../src/rsi/models.js';
 import { Store } from '../src/rsi/store.js';
 import { seedRecipe } from './recipe-fixtures.js';
 
@@ -144,4 +145,100 @@ test('Task restart follows legacy clarification and preserves the prior attempts
   assert.equal(detail.execution_id, runningAgain.execution_id);
   assert.equal((await client.task_restart(first.id, options)).execution_id, queued.id);
   assert.equal((await client.task_get(second.id)).execution_id, second.id);
+});
+
+test('append stores the context only when it changes and analysis reads the latest context', async (t) => {
+  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-append-context-'));
+  const client = new RSIClient({
+    data_dir, model_id: 'fixture', base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
+    config: { auto_start: false },
+  });
+  const worker = new WorkerClient({ data_dir, auto_start: false });
+  t.after(() => {
+    client.close();
+    worker.close();
+    rmSync(data_dir, { recursive: true, force: true });
+  });
+  const context_path = join(data_dir, 'context.md');
+  const input = join(data_dir, 'input.txt');
+  const feedback = join(data_dir, 'feedback.md');
+  const more = join(data_dir, 'more.md');
+  writeFileSync(context_path, 'User: write the answer to answer.txt');
+  writeFileSync(input, '42');
+  writeFileSync(feedback, 'User: keep the answer on one line');
+  writeFileSync(more, 'User: also add a trailing newline');
+  const created = await client.execution_create({
+    evidence: { context_path, files: [{ path: input, role: 'input' }] },
+    idempotency_key: 'delivery',
+  });
+  const roles = (execution: { evidence: { role: string }[] }) => execution.evidence.map(({ role }) => role);
+
+  const same = { context_path, files: [{ path: feedback, role: 'feedback' as const }] };
+  const updated = await client.execution_append_evidence(created.id, same);
+  assert.deepEqual(roles(updated), ['context', 'input', 'feedback']);
+  const materialId = updated.evidence.at(-1)!.locator.split('/')[0];
+  assert.deepEqual(readdirSync(join(data_dir, 'materials', materialId)), ['1.md']);
+  assert.deepEqual(await client.execution_append_evidence(created.id, same), updated);
+  assert.deepEqual(await client.execution_append_evidence(created.id, { context_path, files: [] }), updated);
+  assert.deepEqual(
+    await client.execution_append_evidence(created.id, { files: [{ path: feedback, role: 'feedback' }] }),
+    updated,
+  );
+  await assert.rejects(
+    () => client.execution_append_evidence(created.id, { files: [] }),
+    /context_path or files/,
+  );
+
+  const withoutContext = await client.execution_append_evidence(created.id, {
+    files: [{ path: more, role: 'feedback' }],
+  });
+  assert.deepEqual(roles(withoutContext), ['context', 'input', 'feedback', 'feedback']);
+  writeFileSync(context_path, 'User: write the answer to answer.txt\nUser: keep it on one line');
+  const changed = await client.execution_append_evidence(created.id, { context_path, files: [] });
+  assert.deepEqual(roles(changed), ['context', 'input', 'feedback', 'feedback', 'context']);
+  assert.equal(changed.input_revision, 4);
+
+  let analyzed: { role: string; sha256: string }[] = [];
+  const runtime: Runtime = {
+    async analyze(_context, files) {
+      analyzed = files;
+      return {
+        recipe_name: 'Write the answer',
+        sufficient_information: true,
+        rubrics: { criteria: [{ id: 'answer', description: 'Write the answer', source: 'agent_inference' }] },
+      };
+    },
+    async generate() {
+      return { name: 'Write the answer', description: 'Write the answer.', instructions: 'Write 42 to answer.txt.' };
+    },
+    async execute(_context, _files, workspace) {
+      writeFileSync(join(workspace, 'answer.txt'), '42');
+      return {};
+    },
+    async assess() {
+      return { verifiable: true, scores: [{ criterion_id: 'answer', score: 1, evidence: 'answer.txt' }], reason: 'Done.' };
+    },
+  };
+  await worker.run_pending({ runtime });
+  assert.deepEqual(analyzed.map(({ role }) => role), ['input', 'feedback', 'feedback', 'context']);
+  assert.equal(analyzed.at(-1)!.sha256, changed.evidence.at(-1)!.sha256);
+});
+
+test('restart with an unchanged context attaches no material', async (t) => {
+  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-restart-context-'));
+  const client = new RSIClient({
+    data_dir, model_id: 'fixture', base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
+    config: { auto_start: false },
+  });
+  t.after(() => {
+    client.close();
+    rmSync(data_dir, { recursive: true, force: true });
+  });
+  const context_path = join(data_dir, 'context.md');
+  writeFileSync(context_path, 'initial context');
+  const evidence = { context_path, files: [] };
+  const root = await client.execution_create({ evidence, idempotency_key: 'first' });
+  const restarted = await client.task_restart(root.id, { idempotency_key: 'restart', evidence });
+  assert.deepEqual((await client.execution_get(restarted.execution_id)).evidence, root.evidence);
+  assert.equal(readdirSync(join(data_dir, 'materials')).length, 1);
 });

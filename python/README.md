@@ -19,7 +19,7 @@ run = rsi.execution_create(
 print(rsi.execution_get(run["id"])["status"])
 ```
 
-For cloud RSI, `execution_create` and `execution_append_evidence` accept an optional offset-aware ISO 8601 timestamp in `evidence["created_at"]`. Supply the original creation time when known. Omitting it leaves the original time unknown.
+`execution_append_evidence` takes `context_path` only when the context changed: omit it to append files alone, and a context identical to the Execution's latest one is not stored again. Analysis reads the latest context. For cloud RSI, `execution_create` and `execution_append_evidence` accept an optional offset-aware ISO 8601 timestamp in `evidence["created_at"]`. Supply the original creation time when known. Omitting it leaves the original time unknown.
 
 In both modes, `execution_create()` accepts optional `evidence["input_text"]` and preserves it as a UTF-8 file named `task-input.txt` with role `input` for replay. The cloud SDK uploads the files listed in `evidence` and the optional `recipe_reference`.
 
