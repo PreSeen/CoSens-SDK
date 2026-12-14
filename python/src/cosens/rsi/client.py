@@ -189,7 +189,7 @@ class RSIClient:
         )
         return {
             **{field: execution[field] for field in fields},
-            "clarification_mode": execution["policy"].get("clarification_mode", "required"),
+            "clarification_mode": execution.get("policy", {}).get("clarification_mode", "required"),
             "name": execution.get("name") or "首次学习",
             "progress_percent": execution["progress_percent"],
             "evidence": [
