@@ -19,6 +19,7 @@ from .materials import (
 )
 from .model_headers import is_header_binding
 from .models import (
+    ClarificationMode,
     TERMINAL,
     Conflict,
     ExecutionPolicy,
@@ -294,6 +295,8 @@ class RSIClient:
         idempotency_key=None,
     ):
         policy = ExecutionPolicy.model_validate(policy).model_dump()
+        if policy["clarification_mode"] == "required":
+            del policy["clarification_mode"]  # Preserve existing idempotency fingerprints.
         test_task = policy["test_task"]
         if test_task is not None:
             # Preserve idempotency hashes for older requests that lack these fields.
@@ -372,13 +375,15 @@ class RSIClient:
 
     def execution_create_with_evidence(
         self, *, evidence, confirmation_ref, idempotency_key, base, resolve_base=None,
-        input_text=None,
+        input_text=None, clarification_mode: ClarificationMode = "required",
     ):
         request = {
             "evidence": evidence,
             "confirmation_ref": confirmation_ref,
             "base": base,
         }
+        if clarification_mode != "required":
+            request["clarification_mode"] = clarification_mode
         # Keep the existing call signature for the cloud service's evidence writer.
         snapshot_options = {}
         if input_text is not None:
@@ -417,6 +422,7 @@ class RSIClient:
                 {
                     "artifact_confirmed": True,
                     "confirmation_ref": confirmation_ref,
+                    "clarification_mode": clarification_mode,
                     "test_task": {
                         "instruction": (
                             "Repeat the current task using the Recipe and the supplied current "
@@ -849,8 +855,11 @@ class RSIClient:
                     "policy": parent["policy"],
                     "base_execution_id": execution_id,
                     "recipe_id": parent["recipe_id"],
-                    "publication_base_version_id": parent.get(
-                        "publication_base_version_id", parent.get("base_recipe_version_id")
+                    "publication_base_version_id": (
+                        parent["recipe_version_id"]
+                        if parent["policy"].get("clarification_mode") == "unattended"
+                        and (parent.get("result") or {}).get("published")
+                        else parent.get("publication_base_version_id", parent.get("base_recipe_version_id"))
                     ),
                     "base_recipe_version_id": parent["recipe_version_id"]
                     or parent.get("base_recipe_version_id"),

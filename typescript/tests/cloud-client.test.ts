@@ -233,10 +233,12 @@ test('cloud create uploads user text as a replay input', async (t) => {
         input_text: inputText,
       },
       idempotency_key: 'chat-delivery',
+      clarification_mode: 'unattended',
     });
     assert.equal(seen.length, 1);
     assert.deepEqual(seen[0].body, {
       idempotency_key: 'chat-delivery',
+      clarification_mode: 'unattended',
       context: { name: 'context.txt', content: context, encoding: 'utf-8' },
       files: [
         { name: 'todo.md', content: 'delivered output', encoding: 'utf-8', role: 'artifact' },

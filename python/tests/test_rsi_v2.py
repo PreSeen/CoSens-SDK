@@ -763,6 +763,18 @@ class TwoQuestionRuntime(FileRuntime):
         return result
 
 
+@pytest.mark.parametrize("output, published", [("42", True), ("wrong", False)])
+def test_unattended_keeps_questions_but_requires_passing_test(client, tmp_path, output, published):
+    execution = run(client, material(client, tmp_path)["id"], clarification_mode="unattended")
+    client.run_pending(runtime=FileRuntime(questions=True, output=output))
+    result = client.execution_get(execution["id"])
+    assert result["questions"][0]["id"] == "format"
+    assert result["answers"] == {}
+    assert result["result"]["provisional"] is False
+    assert result["result"]["published"] is published
+    assert result["result"]["test_status"] == ("passed" if published else "failed")
+
+
 def test_late_clarification_waits_for_all_answers_and_creates_child_once(
     client, tmp_path
 ):
