@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, TypeAdapter, ValidationError
 from .chat_completions import USER_AGENT
 from .models import (
     TASK_INPUT_FILENAME,
+    ClarificationMode,
     Conflict,
     InvalidState,
     NotFound,
@@ -46,6 +47,7 @@ MAX_REQUEST_BYTES = 10 * 1024 * 1024
 MAX_RECIPE_ZIP_BYTES = 8 * 1024 * 1024
 _ERRORS = {"not_found": NotFound, "conflict": Conflict, "invalid_state": InvalidState}
 _EVIDENCE_TIME = TypeAdapter(AwareDatetime)
+_CLARIFICATION_MODE = TypeAdapter(ClarificationMode)
 _EVIDENCE_TIME_SHAPE = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})",
     re.ASCII,
@@ -275,13 +277,19 @@ class CloudRSIClient:
 
     # Execution
 
-    def execution_create(self, *, evidence, idempotency_key, recipe_reference=None):
+    def execution_create(
+        self, *, evidence, idempotency_key, recipe_reference=None,
+        clarification_mode: ClarificationMode = "required",
+    ):
         if not isinstance(idempotency_key, str) or not idempotency_key:
             raise ValueError("idempotency_key must be a nonempty string")
+        clarification_mode = _CLARIFICATION_MODE.validate_python(clarification_mode)
         input_text = None
         if isinstance(evidence, dict) and "input_text" in evidence:
             input_text = validate_task_input_text(evidence["input_text"])
         body = {"idempotency_key": idempotency_key, **_evidence(evidence, recipe_reference)}
+        if clarification_mode != "required":
+            body["clarification_mode"] = clarification_mode
         if input_text is not None:
             body["files"].append({
                 "name": TASK_INPUT_FILENAME,

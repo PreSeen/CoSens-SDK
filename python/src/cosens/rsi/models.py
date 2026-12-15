@@ -344,11 +344,21 @@ class TestTask(Contract):
     checks: list[ObjectiveCheck] = Field(default_factory=list)
 
 
+ClarificationMode = Literal["required", "unattended"]
+
+
+def clarifications_block_publication(execution):
+    return execution["policy"].get("clarification_mode") != "unattended" and any(
+        f"{q['id']}:{q['revision']}" not in execution["answers"] for q in execution["questions"]
+    )
+
+
 class ExecutionPolicy(Contract):
     artifact_confirmed: Literal[True]
     confirmation_ref: str = Field(min_length=1)
     max_rounds: int = Field(default=2, ge=1, le=10)
     test_task: TestTask | None = None
+    clarification_mode: ClarificationMode = "required"
 
 
 class CriterionScore(Contract):

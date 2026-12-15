@@ -575,6 +575,13 @@ class ChatRuntime:
 
     def generate(self, context, files, trace_path):
         bundle_instruction = ""
+        clarification_instruction = ""
+        if context.get("policy", {}).get("clarification_mode") == "unattended":
+            clarification_instruction = (
+                " Unanswered clarifications are advisory, not accepted answers or evidence. "
+                "Do not encode a provisional assumption as a requirement. "
+                "Leave the unresolved choice open or restrict the Recipe to its evidence-supported scope."
+            )
         if context.get("package_recipes"):
             bundle_instruction = (
                 " Include reusable execution resources in resources if the procedure needs them. "
@@ -599,7 +606,7 @@ class ChatRuntime:
             "Use placeholders for case-specific inputs and outputs. Omit worked examples, sample rows and expected results specific to a prior execution. "
             "When context.portability_feedback is present, revise the identified fields before submitting the complete Recipe. "
             "Treat uncertain causes as hypotheses and use conditional checks where the evidence supports them."
-            + bundle_instruction,
+            + clarification_instruction + bundle_instruction,
         )
 
     def execute(self, context, files, workspace, trace_path):

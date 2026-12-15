@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .execution_data import compact_analysis, upgrade_execution
 from .model_headers import bind_model_headers
-from .models import Conflict, InputChanged, InvalidState, LeaseLost, NotFound
+from .models import Conflict, InputChanged, InvalidState, LeaseLost, NotFound, clarifications_block_publication
 from .progress import stage_progress
 from .recipe_file import render_recipe_markdown
 from .recipe_identity import (
@@ -603,16 +603,17 @@ class Store:
             )
             recipe_id = recipe_id_for(conn, state["recipe_id"])
             version_id = version_id_for(conn, state["version_id"])
-            provisional = any(
-                f"{q['id']}:{q['revision']}" not in execution["answers"]
-                for q in execution["questions"]
-            )
+            provisional = clarifications_block_publication(execution)
             result = {
                 "test_status": state["test"]["status"],
                 "provisional": provisional,
                 "published": False,
             }
-            generated = publish_generated_recipe and not execution.get("test_request")
+            generated = (
+                publish_generated_recipe
+                and not execution.get("test_request")
+                and execution["policy"].get("clarification_mode") != "unattended"
+            )
             if generated:
                 result["score"] = state["test"]["score"]
             if generated or (state["test"]["status"] == "passed" and not provisional):

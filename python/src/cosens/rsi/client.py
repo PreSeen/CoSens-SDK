@@ -22,7 +22,7 @@ from .model_headers import (
     credential_scope_id,
     normalize_request_headers,
 )
-from .models import Contract, InvalidState, NotFound, RecipeReference, validate_task_input_text
+from .models import ClarificationMode, Contract, InvalidState, NotFound, RecipeReference, validate_task_input_text
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -79,6 +79,7 @@ class RecipeListQuery(Contract):
 
 
 _TEXT = TypeAdapter(Text)
+_CLARIFICATION_MODE = TypeAdapter(ClarificationMode)
 _HEADERS = TypeAdapter(dict[str, str], config=ConfigDict(hide_input_in_errors=True))
 _ANSWER = TypeAdapter(Text | Annotated[list[Text], Field(min_length=1)])
 _REVISION = TypeAdapter(Positive)
@@ -188,6 +189,7 @@ class RSIClient:
         )
         return {
             **{field: execution[field] for field in fields},
+            "clarification_mode": execution.get("policy", {}).get("clarification_mode", "required"),
             "name": execution.get("name") or "首次学习",
             "progress_percent": execution["progress_percent"],
             "evidence": [
@@ -199,8 +201,12 @@ class RSIClient:
             ],
         }
 
-    def execution_create(self, *, evidence, idempotency_key, recipe_reference=None):
+    def execution_create(
+        self, *, evidence, idempotency_key, recipe_reference=None,
+        clarification_mode: ClarificationMode = "required",
+    ):
         submission_id = _TEXT.validate_python(idempotency_key)
+        clarification_mode = _CLARIFICATION_MODE.validate_python(clarification_mode)
         validated = ExecutionCreateEvidence.model_validate(evidence)
         submission = validated.model_dump(exclude={"input_text"})
         base = None
@@ -218,6 +224,7 @@ class RSIClient:
             idempotency_key=submission_id,
             base=base,
             resolve_base=self._resolve_recipe_base,
+            clarification_mode=clarification_mode,
         )
         return self._present_execution(execution)
 

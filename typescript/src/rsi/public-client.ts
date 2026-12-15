@@ -65,9 +65,11 @@ const executionCreate = z.strictObject({
   evidence: createEvidence.extend({ input_text: TaskInputTextSchema.optional() }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
+  clarification_mode: z.enum(['required', 'unattended']).optional(),
 });
 const localExecutionCreate = executionCreate.extend({
   evidence: executionCreate.shape.evidence.omit({ created_at: true }),
+  clarification_mode: z.literal('required').optional(),
 });
 const answer = z.strictObject({
   question_id: text,
@@ -114,6 +116,7 @@ export type Execution = Pick<
   | 'updated_at'
 > & {
   name: string;
+  clarification_mode?: 'required' | 'unattended';
   evidence: Pick<
     EvidenceFile,
     'path' | 'locator' | 'role' | 'sha256' | 'size'

@@ -17,6 +17,12 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 
 The host confirms the deliverable and selects the task trajectory. It submits the context and file paths to `execution_create`, then uses the returned ID to read status or answer clarification questions. The worker continues after the Hook returns.
 
+For unattended evaluation, pass `clarification_mode="unattended"` to the
+Python SDK, or `clarification_mode: 'unattended'` to the TypeScript cloud
+client on a supporting service. Questions remain visible and are not treated
+as answers; they do not prevent publication if replay passes. Omitting the
+mode preserves the default clarification gate on the cloud service.
+
 Before deriving new Rubrics, the worker reads context and files with the `feedback` role in a dedicated pass. It extracts reusable, explicit user requirements and corrections with their evidence references. The analysis combines them with task requirements and execution evidence. The extracted rules are available in `execution_get` → `analysis.feedback`. Supplying a fixed Rubrics version skips extraction for Rubric generation.
 
 When the learning evidence includes a correction, the worker records likely causes and their source references in `execution_get` → `analysis.attribution`. Recipe generation uses those findings to write reusable steps or checks. A successful `recipe_test` shows that the Recipe met the Rubrics on the test input.
