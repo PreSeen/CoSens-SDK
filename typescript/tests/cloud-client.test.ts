@@ -191,7 +191,7 @@ test('cloud create uploads only the named files', async () => {
     assert.equal(request.method, 'POST');
     assert.equal(request.url, '/api/rsi/executions');
     assert.equal(request.headers.authorization, 'Bearer k');
-    assert.match(String(request.headers['user-agent']), /^cosens-sdk-typescript\//);
+    assert.match(String(request.headers['user-agent']), /^cosens-typescript\//);
     assert.deepEqual(request.body.context, {
       name: 'context.txt',
       content: '[user] weekly report',
