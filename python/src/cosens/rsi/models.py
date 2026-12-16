@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 TASK_INPUT_FILENAME = "task-input.txt"
 # Match the whitespace characters in the TypeScript SDK's JavaScript pattern.
@@ -120,6 +120,19 @@ class RecipeReference(Contract):
         if self.recipe_version_id is not None and self.recipe_id is None:
             raise ValueError("recipe_version_id requires recipe_id")
         return self
+
+
+def _distinct_episodes(ids: list[str]) -> list[str]:
+    if len(set(ids)) != len(ids):
+        raise ValueError("episode_uuids must contain distinct IDs")
+    return ids
+
+
+EpisodeUUIDs = Annotated[
+    list[Annotated[str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"^\S+$")]],
+    Field(strict=True, max_length=16, json_schema_extra={"uniqueItems": True}),
+    AfterValidator(_distinct_episodes),
+]
 
 
 class MaterialManifest(Contract):

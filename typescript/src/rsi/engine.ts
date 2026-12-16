@@ -493,7 +493,7 @@ export class Engine {
     const promote = improves(selected, base);
     return {
       candidate: { ...candidate, version_id: selected.version_id }, test: selected,
-      promote, experience_events: experienceEvents(draft, promote, selected !== full),
+      promote, experience_events: experienceEvents(draft, promote, full, selected, execution.episode_uuids),
     };
   }
 

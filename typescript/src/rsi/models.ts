@@ -30,6 +30,8 @@ export const TaskInputTextSchema = z.string().refine(
   (value) => /\S/u.test(value) && !value.includes('\0'),
   'input_text must contain non-whitespace text without NUL characters',
 );
+export const EpisodeUUIDsSchema = z.array(z.string().max(256).regex(/^\S+$/u)).max(16)
+  .refine((ids) => new Set(ids).size === ids.length, 'episode_uuids must contain distinct IDs');
 export const TASK_INPUT_FILENAME = 'task-input.txt';
 export const ModelConfigSchema = z.strictObject({
   model: text,
@@ -375,6 +377,7 @@ export interface ExecutionAnswer {
   continuation_execution_id?: string;
 }
 export interface Execution extends ObjectMetadata {
+  episode_uuids?: string[];
   publication_base_version_id?: string | null;
   memory_region?: import('./cloud.js').CloudOptions['region'];
   learning_draft?: import('./experience.js').LearningDraft;

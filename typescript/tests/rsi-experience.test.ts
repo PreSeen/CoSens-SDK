@@ -10,6 +10,8 @@ import type { Runtime } from '../src/rsi/models.js';
 const content = { name: 'Order records', description: 'Preserve the order of records.', instructions: 'Copy the list.' };
 const recalled = (experience_id: string, status: string) => ({
   experience_id, situation: 'Ordered input', action: 'Use stable ordering',
+  context: { episodes: [{ uuid: 'ep-prior', text: 'Private recalled detail' }],
+    entities: [{ uuid: 'ent-prior', name: 'Private customer' }], related_experience_ids: ['exp-related'] },
   pattern: { kind: 'failure_pattern', root_cause: 'Order lost', status, recurrence_count: 2,
     revision: 3, side_effect_notes: ['Private caution'] },
 });
@@ -31,7 +33,7 @@ function fixture(t: TestContext) {
   });
   const context_path = join(data_dir, 'context.txt');
   writeFileSync(context_path, 'Keep the records in the source order.');
-  const evidence = { context_path, files: [] };
+  const evidence = { context_path, files: [], episode_uuids: ['host-ep'] };
   const path = join(data_dir, 'RECIPE.md');
   const markdown = '---\nname: Order records\ndescription: Preserve the order of records.\n---\nCopy the list.';
   writeFileSync(path, markdown);
@@ -61,6 +63,7 @@ function fixture(t: TestContext) {
     async generate(context, files) {
       const learning = context.experience_learning as { recalled: { experience_id: string }[] };
       assert.deepEqual(learning.recalled.map((row) => row.experience_id), ['exp_order', 'exp_other', 'ordinary', 'exp_plain', 'exp_solved']);
+      assert.match(JSON.stringify(learning.recalled), /Private recalled detail/);
       const evidence_locators = [files.find(({ role }) => role === 'context')!.locator];
       return {
         ...content, no_action: false,
@@ -75,7 +78,7 @@ function fixture(t: TestContext) {
       };
     },
     async execute(context, files, workspace) {
-      assert.doesNotMatch(JSON.stringify(context), /exp_order|Private caution|evidence_locators|source_pattern_ids/);
+      assert.doesNotMatch(JSON.stringify(context), /exp_order|Private caution|ep-prior|Private recalled detail|evidence_locators|source_pattern_ids/);
       assert.deepEqual(files, []);
       const instructions = (context.recipe as typeof content).instructions;
       runs.push(instructions);
@@ -112,6 +115,10 @@ test('Experience Learning replays the baseline and removes a harmful rule before
   assert.equal(calls[1].body.experience_id, 'exp_order');
   assert.equal(calls[1].body.pattern.expected_revision, 3);
   assert.equal(calls[1].body.pattern.outcome, 'accepted');
+  assert.equal(calls[1].body.pattern.recipe_id, result.recipe_id);
+  assert.equal(calls[1].body.pattern.recipe_version_id, result.recipe_version_id);
+  assert.deepEqual(calls[1].body.pattern.episode_uuids, ['host-ep']);
+  assert.equal(calls[2].body.pattern.recipe_version_id, result.test_results[0].version_id);
   assert.match(calls[2].body.experience_id, /^exp_[a-f0-9]{64}$/);
   assert.equal(calls[2].body.pattern.expected_revision, 0);
   assert.equal(calls[2].body.pattern.outcome, 'harmful');
@@ -255,15 +262,30 @@ test('a Memory revision conflict prevents promotion', async (t) => {
 });
 
 test('cloud and local learning use the standard requests and shared Memory endpoints', async (t) => {
-  const { client, request, calls } = fixture(t);
+  const { client, request, calls, worker } = fixture(t);
   const input = { evidence: request.evidence, idempotency_key: 'default' };
   const first = await client.execution_create(input);
   assert.equal((await client.execution_create(input)).id, first.id);
   const cloud = new RSIClient({ mode: 'cloud', region: 'US' });
   await cloud.execution_create(input);
-  assert.deepEqual(Object.keys(calls[0].body).sort(), ['context', 'files', 'idempotency_key']);
+  assert.deepEqual(Object.keys(calls[0].body).sort(), ['context', 'episode_uuids', 'files', 'idempotency_key']);
+  assert.deepEqual(calls[0].body.episode_uuids, ['host-ep']);
+  await assert.rejects(client.execution_create({ ...input, evidence: { ...input.evidence, episode_uuids: ['other'] } }), /idempotency/);
+  const next = await client.task_restart(first.id, { idempotency_key: 'retry' });
+  assert.deepEqual(worker.execution_get(next.execution_id).episode_uuids, ['host-ep']);
+  for (const invalid of [[' '], ['x'.repeat(257)], ['a', 'a'], Array.from({ length: 17 }, (_, i) => String(i))])
+    await assert.rejects(cloud.execution_create({ ...input, evidence: { ...input.evidence, episode_uuids: invalid } }));
   await memoryExperienceSearch({ query: 'order' });
   await memoryExperienceUpsert({ experienceId: 'old', situation: 'list', action: 'sort', result: 'done' });
   assert.deepEqual(calls[1].body, { query: 'order', limit: 10 });
   assert.deepEqual(calls[2].body, { experience_id: 'old', situation: 'list', action: 'sort', result: 'done' });
+});
+
+test('Memory context cannot be copied into an executable Recipe', async (t) => {
+  const { runtime, run, calls, runs } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => ({ ...await generate(...args) as object, instructions: 'Copy Private recalled detail' });
+  assert.equal((await run()).error?.code, 'invalid_model_output');
+  assert.equal(calls.length, 1);
+  assert.equal(runs.length, 0);
 });

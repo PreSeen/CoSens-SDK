@@ -120,7 +120,8 @@ export function memoryExperienceSearch(options: MemoryEndpointOptions & VirtualU
   }, options, { baseUrl, apiKey });
 }
 
-export interface ExperiencePatternEvent {
+export type ExperiencePatternEvent = {
+  episode_uuids?: string[];
   event_id: string;
   expected_revision: number;
   kind: 'failure_pattern' | 'success_pattern';
@@ -129,7 +130,7 @@ export interface ExperiencePatternEvent {
   outcome: 'observed' | 'accepted' | 'rejected' | 'helpful' | 'harmful';
   note?: string;
   merge_from?: { experience_id: string; revision: number }[];
-}
+} & ({ recipe_id: string; recipe_version_id: string } | { recipe_id?: never; recipe_version_id?: never });
 
 export function memoryExperienceUpsert(options: MemoryEndpointOptions & VirtualUserSelection & {
   experienceId: string;

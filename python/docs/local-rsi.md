@@ -83,6 +83,10 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 
 SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合当前学习材料提取最多 6 条有证据的模式，并生成最多 4 条条件规则。执行器只接收编译后的 Recipe、评分要求和获准回放的输入。经验 ID、证据引用和历史评价留在学习侧。
 
+如果宿主已确认当前交付使用了哪些 Memory 片段，可在创建时提交 `evidence.episode_uuids`。SDK 将这些引用随任务保存，在澄清续跑和重启时保留。提交相同幂等键时，来源列表必须一致。经验写回会附带实际评测的 `recipe_id`、`recipe_version_id` 和宿主提交的来源列表。移除规则后取得改进时，被移除规则的反馈关联包含该规则的候选版本。Memory 校验片段归属。
+
+检索结果的可选 `context` 包含关联的记忆片段、实体和其他经验 ID。生成器将它们作为历史参考，当前规则仍须引用本次学习材料。SDK 不会从这些检索结果、文件定位符或模型输出推断本次交付的来源 ID。
+
 首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。未胜出时最多再试一次，移除置信度最低的末条规则，同时保留其他内容。必评项不可验证时停止发布。每轮学习最多回放三次，额外回放会消耗模型调用。
 
 查看 `result.learning_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。Memory 按事件去重，写入时检查经验版本。冲突或访问失败会中止发布。显式调用 `recipe_test` 不触发经验读写。
@@ -95,6 +99,7 @@ SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合
 | `evidence.context_path` | 必填。 | 上下文文件路径。 |
 | `evidence.files` | 本地模式和 TS 云端模式必填。Python 云端模式可省略，默认 `[]`。 | 文件项数组，无附加文件时传 `[]`。本地模式下，附加文件与参考 Recipe、`input_text` 生成的文件合计最多 1000 个。 |
 | `evidence.created_at` | 云端模式选填，也用于 `execution_append_evidence()`。 | 材料的原始创建时间，使用带 `Z` 或 UTC 偏移的 ISO 8601 日期时间。原始时间未知时省略。 |
+| `evidence.episode_uuids` | 选填，仅用于 `execution_create()`。 | 当前账号下已知的来源片段 UUID 数组，最多 16 个，不能重复，每个 1 至 256 字符。未知时省略。 |
 | `evidence.input_text` | 选填，仅用于 `execution_create()`。 | 用于回放的用户原文。须含非空白字符且不能含 NUL。SDK 将原文保存为 UTF-8 的 `task-input.txt`，角色为 `input`。 |
 | `evidence.files[].path` | 每个文件项必填。 | 本地文件路径。 |
 | `evidence.files[].role` | 每个文件项必填。 | 取值 `input`、`artifact`、`reference` 或 `feedback`。 |

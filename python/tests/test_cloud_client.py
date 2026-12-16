@@ -483,3 +483,17 @@ def test_recipe_destination_matches_only_the_same_base_and_virtual_user():
     assert not _matches_recipe_destination({**current, "virtual_user_id": "vu2"}, current)
     for base in (cn, cn + "/api", cn + "/api/v1", cn + "/v1", "https://other.test/api/rsi"):
         assert not _matches_recipe_destination({"base_url": base, "virtual_user_id": "vu1"}, current)
+
+
+def test_cloud_create_carries_only_declared_source_episodes(tmp_path):
+    context = tmp_path / "context.md"
+    context.write_text("Report")
+    evidence = {"context_path": str(context), "files": []}
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", transport=transport)
+    client.execution_create(evidence={**evidence, "episode_uuids": ["ep-a"]}, idempotency_key="create")
+    assert seen[0]["body"]["episode_uuids"] == ["ep-a"]
+    for invalid in [[" "], ["x" * 257], ["a", "a"], list(map(str, range(17)))]:
+        with pytest.raises(ValueError):
+            client.execution_create(evidence={**evidence, "episode_uuids": invalid}, idempotency_key="other")
+    assert len(seen) == 1

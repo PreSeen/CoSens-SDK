@@ -28,6 +28,9 @@ def events(monkeypatch):
             return httpx.Response(200, json={"items": [{"experience_id": "legacy", "situation": "Output",
                                                   "action": "Verify", "result": "Correct"}] + [
                 {"experience_id": key, "situation": "Text output", "action": "Check format",
+                 "context": {"episodes": [{"uuid": "ep-prior", "text": "Private recalled detail"}],
+                             "entities": [{"uuid": "ent-prior", "name": "Private customer"}],
+                             "related_experience_ids": ["exp-related"]},
                  "pattern": {"revision": 3, "kind": "failure_pattern", "status": status,
                           "root_cause": "Formatting", "recurrence_count": 2, "side_effect_notes": []}}
                 for key, status in [("exp_old", "addressed"), ("exp_format", "persistent")]
@@ -47,6 +50,7 @@ class LearningRuntime(FileRuntime):
     def generate(self, context, files, trace_path):
         recalled = context["experience_learning"]["recalled"]
         assert [item["experience_id"] for item in recalled] == ["exp_format", "legacy", "exp_old"]
+        assert recalled[0]["context"]["episodes"][0]["text"] == "Private recalled detail"
         assert recalled[1]["result"] == "Correct" and "pattern" not in recalled[1]
         content = super().generate(context, files, trace_path)
         return dict(content, no_action=False, patterns=[{
@@ -58,6 +62,7 @@ class LearningRuntime(FileRuntime):
 
     def execute(self, context, files, workspace, trace_path):
         assert "exp_format" not in json.dumps(context)
+        assert "ep-prior" not in json.dumps(context) and "Private recalled detail" not in json.dumps(context)
         assert "experience_learning" not in context
         assert set(context["recipe"]) == {"name", "description", "instructions"}
         return super().execute(context, files, workspace, trace_path)
@@ -79,6 +84,9 @@ def test_paired_replay_rejects_ties_and_keeps_active_version(client, tmp_path, e
     assert first["result"]["learning_decision"] == "promote"
     assert events[0]["pattern"]["expected_revision"] == 3
     assert events[0]["pattern"]["outcome"] == "accepted"
+    assert events[0]["pattern"]["recipe_id"] == first["recipe_id"]
+    assert events[0]["pattern"]["recipe_version_id"] == first["recipe_version_id"]
+    assert "episode_uuids" not in events[0]["pattern"]
     version = first["recipe_version_id"]
     second = learn(client, tmp_path, LearningRuntime(), version)
     assert second["status"] == "completed", second["error"]
@@ -105,6 +113,7 @@ def test_ablation_only_changes_the_rule(client, tmp_path, events):
     assert result["recipe_version_id"] == reduced["version_id"]
     assert result["result"]["published"]
     assert events[0]["pattern"]["outcome"] == "harmful"
+    assert events[0]["pattern"]["recipe_version_id"] == full["version_id"]
     assert events[0]["pattern"]["note"]
 
 
@@ -243,3 +252,42 @@ def test_explicit_replay_does_not_access_memory(client, tmp_path, events, monkey
     assert result["result"]["test_status"] == "passed"
     assert "learning_decision" not in result["result"]
     assert len(events) == 1
+
+
+def test_host_episode_ids_are_part_of_the_request_and_survive_restart(tmp_path, events):
+    from cosens.rsi import RSIClient as PublicClient
+    from cosens.rsi.models import Conflict
+
+    context = tmp_path / "context.txt"
+    context.write_text("Write an answer")
+    local = PublicClient(data_dir=tmp_path / "db", config={"auto_start": False},
+                         model_id="test", api_key="fixture", base_url="https://model.example")
+    evidence = {"context_path": str(context), "files": [], "episode_uuids": ["host-ep"]}
+    public = local.execution_create(evidence=evidence, idempotency_key="case")
+    with pytest.raises(Conflict):
+        local.execution_create(evidence={**evidence, "episode_uuids": ["other"]}, idempotency_key="case")
+    restarted = local.task_restart(public["id"], idempotency_key="retry")
+    queue = local._queue
+    assert queue.execution_get(restarted["execution_id"])["episode_uuids"] == ["host-ep"]
+    queue.run_pending(runtime=LearningRuntime(questions=True))
+    assert not events
+    question = queue.execution_get(restarted["execution_id"])["questions"][0]
+    continuation = queue.execution_clarification_answer(
+        restarted["execution_id"], question_id=question["id"], question_revision=question["revision"],
+        selected_option_ids=["decimal"],
+    )
+    child = queue.execution_get(continuation["continuation_execution_id"])
+    assert child["episode_uuids"] == ["host-ep"]
+    queue.run_pending(runtime=LearningRuntime())
+    assert events[0]["pattern"]["episode_uuids"] == ["host-ep"]
+
+
+@pytest.mark.parametrize("private", ["Private recalled detail", "Private customer", "ep-prior", "ent-prior", "exp-related"])
+def test_recalled_context_cannot_be_copied_into_recipe(client, tmp_path, events, private):
+    class Leaking(LearningRuntime):
+        def generate(self, *args):
+            return dict(super().generate(*args), instructions=f"Use {private}")
+
+    result = learn(client, tmp_path, Leaking())
+    assert result["status"] == "failed"
+    assert not result["test_results"] and not events

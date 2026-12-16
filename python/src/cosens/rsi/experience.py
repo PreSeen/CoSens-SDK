@@ -25,12 +25,29 @@ class PatternState(BaseModel):
     side_effect_notes: list[str]
 
 
+class ContextEpisode(BaseModel):
+    uuid: Identifier
+    text: str
+
+
+class ContextEntity(BaseModel):
+    uuid: Identifier
+    name: str
+
+
+class ExperienceContext(BaseModel):
+    episodes: list[ContextEpisode]
+    entities: list[ContextEntity]
+    related_experience_ids: list[Identifier]
+
+
 class RecalledExperience(BaseModel):
     experience_id: Identifier
     situation: str
     action: str
     result: str | None = None
     pattern: PatternState | None = None
+    context: ExperienceContext | None = None
 
 
 class Pattern(Contract):
@@ -136,6 +153,11 @@ def compile_plan(content, recalled, files, literals):
     content["instructions"] = render(plan["instructions"], rules)
     private = locators | {item["experience_id"] for item in recalled}
     private.update(note for item in recalled if "pattern" in item for note in item["pattern"]["side_effect_notes"] if note)
+    for item in recalled:
+        if context := item.get("context"):
+            private.update(context["related_experience_ids"])
+            for record in (*context["episodes"], *context["entities"]):
+                private.update(value for value in record.values() if value)
     if any(token in text for text in recipe_rule_text(content) for token in private):
         raise ModelOutputError("Recipe contains private evidence or experience identifiers")
     return plan
@@ -160,7 +182,7 @@ def _digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def events(state, plan, decision, dropped=None):
+def events(state, plan, decision, dropped, *, selected_version_id, episode_uuids):
     origin = f"{state['execution_id']}:{state['input_revision']}"
     source = f"{origin}:{state['round']}"
     retained = [rule for rule in plan["rules"] if rule != dropped]
@@ -170,6 +192,7 @@ def events(state, plan, decision, dropped=None):
         previous = plan["revisions"].get(key, 0)
         experience_id = key if key in plan["revisions"] else "exp_" + _digest(f"{origin}:{key}")
         outcome, note = "observed", ""
+        version_id = selected_version_id
         applied = [r["instruction"] for r in retained if key in r["source_pattern_ids"]]
         if applied:
             if decision == "promote":
@@ -177,6 +200,8 @@ def events(state, plan, decision, dropped=None):
             else:
                 outcome, note = "rejected", "Did not win replay with " + " / ".join(applied)
         elif dropped and key in dropped["source_pattern_ids"]:
+            # The removed rule was evaluated only in the full candidate.
+            version_id = state["version_id"]
             outcome = "harmful" if len(dropped["source_pattern_ids"]) == 1 else "rejected"
             note = "Replay improved after removing this rule: " + dropped["instruction"]
         payloads.append({
@@ -189,6 +214,9 @@ def events(state, plan, decision, dropped=None):
                 "kind": pattern["kind"],
                 "root_cause": pattern["root_cause"],
                 "source_ref": source,
+                "recipe_id": state["recipe_id"],
+                "recipe_version_id": version_id,
+                **({"episode_uuids": episode_uuids} if episode_uuids else {}),
                 "outcome": outcome,
                 "note": note[:400],
             },

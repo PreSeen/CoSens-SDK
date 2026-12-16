@@ -23,7 +23,7 @@ from .model_headers import (
     normalize_request_headers,
 )
 from .models import (
-    ClarificationMode, Contract, InvalidState, NotFound, RecipeReference, validate_task_input_text,
+    ClarificationMode, Contract, EpisodeUUIDs, InvalidState, NotFound, RecipeReference, validate_task_input_text,
 )
 
 Text = Annotated[str, StringConstraints(min_length=1)]
@@ -68,6 +68,7 @@ class ExecutionEvidence(Contract):
 
 
 class ExecutionCreateEvidence(ExecutionEvidence):
+    episode_uuids: EpisodeUUIDs = Field(default_factory=list)
     context_path: Text
     input_text: Annotated[str | None, BeforeValidator(validate_task_input_text)] = None
 
@@ -211,7 +212,7 @@ class RSIClient:
         submission_id = _TEXT.validate_python(idempotency_key)
         clarification_mode = _CLARIFICATION_MODE.validate_python(clarification_mode)
         validated = ExecutionCreateEvidence.model_validate(evidence)
-        submission = validated.model_dump(exclude={"input_text"})
+        submission = validated.model_dump(exclude={"input_text", "episode_uuids"})
         base = None
         if recipe_reference is not None:
             reference = RecipeReference.model_validate(recipe_reference)
@@ -223,6 +224,7 @@ class RSIClient:
         execution = self._queue.execution_create_with_evidence(
             evidence=submission,
             input_text=validated.input_text,
+            episode_uuids=validated.episode_uuids,
             confirmation_ref=submission_id,
             idempotency_key=submission_id,
             base=base,

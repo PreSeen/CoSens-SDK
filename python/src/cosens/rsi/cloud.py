@@ -26,6 +26,7 @@ from .models import (
     TASK_INPUT_FILENAME,
     ClarificationMode,
     Conflict,
+    EpisodeUUIDs,
     InvalidState,
     NotFound,
     RecipeReference,
@@ -288,6 +289,9 @@ class CloudRSIClient:
         if isinstance(evidence, dict) and "input_text" in evidence:
             input_text = validate_task_input_text(evidence["input_text"])
         body = {"idempotency_key": idempotency_key, **_evidence(evidence, recipe_reference)}
+        episode_uuids = TypeAdapter(EpisodeUUIDs).validate_python(evidence.get("episode_uuids", []))
+        if episode_uuids:
+            body["episode_uuids"] = episode_uuids
         if clarification_mode != "required":
             body["clarification_mode"] = clarification_mode
         if input_text is not None:
@@ -316,6 +320,8 @@ class CloudRSIClient:
     def execution_append_evidence(self, execution_id, *, evidence):
         if isinstance(evidence, dict) and "input_text" in evidence:
             raise ValueError("input_text requires execution_create")
+        if isinstance(evidence, dict) and "episode_uuids" in evidence:
+            raise ValueError("episode_uuids is only supported by execution_create")
         body = _evidence(evidence, append=True)
         return self._request("POST", f"/executions/{_segment(execution_id)}/evidence", json=body)
 

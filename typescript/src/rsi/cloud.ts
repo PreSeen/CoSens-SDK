@@ -7,6 +7,7 @@ import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.
 import { USER_AGENT } from './chat-completions.js';
 import {
   EvidenceCreatedAtSchema,
+  EpisodeUUIDsSchema,
   RecipeReferenceSchema,
   RSIError,
   TASK_INPUT_FILENAME,
@@ -322,7 +323,7 @@ export class CloudClient {
   }
 
   async execution_create(request: {
-    evidence: EvidenceInput & { input_text?: string };
+    evidence: EvidenceInput & { input_text?: string; episode_uuids?: string[] };
     idempotency_key: string;
     recipe_reference?: RecipeReference;
     clarification_mode?: 'required' | 'unattended';
@@ -330,6 +331,7 @@ export class CloudClient {
     if (!request?.idempotency_key)
       throw new TypeError('idempotency_key must be a nonempty string');
     const clarificationMode = z.enum(['required', 'unattended']).default('required').parse(request.clarification_mode);
+    const episode_uuids = EpisodeUUIDsSchema.optional().parse(request.evidence?.episode_uuids);
     const inputText = TaskInputTextSchema.optional().parse(request.evidence?.input_text);
     const evidence = await evidenceBody(request.evidence, request.recipe_reference);
     if (inputText !== undefined) {
@@ -343,6 +345,7 @@ export class CloudClient {
     return this.request('POST', '/executions', {
       body: {
         idempotency_key: request.idempotency_key,
+        ...(episode_uuids?.length ? { episode_uuids } : {}),
         ...(clarificationMode === 'unattended' ? { clarification_mode: clarificationMode } : {}),
         ...evidence,
       },
@@ -361,6 +364,8 @@ export class CloudClient {
   }
 
   async execution_append_evidence(id: string, evidence: EvidenceInput) {
+    if (Object.hasOwn(evidence ?? {}, 'episode_uuids'))
+      throw new TypeError('episode_uuids requires execution_create');
     if (Object.hasOwn(evidence ?? {}, 'input_text'))
       throw new TypeError('input_text requires execution_create');
     const body = await evidenceBody(evidence, undefined, true);

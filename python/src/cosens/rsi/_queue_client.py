@@ -376,13 +376,15 @@ class RSIClient:
     def execution_create_with_evidence(
         self, *, evidence, confirmation_ref, idempotency_key, base, resolve_base=None,
         input_text=None, clarification_mode: ClarificationMode = "required",
-        memory_region=None,
+        memory_region=None, episode_uuids=None,
     ):
         request = {
             "evidence": evidence,
             "confirmation_ref": confirmation_ref,
             "base": base,
         }
+        if episode_uuids:
+            request["episode_uuids"] = episode_uuids
         if clarification_mode != "required":
             request["clarification_mode"] = clarification_mode
         # Keep the existing call signature for the cloud service's evidence writer.
@@ -438,6 +440,7 @@ class RSIClient:
                 conn,
                 {
                     **({"memory_region": memory_region} if memory_region else {}),
+                    **({"episode_uuids": episode_uuids} if episode_uuids else {}),
                     "material_ids": [material["id"]],
                     "recipe_id": recipe["id"]
                     if recipe
@@ -599,6 +602,7 @@ class RSIClient:
                     "name": current.get("name"),
                     "base_execution_id": current["id"],
                     **({"memory_region": current["memory_region"]} if current.get("memory_region") else {}),
+                    **({"episode_uuids": current["episode_uuids"]} if current.get("episode_uuids") else {}),
                     "recipe_id": current["recipe_id"],
                     "base_recipe_version_id": root.get("base_recipe_version_id"),
                     "publication_base_version_id": root.get("publication_base_version_id"),
@@ -857,6 +861,7 @@ class RSIClient:
                     "material_ids": parent["material_ids"],
                     "policy": parent["policy"],
                     **({"memory_region": parent["memory_region"]} if parent.get("memory_region") else {}),
+                    **({"episode_uuids": parent["episode_uuids"]} if parent.get("episode_uuids") else {}),
                     "base_execution_id": execution_id,
                     "recipe_id": parent["recipe_id"],
                     "publication_base_version_id": (

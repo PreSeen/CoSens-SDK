@@ -3,6 +3,7 @@ import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
   EvidenceCreatedAtSchema,
+  EpisodeUUIDsSchema,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -62,7 +63,10 @@ const localEvidence = evidence
   .omit({ created_at: true })
   .refine(hasContent, { message: 'evidence needs context_path or files' });
 const executionCreate = z.strictObject({
-  evidence: createEvidence.extend({ input_text: TaskInputTextSchema.optional() }),
+  evidence: createEvidence.extend({
+    input_text: TaskInputTextSchema.optional(),
+    episode_uuids: EpisodeUUIDsSchema.optional(),
+  }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
   clarification_mode: z.enum(['required', 'unattended']).optional(),
@@ -275,7 +279,7 @@ export class RSIClient {
   async execution_create(request: ExecutionCreate): Promise<Execution> {
     if (this.#cloud) return this.#cloud.execution_create(request);
     const {
-      evidence: { context_path, files, input_text },
+      evidence: { context_path, files, input_text, episode_uuids },
       idempotency_key,
       recipe_reference,
     } = localExecutionCreate.parse(request);
@@ -291,6 +295,7 @@ export class RSIClient {
       idempotency_key,
       confirmation_ref: idempotency_key,
       memory_region: this.#memoryRegion,
+      ...(episode_uuids?.length ? { episode_uuids } : {}),
       base: recipeId ? { kind: 'recipe', id: recipeId, version_id: recipe_reference?.recipe_version_id } : null,
     }, this.#uploadHeaders, this.#rsiBaseUrl);
     return {

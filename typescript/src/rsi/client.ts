@@ -54,6 +54,7 @@ import {
 } from './models.js';
 
 type EvidenceExecutionCreate = {
+  episode_uuids?: string[];
   memory_region?: Execution['memory_region'];
   evidence: MaterialManifest;
   input_text?: string;
@@ -282,6 +283,7 @@ export class RSIClient {
       name?: string;
       test_request?: Execution['test_request'];
       memory_region?: Execution['memory_region'];
+      episode_uuids?: string[];
       publication_base_version_id?: string | null;
       recipe_id?: string | null;
       input_revision?: number;
@@ -459,6 +461,7 @@ export class RSIClient {
           base_recipe_version_id: selected?.versionId,
           name: selected?.recipe.name,
           memory_region,
+          episode_uuids: request.episode_uuids,
           policy: {
             artifact_confirmed: true,
             confirmation_ref,
@@ -577,6 +580,7 @@ export class RSIClient {
         material_ids,
         policy,
         memory_region: parent.memory_region,
+        episode_uuids: parent.episode_uuids,
         base_execution_id: parent.id,
         base_recipe_version_id: root.base_recipe_version_id,
         publication_base_version_id: root.publication_base_version_id,
@@ -801,6 +805,7 @@ export class RSIClient {
             material_ids: parent.material_ids,
             policy: parent.policy,
             memory_region: parent.memory_region,
+            episode_uuids: parent.episode_uuids,
             publication_base_version_id: parent.publication_base_version_id,
             base_execution_id: id,
             recipe_id: parent.recipe_id,

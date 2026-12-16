@@ -715,7 +715,10 @@ class Engine:
         decision = "promote" if experience.wins(selected, base) else "keep"
         return {
             "test": selected, "version_id": selected["version_id"], "learning_decision": decision,
-            "learning_events": experience.events(state, plan, decision, dropped),
+            "learning_events": experience.events(
+                state, plan, decision, dropped,
+                selected_version_id=selected["version_id"], episode_uuids=execution.get("episode_uuids"),
+            ),
         }
 
     def finalize(self, state):
