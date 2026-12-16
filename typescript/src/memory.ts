@@ -112,18 +112,15 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
 export function memoryExperienceSearch(options: MemoryEndpointOptions & VirtualUserSelection & {
   query: string;
   limit?: number;
-  wiki?: boolean;
 }) {
-  const { query, limit = 10, wiki = false, baseUrl, apiKey } = options;
-  if (typeof wiki !== 'boolean') throw new TypeError('wiki must be a boolean');
+  const { query, limit = 10, baseUrl, apiKey } = options;
   return request<MemoryRecallResult>('POST', '/experiences/search', {
     query,
     limit: boundedInteger(limit, 'limit', 1, 50),
-    ...(wiki ? { wiki } : {}),
   }, options, { baseUrl, apiKey });
 }
 
-export interface ExperienceWikiEvent {
+export interface ExperiencePatternEvent {
   event_id: string;
   expected_revision: number;
   kind: 'failure_pattern' | 'success_pattern';
@@ -139,11 +136,11 @@ export function memoryExperienceUpsert(options: MemoryEndpointOptions & VirtualU
   situation: string;
   action: string;
   result?: string;
-  wiki?: ExperienceWikiEvent;
+  pattern?: ExperiencePatternEvent;
 }) {
-  const { experienceId, situation, action, result, wiki, baseUrl, apiKey } = options;
+  const { experienceId, situation, action, result, pattern, baseUrl, apiKey } = options;
   return request<{ experience_id: string; revision?: number }>('POST', '/experiences/upsert', {
-    experience_id: experienceId, situation, action, result, wiki,
+    experience_id: experienceId, situation, action, result, pattern,
   }, options, { baseUrl, apiKey });
 }
 

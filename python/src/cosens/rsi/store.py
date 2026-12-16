@@ -40,7 +40,7 @@ from .store_schema import (
 from .task import backfill_task_recipes, freeze_task_package, is_approved
 
 
-def check_wiki_incumbent(store, conn, execution, recipe_id):
+def check_learning_incumbent(store, conn, execution, recipe_id):
     expected = execution.get("publication_base_version_id", execution.get("base_recipe_version_id"))
     recipe = store.get_in(conn, recipe_id_for(conn, recipe_id), "recipe")
     if recipe["archived_at"] or recipe["active_version_id"] != version_id_for(conn, expected):
@@ -554,7 +554,7 @@ class Store:
         recipe_id,
         base_id,
         operation_key,
-        wiki_plan=None,
+        learning_plan=None,
     ):
         with self.transaction() as conn:
             execution = self.guard(conn, execution_id, owner, fence, revision)
@@ -591,8 +591,8 @@ class Store:
                 recipe_id=recipe["id"],
                 recipe_version_id=version["id"],
             )
-            if wiki_plan is not None:
-                execution.setdefault("wiki_plans", {})[version["id"]] = wiki_plan
+            if learning_plan is not None:
+                execution.setdefault("learning_plans", {})[version["id"]] = learning_plan
             self.save(conn, execution)
             return version
 
@@ -605,7 +605,7 @@ class Store:
 
     def complete(
         self, execution_id, owner, fence, state, *,
-        on_published=None, freeze_task_artifact=False, publish_generated_recipe=False,
+        on_published=None, freeze_task_artifact=False, include_score=False,
     ):
         with self.transaction() as conn:
             execution = self.guard(
@@ -619,22 +619,14 @@ class Store:
                 "provisional": provisional,
                 "published": False,
             }
-            generated = (
-                publish_generated_recipe
-                and not execution.get("test_request")
-                and execution["policy"].get("clarification_mode") != "unattended"
-            )
-            if generated:
-                result["score"] = state["test"]["score"]
-            publish = generated or (state["test"]["status"] == "passed" and not provisional)
-            if execution["policy"].get("experience_mode") == "wiki" and not execution.get("test_request"):
-                result["wiki_decision"] = state.get("wiki_decision", "keep")
-                publish = (
-                    result["wiki_decision"] == "promote"
-                    and state["test"]["status"] == "passed" and not provisional
-                )
+            publish = state["test"]["status"] == "passed" and not provisional
+            if not execution.get("test_request"):
+                if include_score and execution["policy"].get("clarification_mode") != "unattended":
+                    result["score"] = state["test"]["score"]
+                result["learning_decision"] = state.get("learning_decision", "keep")
+                publish = publish and result["learning_decision"] == "promote"
                 if publish:
-                    check_wiki_incumbent(self, conn, execution, recipe_id)
+                    check_learning_incumbent(self, conn, execution, recipe_id)
             if publish:
                 result["published"] = self.publish_recipe_version(conn, recipe_id, version_id)
                 if result["published"] and on_published is not None:

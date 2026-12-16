@@ -23,7 +23,6 @@ from .models import (
     TERMINAL,
     Conflict,
     ExecutionPolicy,
-    ExperienceMode,
     InvalidState,
     LocalConfig,
     NotFound,
@@ -296,8 +295,6 @@ class RSIClient:
         idempotency_key=None,
     ):
         policy = ExecutionPolicy.model_validate(policy).model_dump()
-        if policy["experience_mode"] == "off":
-            del policy["experience_mode"]
         if policy["clarification_mode"] == "required":
             del policy["clarification_mode"]  # Preserve existing idempotency fingerprints.
         test_task = policy["test_task"]
@@ -379,15 +376,13 @@ class RSIClient:
     def execution_create_with_evidence(
         self, *, evidence, confirmation_ref, idempotency_key, base, resolve_base=None,
         input_text=None, clarification_mode: ClarificationMode = "required",
-        experience_mode: ExperienceMode = "off", memory_region=None,
+        memory_region=None,
     ):
         request = {
             "evidence": evidence,
             "confirmation_ref": confirmation_ref,
             "base": base,
         }
-        if experience_mode != "off":
-            request.update(experience_mode=experience_mode, memory_region=memory_region)
         if clarification_mode != "required":
             request["clarification_mode"] = clarification_mode
         # Keep the existing call signature for the cloud service's evidence writer.
@@ -429,7 +424,6 @@ class RSIClient:
                     "artifact_confirmed": True,
                     "confirmation_ref": confirmation_ref,
                     "clarification_mode": clarification_mode,
-                    "experience_mode": experience_mode,
                     "test_task": {
                         "instruction": (
                             "Repeat the current task using the Recipe and the supplied current "
@@ -440,12 +434,10 @@ class RSIClient:
                     },
                 }
             ).model_dump()
-            if experience_mode == "off":
-                del policy["experience_mode"]
             execution = self._execution_insert(
                 conn,
                 {
-                    **({"memory_region": memory_region} if experience_mode == "wiki" and memory_region else {}),
+                    **({"memory_region": memory_region} if memory_region else {}),
                     "material_ids": [material["id"]],
                     "recipe_id": recipe["id"]
                     if recipe

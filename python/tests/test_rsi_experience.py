@@ -24,17 +24,18 @@ def events(monkeypatch):
         assert request.headers["authorization"] == "Bearer fixture-key"
         body = json.loads(request.content)
         if request.url.path == "/api/memory/experiences/search":
-            assert body == {"wiki": True, "limit": 8, "query": "Output 42"}
-            return httpx.Response(200, json={"items": [
+            assert body == {"limit": 8, "query": "Output 42"}
+            return httpx.Response(200, json={"items": [{"experience_id": "legacy", "situation": "Output",
+                                                  "action": "Verify", "result": "Correct"}] + [
                 {"experience_id": key, "situation": "Text output", "action": "Check format",
-                 "wiki": {"revision": 3, "kind": "failure_pattern", "status": status,
+                 "pattern": {"revision": 3, "kind": "failure_pattern", "status": status,
                           "root_cause": "Formatting", "recurrence_count": 2, "side_effect_notes": []}}
                 for key, status in [("exp_old", "addressed"), ("exp_format", "persistent")]
             ]})
         assert request.url.path == "/api/memory/experiences/upsert"
         writes.append(body)
         return httpx.Response(200, json={
-            "experience_id": body["experience_id"], "revision": body["wiki"]["expected_revision"] + 1,
+            "experience_id": body["experience_id"], "revision": body["pattern"]["expected_revision"] + 1,
         })
 
     monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
@@ -42,9 +43,11 @@ def events(monkeypatch):
     return writes
 
 
-class WikiRuntime(FileRuntime):
+class LearningRuntime(FileRuntime):
     def generate(self, context, files, trace_path):
-        assert context["experience_wiki"]["recalled"][0]["experience_id"] == "exp_format"
+        recalled = context["experience_learning"]["recalled"]
+        assert [item["experience_id"] for item in recalled] == ["exp_format", "legacy", "exp_old"]
+        assert recalled[1]["result"] == "Correct" and "pattern" not in recalled[1]
         content = super().generate(context, files, trace_path)
         return dict(content, no_action=False, patterns=[{
             "id": "exp_format", "kind": "failure_pattern", "situation": "Numeric output",
@@ -55,14 +58,14 @@ class WikiRuntime(FileRuntime):
 
     def execute(self, context, files, workspace, trace_path):
         assert "exp_format" not in json.dumps(context)
-        assert "experience_wiki" not in context
+        assert "experience_learning" not in context
         assert set(context["recipe"]) == {"name", "description", "instructions"}
         return super().execute(context, files, workspace, trace_path)
 
 
 def learn(client, tmp_path, runtime, base=None):
     execution = client.execution_create(
-        material_ids=[material(client, tmp_path)["id"]], policy=policy(experience_mode="wiki"),
+        material_ids=[material(client, tmp_path)["id"]], policy=policy(),
         base_recipe_version_id=base,
     )
     client.run_pending(runtime=runtime)
@@ -70,27 +73,27 @@ def learn(client, tmp_path, runtime, base=None):
 
 
 def test_paired_replay_rejects_ties_and_keeps_active_version(client, tmp_path, events):
-    first = learn(client, tmp_path, WikiRuntime())
+    first = learn(client, tmp_path, LearningRuntime())
     assert first["status"] == "completed", first["error"]
     assert first["result"]["published"]
-    assert first["result"]["wiki_decision"] == "promote"
-    assert events[0]["wiki"]["expected_revision"] == 3
-    assert events[0]["wiki"]["outcome"] == "accepted"
+    assert first["result"]["learning_decision"] == "promote"
+    assert events[0]["pattern"]["expected_revision"] == 3
+    assert events[0]["pattern"]["outcome"] == "accepted"
     version = first["recipe_version_id"]
-    second = learn(client, tmp_path, WikiRuntime(), version)
+    second = learn(client, tmp_path, LearningRuntime(), version)
     assert second["status"] == "completed", second["error"]
     assert not second["result"]["published"]
-    assert second["result"]["wiki_decision"] == "keep"
+    assert second["result"]["learning_decision"] == "keep"
     assert [t["score"] for t in second["test_results"]] == [1, 1, 1]
     assert len({t["rubrics_version_id"] for t in second["test_results"]}) == 1
     assert client.recipe_get(first["recipe_id"])["active_version_id"] == version
-    assert events[-1]["wiki"]["outcome"] == "rejected"
-    assert "Check decimal notation" in events[-1]["wiki"]["note"]
+    assert events[-1]["pattern"]["outcome"] == "rejected"
+    assert "Check decimal notation" in events[-1]["pattern"]["note"]
     assert "exp_old" not in str(second["test_results"])
 
 
 def test_ablation_only_changes_the_rule(client, tmp_path, events):
-    class FormattingRegression(WikiRuntime):
+    class FormattingRegression(LearningRuntime):
         def execute(self, context, *args):
             self.output = "42.0" if "Check decimal" in context["recipe"]["instructions"] else "42"
             return super().execute(context, *args)
@@ -101,27 +104,27 @@ def test_ablation_only_changes_the_rule(client, tmp_path, events):
     assert [full["status"], reduced["status"]] == ["failed", "passed"]
     assert result["recipe_version_id"] == reduced["version_id"]
     assert result["result"]["published"]
-    assert events[0]["wiki"]["outcome"] == "harmful"
-    assert events[0]["wiki"]["note"]
+    assert events[0]["pattern"]["outcome"] == "harmful"
+    assert events[0]["pattern"]["note"]
 
 
 def test_no_action_reuses_base(client, tmp_path, events):
-    class Same(WikiRuntime):
+    class Same(LearningRuntime):
         def generate(self, *args):
             return dict(super().generate(*args), no_action=True, rules=[])
 
-    first = learn(client, tmp_path, WikiRuntime())
+    first = learn(client, tmp_path, LearningRuntime())
     second = learn(client, tmp_path, Same(), first["recipe_version_id"])
     assert second["status"] == "completed", second["error"]
     assert second["recipe_version_id"] == first["recipe_version_id"]
     assert not second["result"]["published"]
-    assert second["result"]["wiki_decision"] == "no_action"
+    assert second["result"]["learning_decision"] == "no_action"
     assert not second["test_results"]
     assert len(events) == 1
 
 
 def test_unverified_required_score_does_not_publish_or_write(client, tmp_path, events):
-    class Partial(WikiRuntime):
+    class Partial(LearningRuntime):
         def assess(self, *args):
             assessment = super().assess(*args)
             assessment["scores"][0]["score"] = None
@@ -135,7 +138,7 @@ def test_unverified_required_score_does_not_publish_or_write(client, tmp_path, e
 
 
 def test_unrelated_evidence_is_rejected(client, tmp_path, events):
-    class BadReference(WikiRuntime):
+    class BadReference(LearningRuntime):
         def generate(self, *args):
             proposal = super().generate(*args)
             proposal["patterns"][0]["evidence_locators"] = ["test/answer.txt"]
@@ -161,19 +164,18 @@ def test_memory_region_is_explicit(monkeypatch):
     assert MemoryExperiences("CN").options["base_url"] == "https://friday-rsi-cn.stardust-ai.com/api/memory"
 
 
-def test_public_create_pins_memory_region_and_conflicts_on_mode(tmp_path):
-    from cosens.rsi import Conflict, RSIClient as PublicClient
+def test_public_create_pins_memory_region_and_replays(tmp_path):
+    from cosens.rsi import RSIClient as PublicClient
 
     context = tmp_path / "context.txt"
     context.write_text("Write an answer")
     local = PublicClient(data_dir=tmp_path / "db", region="CN", config={"auto_start": False},
                          model_id="test", api_key="fixture", base_url="https://model.example")
     request = dict(evidence={"context_path": str(context), "files": []}, idempotency_key="case")
-    public = local.execution_create(**request, experience_mode="wiki")
-    assert public["experience_mode"] == "wiki"
+    public = local.execution_create(**request)
+    assert "experience_mode" not in public
     assert local._queue.execution_get(public["id"])["memory_region"] == "CN"
-    with pytest.raises(Conflict):
-        local.execution_create(**request)
+    assert local.execution_create(**request)["id"] == public["id"]
 
 
 def test_memory_conflict_does_not_activate_candidate(client, tmp_path, events, monkeypatch):
@@ -183,7 +185,7 @@ def test_memory_conflict_does_not_activate_candidate(client, tmp_path, events, m
         raise MemoryRequestError("sensitive upstream message", status=409)
 
     monkeypatch.setattr(MemoryExperiences, "upsert", conflict)
-    result = learn(client, tmp_path, WikiRuntime())
+    result = learn(client, tmp_path, LearningRuntime())
     assert result["status"] == "failed"
     assert result["error"]["code"] == "memory_conflict"
     assert "sensitive" not in str(result["error"])
@@ -191,7 +193,7 @@ def test_memory_conflict_does_not_activate_candidate(client, tmp_path, events, m
 
 
 def test_stale_incumbent_blocks_writes_and_publication(client, tmp_path, events):
-    class ConcurrentChange(WikiRuntime):
+    class ConcurrentChange(LearningRuntime):
         def assess(self, *args):
             with client.store.transaction() as conn:
                 recipe = client.recipe_list()[0]
@@ -205,3 +207,39 @@ def test_stale_incumbent_blocks_writes_and_publication(client, tmp_path, events)
     assert result["status"] == "failed"
     assert result["error"]["code"] == "conflict", result["error"]
     assert not events
+
+
+@pytest.mark.parametrize("action", ["Verify", "Changed"])
+def test_ordinary_experience_keeps_its_identity_and_content(client, tmp_path, events, action):
+    class Match(LearningRuntime):
+        def generate(self, *args):
+            result = super().generate(*args)
+            result["patterns"][0].update(id="legacy", situation="Output", action=action)
+            result["rules"][0]["source_pattern_ids"] = ["legacy"]
+            return result
+
+    result = learn(client, tmp_path, Match())
+    if action == "Changed":
+        assert result["error"]["code"] == "invalid_model_output"
+        assert not events and not result["test_results"]
+    else:
+        assert result["result"]["published"]
+        event, = events
+        assert event["experience_id"] == "legacy"
+        assert event["pattern"]["expected_revision"] == 0
+        assert "result" not in event
+
+
+def test_explicit_replay_does_not_access_memory(client, tmp_path, events, monkeypatch):
+    from cosens.rsi.engine import Engine
+
+    first = learn(client, tmp_path, LearningRuntime())
+    monkeypatch.setattr(Engine, "experience_store", lambda *_: pytest.fail("explicit replay requested Memory"))
+    queued = client.execution_create(material_ids=[material(client, tmp_path)["id"]], policy=policy())
+    client.recipe_test(execution_id=queued["id"], recipe_id=first["recipe_id"],
+                       version_id=first["recipe_version_id"], rubrics_version_id=first["rubrics_version_id"])
+    client.run_pending(runtime=FileRuntime())
+    result = client.execution_get(queued["id"])
+    assert result["result"]["test_status"] == "passed"
+    assert "learning_decision" not in result["result"]
+    assert len(events) == 1

@@ -15,7 +15,7 @@ export {
 } from './memory.js';
 export type {
   MemoryIngest,
-  ExperienceWikiEvent,
+  ExperiencePatternEvent,
   MemoryRecallResult,
   FileUpload,
   StoredFile,

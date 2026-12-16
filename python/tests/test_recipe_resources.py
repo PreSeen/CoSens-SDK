@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from cosens.rsi import RSIClient
@@ -6,6 +7,8 @@ from cosens.rsi.recipe_package import read_recipe_package, stage_recipe_package_
 
 from test_rsi_v2 import FileRuntime, material, policy, settings
 
+
+pytestmark = pytest.mark.usefixtures("isolated_experiences")
 
 def test_local_update_keeps_base_resources_through_generation_test_and_frozen_zip(tmp_path):
     data_dir = tmp_path / "data"
@@ -38,6 +41,7 @@ def test_local_update_keeps_base_resources_through_generation_test_and_frozen_zi
             return super().generate(context, files, trace_path)
 
         def execute(self, context, files, workspace, trace_path):
+            self.output = "old" if context["recipe"] == content else "42"
             assert context["package_files"] == sorted(resources)
             assert {name: (workspace / name).read_bytes() for name in resources} == resources
             return super().execute(context, files, workspace, trace_path)

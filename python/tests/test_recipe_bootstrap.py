@@ -156,8 +156,9 @@ def test_bootstrap_pins_official_package_and_next_upload_keeps_recipe_id(
     store.complete(
         execution_id, "test-worker", fence, {
             "input_revision": 1, "recipe_id": RECIPE, "version_id": candidate["id"],
-            "test": {"status": "failed", "score": 0}, "rubrics_version_id": "version_rubrics",
-        }, freeze_task_artifact=True, publish_generated_recipe=True,
+            "test": {"status": "passed", "score": 1}, "rubrics_version_id": "version_rubrics",
+            "learning_decision": "promote",
+        }, freeze_task_artifact=True, include_score=True,
     )
     publisher = RSIClient(
         data_dir=client.data_dir, region=region,
@@ -243,6 +244,7 @@ def test_explicitly_pinned_approved_local_version_remains_usable_after_archival(
     store.complete(execution_id, "test-worker", fence, {
         "input_revision": 1, "recipe_id": recipe_id, "version_id": version_id,
         "test": {"status": "passed"}, "rubrics_version_id": "version_rubrics",
+        "learning_decision": "promote",
     })
     with store.transaction() as conn:
         current = store.get_in(conn, recipe_id, "recipe")

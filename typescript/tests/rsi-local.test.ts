@@ -1,3 +1,4 @@
+import { proposalFields, memoryResponse } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -648,7 +649,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
                   description:
                     'If the answer is negative, preserve the minus sign',
                   source: 'agent_inference',
-                  required: true,
+                  required: false,
                 },
               ],
             },
@@ -678,6 +679,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
             name: 'Write answer',
             ...(corrected ? { description: 'Text output' } : {}),
             instructions: 'Write 42 to answer.txt',
+            ...proposalFields(evidence_catalog),
           },
         };
       } else if (tools.has('Assessment')) {
@@ -1556,6 +1558,7 @@ test('all clarification answers create one continuation and only the corrected v
               name: 'Number format',
               description: 'Format a number',
               instructions: 'Read old-orders.csv as a worked example.',
+              ...proposalFields(files),
             };
           }
           generationCalls++;
@@ -1591,6 +1594,7 @@ test('all clarification answers create one continuation and only the corrected v
           return {
             name: 'Number format',
             description: 'Format a number',
+            ...proposalFields(files),
             instructions:
               generationCalls === 1 ? 'Write decimal' : 'Write hexadecimal',
           };
@@ -1603,7 +1607,7 @@ test('all clarification answers create one continuation and only the corrected v
           );
           assert.equal(
             (context.recipe as { instructions: string }).instructions,
-            'Write hexadecimal',
+            'Write hexadecimal\n\n- When finished: Check the output',
           );
           writeFileSync(join(workspace, 'result.txt'), '0x2a');
         },
@@ -1710,11 +1714,13 @@ test('an expired worker lease resumes the graph without regenerating the candida
           },
         };
       },
-      async generate() {
+      async generate(_context, files) {
         generated++;
+        const fields = proposalFields(files);
         return {
           name: 'Write answer',
           description: 'Text output',
+          ...fields,
           instructions: 'Write answer.txt',
         };
       },
@@ -1787,13 +1793,19 @@ test('an expired worker lease resumes the graph without regenerating the candida
         idempotency_key: 'follow-up',
         recipe_reference: recipeReference,
       };
-      await assert.rejects(
-        host.execution_create({
-          ...submission,
-          recipe_reference: { ...recipeReference, recipe_id: after.id },
-        }),
-        /recipe not found/,
-      );
+      const memoryKey = process.env.COSENS_API_KEY!;
+      delete process.env.COSENS_API_KEY;
+      try {
+        await assert.rejects(
+          host.execution_create({
+            ...submission,
+            recipe_reference: { ...recipeReference, recipe_id: after.id },
+          }),
+          /recipe not found/,
+        );
+      } finally {
+        process.env.COSENS_API_KEY = memoryKey;
+      }
       await assert.rejects(
         host.execution_create({
           ...submission,
@@ -1852,9 +1864,9 @@ test('an expired worker lease resumes the graph without regenerating the candida
       await client.run_pending({
         runtime: {
           ...runtime,
-          async generate(context) {
-            assert.equal(context.base_recipe, recipeText);
-            return runtime.generate();
+          async generate(context, files, trace) {
+            assert.deepEqual(context.base_recipe, latest!.content);
+            return { ...await runtime.generate(context, files, trace) as object, instructions: 'Write a concise answer.' };
           },
           async execute(context, files, workspace) {
             assert.ok(!files.some((file) => file.role === 'recipe'));
@@ -1864,7 +1876,8 @@ test('an expired worker lease resumes the graph without regenerating the candida
           async assess(context, files) {
             assert.ok(!files.some((file) => file.role === 'recipe'));
             assert.ok(!JSON.stringify(context).includes(recipeText));
-            return runtime.assess();
+            const score = (context.recipe as { instructions: string }).instructions.startsWith('Write a concise') ? 1 : 0.8;
+            return { verifiable: true, reason: 'Checked', scores: [{ criterion_id: 'exists', score, evidence: 'test/answer.txt' }] };
           },
         },
       });
@@ -2230,7 +2243,7 @@ test('recipe_list shows first-time learning and preserves the usable version dur
   }
 });
 
-test('current-case replay uses the task language and keeps scores advisory for new Recipes', async (t) => {
+test('current-case replay uses the task language and rejects failed or unverifiable Recipes', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'cosens-rsi-text-replay-'));
   const base_url = 'http://127.0.0.1:1/v1';
   const model_id = 'text-replay-fixture';
@@ -2262,6 +2275,8 @@ test('current-case replay uses the task language and keeps scores advisory for n
   let requireClarification = false;
   let interruptAssessment = false;
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const memory = memoryResponse(_url, options);
+    if (memory) return memory;
     const input = JSON.parse(String(options.body));
     const { context: modelContext, evidence_catalog: catalog } = JSON.parse(input.messages[1].content);
     const tools = new Set(input.tools.map((tool: { function: { name: string } }) => tool.function.name));
@@ -2306,6 +2321,7 @@ test('current-case replay uses the task language and keeps scores advisory for n
         name: 'Write ordered tasks',
         description: 'Create task files',
         instructions: 'Put the supplied tasks into the requested file.',
+        ...proposalFields(catalog),
       }];
     } else if (tools.has('Assessment')) {
       assert.match(input.messages[0].content, /context\.task_language/);
@@ -2353,9 +2369,9 @@ test('current-case replay uses the task language and keeps scores advisory for n
   assert.equal(missing.score, null);
   assert.equal(missing.reason, '这次没有生成可以检查的文件。');
   assert.deepEqual(originalResult.result, {
-    test_status: 'unverifiable', score: null, published: true, provisional: false,
+    test_status: 'unverifiable', score: null, published: false, provisional: false, learning_decision: 'keep',
   });
-  assert.equal((await host.recipe_get(originalResult.recipe_id!)).active_version_id, originalResult.recipe_version_id);
+  assert.equal((await host.recipe_get(originalResult.recipe_id!)).active_version_id, null);
 
   const request = { evidence: { ...evidence, input_text }, idempotency_key: 'with-user-text' };
   const withText = await host.execution_create(request);
@@ -2367,20 +2383,20 @@ test('current-case replay uses the task language and keeps scores advisory for n
   await worker.run_pending();
   const result = await host.execution_get(withText.id);
   assert.equal(result.status, 'completed', JSON.stringify(result.error));
-  assert.deepEqual(replayCatalogRoles, [[], ['input']]);
+  assert.deepEqual(replayCatalogRoles, [[], ['input'], ['input']]);
   assert.deepEqual(analysisHasOriginalRequest, [false, true]);
   assert.equal(replayText, input_text);
   const [replayed] = result.test_results;
-  assert.equal(result.test_results.length, 1);
+  assert.equal(result.test_results.length, 2);
   assert.equal(replayed.status, 'failed');
   assert.equal(replayed.score, 0.25);
   assert.equal(replayed.reason, '生成了任务文件，但行顺序需要检查。');
   assert.deepEqual(replayed.artifacts.map(({ locator }) => locator), ['test/todo.md']);
   assert.equal(readFileSync(replayed.artifacts[0].path, 'utf8'), todo);
-  assert.deepEqual(result.result, { test_status: 'failed', score: 0.25, published: true, provisional: false });
-  assert.equal((await host.recipe_get(result.recipe_id!)).active_version_id, result.recipe_version_id);
-  assert.equal(worker.recipe_list().find(({ recipe_id }) => recipe_id === result.recipe_id)?.status, 'completed');
-  assert.ok((await host.task_get(withText.id)).artifact);
+  assert.deepEqual(result.result, { test_status: 'failed', score: 0.25, published: false, provisional: false, learning_decision: 'keep' });
+  assert.equal((await host.recipe_get(result.recipe_id!)).active_version_id, null);
+  assert.equal(worker.recipe_list().find(({ recipe_id }) => recipe_id === result.recipe_id)?.status, 'test_failed');
+  assert.equal((await host.task_get(withText.id)).artifact, null);
 
   const retest = await host.execution_create({ ...request, idempotency_key: 'manual-retest' });
   await host.recipe_test({
@@ -2401,7 +2417,7 @@ test('current-case replay uses the task language and keeps scores advisory for n
   assert.equal(unscored.status, 'completed');
   assert.equal(unscored.error, null);
   assert.deepEqual(unscored.result, {
-    test_status: 'unverifiable', score: null, published: true, provisional: false,
+    test_status: 'unverifiable', score: null, published: false, provisional: false, learning_decision: 'keep',
   });
   assert.equal(unscored.test_results[0].reason, '这次未能完成对配方的检查。');
   assert.equal(unscored.test_results[0].error?.code, 'model_unavailable');
@@ -2413,9 +2429,9 @@ test('current-case replay uses the task language and keeps scores advisory for n
   await worker.run_pending();
   const provisional = await host.execution_get(uncertain.id);
   assert.deepEqual(provisional.result, {
-    test_status: 'failed', score: 0.25, published: true, provisional: true,
+    test_status: 'failed', score: 0.25, published: false, provisional: true, learning_decision: 'keep',
   });
-  assert.equal((await host.recipe_get(provisional.recipe_id!)).active_version_id, provisional.recipe_version_id);
+  assert.equal((await host.recipe_get(provisional.recipe_id!)).active_version_id, null);
   assert.equal((await host.task_get(uncertain.id)).artifact, null);
   const [question] = provisional.questions;
   assert.equal(question.question, '需要保留已完成的任务吗？');
@@ -2430,7 +2446,7 @@ const toolLimitScenarios = [
     expected: { FeedbackExtraction: 4, Analysis: 1, RecipeContent: 4 },
   },
   {
-    name: 'reuses the latest existing Recipe when feedback reaches the tool limit',
+    name: 'reports exhaustion and preserves the incumbent when feedback reaches the tool limit',
     stalled: ['FeedbackExtraction'],
     expected: { FeedbackExtraction: 3 },
     existing: true,
@@ -2513,11 +2529,13 @@ for (const scenario of toolLimitScenarios) {
           id: 'summary', description: 'Cover the main points.', source: 'agent_inference',
         }] },
       }],
-      ['RecipeContent', scenario.malformed ? { name: content.name } : content],
+      ['RecipeContent', scenario.malformed ? { name: content.name } : { ...content, ...proposalFields(material.files) }],
     ]);
 
     const requests: Record<string, number> = {};
     t.mock.method(globalThis, 'fetch', async (_url, options) => {
+      const memory = memoryResponse(_url, options);
+      if (memory) return memory;
       const body = JSON.parse(String(options.body));
       const tools: string[] = body.tools.map(
         (tool: { function: { name: string } }) => tool.function.name,
@@ -2582,7 +2600,8 @@ for (const scenario of toolLimitScenarios) {
     await client.run_pending();
     const finished = client.execution_get(execution.id);
     assert.deepEqual(requests, scenario.expected);
-    if (scenario.malformed) {
+    if (scenario.malformed || existing) {
+      if (existing) assert.equal(client.recipe_get(existing.id).active_version_id, latest?.id);
       assert.equal(finished.status, 'failed');
       assert.equal(finished.error?.code, 'invalid_model_output');
       assert.equal(finished.recipe_version_id, null);
@@ -2592,17 +2611,11 @@ for (const scenario of toolLimitScenarios) {
     assert.ok(finished.recipe_id);
     assert.ok(finished.recipe_version_id);
     const recipe = client.recipe_get(finished.recipe_id);
-    assert.equal(recipe.active_version_id, finished.recipe_version_id);
+    assert.equal(recipe.active_version_id, null);
     assert.equal(recipe.latest_version_id, finished.recipe_version_id);
-    assert.deepEqual(recipe.selected_version?.content, latest?.content ?? content);
-    assert.equal(finished.result?.published, !existing);
+    assert.equal(finished.result?.published, false);
     assert.equal(finished.result?.test_status, 'unverifiable');
-    if (existing) {
-      assert.equal(recipe.id, existing.id);
-      assert.equal(finished.recipe_version_id, latest?.id);
-      assert.equal(recipe.selected_version?.number, 2);
-      assert.deepEqual(finished.test_results, []);
-    } else if (scenario.replay) {
+    if (scenario.replay) {
       assert.equal(finished.test_results[0].status, 'unverifiable');
       assert.equal(finished.test_results[0].error?.code, 'invalid_model_output');
       assert.equal(finished.test_results[0].version_id, finished.recipe_version_id);

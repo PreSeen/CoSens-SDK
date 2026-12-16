@@ -1,3 +1,4 @@
+import { proposalFields } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -152,6 +153,7 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
             name: 'Calculate sales totals',
             description: 'Summarize tabular sales',
             instructions: criterionDescription,
+            ...proposalFields(catalog),
           }];
         } else if (tools.has('Assessment')) {
           assessments++;
@@ -267,7 +269,7 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
       const trace = JSON.parse(readFileSync(attempt.trace_path!, 'utf8'));
       assert.doesNotMatch(JSON.stringify(trace), /prior\.csv|historic,5000/);
       if (mode === 'unverified' || mode === 'nonzero') {
-        assert.equal(complete.result?.published, true);
+        assert.equal(complete.result?.published, false);
         assert.equal(complete.result?.score, null);
         assert.equal(attempt.status, 'unverifiable');
         if (mode === 'unverified') {

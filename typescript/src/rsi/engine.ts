@@ -1,6 +1,6 @@
 import { compactAnalysis } from './execution-data.js';
 import {
-  improves, parseProposal, recallPatterns, renderProposal, sendEvent, wikiEvents, type WikiDraft,
+  improves, parseProposal, recallExperiences, renderProposal, sendEvent, experienceEvents, type LearningDraft,
 } from './experience.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
@@ -20,7 +20,7 @@ import {
   workspace_files,
 } from './materials.js';
 import { replayUserRequest } from './replay-context.js';
-import { failureDetails, ModelStatusError, ModelToolLimitError } from './model-error.js';
+import { failureDetails, ModelStatusError } from './model-error.js';
 import { LearningLiterals, rubricRuleText } from './portability.js';
 import { uid } from './store.js';
 import { stageProgress } from './progress.js';
@@ -35,7 +35,6 @@ import {
   AnalysisSchema,
   FeedbackExtractionSchema,
   AssessmentSchema,
-  RecipeSchema,
   TASK_INPUT_FILENAME,
   parseStoredRubrics,
   RSIError,
@@ -63,7 +62,7 @@ const State = Annotation.Root({
   rubric: Annotation<string>(),
   candidate: Annotation<Candidate | null>(),
   test: Annotation<TestResult | null>(),
-  wiki_events: Annotation<ReturnType<typeof wikiEvents>>(),
+  experience_events: Annotation<ReturnType<typeof experienceEvents>>(),
   promote: Annotation<boolean>(),
 });
 type State = typeof State.State;
@@ -348,9 +347,8 @@ export class Engine {
       };
     }
     const key = `recipe:${this.id}:${state.revision}:${round}`;
-    const wiki = execution.policy.experience_mode === 'wiki';
     const source_ref = `${this.id}:${state.revision}:${round}`;
-    const saved = wiki && execution.wiki?.source_ref === source_ref ? execution.wiki : undefined;
+    const saved = execution.learning_draft?.source_ref === source_ref ? execution.learning_draft : undefined;
     const baseId = state.candidate?.version_id ?? execution.base_recipe_version_id ?? execution.publication_base_version_id;
     const base = baseId
       ? this.store.version_by_id<RecipeContent>(baseId, 'recipe')
@@ -388,12 +386,10 @@ export class Engine {
       ...(resources.size ? { base_recipe_resources: describeRecipeResources(resources) } : {}),
     };
     const reuseRecipe = () => !!this.availableRecipe(this.guard(state.revision));
-    const recalled = wiki ? await recallPatterns(execution,
-      state.analysis!.rubrics.criteria.map(({ description }) => description).join('\n')) : undefined;
-    if (recalled) {
-      context.experience_wiki = { recalled, has_incumbent: !!execution.publication_base_version_id, can_run_scripts: true };
-    }
-    let draft: WikiDraft | undefined;
+    const recalled = await recallExperiences(execution,
+      state.analysis!.rubrics.criteria.map(({ description }) => description).join('\n'));
+    context.experience_learning = { recalled, has_incumbent: !!execution.publication_base_version_id, can_run_scripts: true };
+    let draft: LearningDraft;
     let content: RecipeContent;
     for (let attempt = 0; ; attempt++) {
       const generated = await this.runtime.generate(
@@ -402,15 +398,13 @@ export class Engine {
         join(this.directory(state.revision), `generate-${round}.json`),
         reuseRecipe,
       );
-      if (recalled) {
-        const proposal = parseProposal(generated, recalled, files, !!base);
-        draft = { source_ref, proposal, revisions: recalled.map((row) => [row.experience_id, row.wiki.revision]) };
-        content = proposal.no_action ? { ...base!.content } : renderProposal(proposal);
-      } else content = RecipeSchema.parse(generated);
+      const proposal = parseProposal(generated, recalled, files, !!base);
+      draft = { source_ref, proposal, revisions: recalled.map((row) => [row.experience_id, row.pattern?.revision ?? 0]) };
+      content = proposal.no_action ? { ...base!.content } : renderProposal(proposal);
       if (typeof context.recipe_name === 'string')
         content.name = context.recipe_name;
       const fields = Object.values(content);
-      for (const item of draft?.proposal.patterns ?? [])
+      for (const item of draft.proposal.patterns)
         fields.push(item.situation, item.action, item.root_cause);
       if (!literals.foundIn(fields)) break;
       if (attempt === 2)
@@ -432,7 +426,7 @@ export class Engine {
       if (recipe.archived_at)
         fail('invalid_state', 'recipe was archived during learning');
       const name = recipe.name ?? current.name ?? content.name;
-      const version = draft?.proposal.no_action ? base! : this.store.append(
+      const version = draft.proposal.no_action ? base! : this.store.append(
         { ...recipe, name },
         { ...content, name },
         key,
@@ -445,7 +439,7 @@ export class Engine {
       if (resources.size && version !== base) stageRecipePackageFiles(this.recipeVersionDirectory(version), resources);
       this.store.save({
         ...current,
-        wiki: draft,
+        learning_draft: draft,
         name,
         recipe_id: recipe.id,
         recipe_version_id: version.id,
@@ -469,8 +463,8 @@ export class Engine {
 
   private async evaluate(state: State) {
     const execution = this.guard(state.revision);
-    if (execution.test_request || execution.policy.experience_mode !== 'wiki') return this.test(state);
-    const draft = execution.wiki!;
+    if (execution.test_request) return this.test(state);
+    const draft = execution.learning_draft!;
     const candidate = state.candidate!;
     if (draft.proposal.no_action) return { test: null };
     const full = (await this.test(state)).test;
@@ -499,7 +493,7 @@ export class Engine {
     const promote = improves(selected, base);
     return {
       candidate: { ...candidate, version_id: selected.version_id }, test: selected,
-      promote, wiki_events: wikiEvents(draft, promote, selected !== full),
+      promote, experience_events: experienceEvents(draft, promote, selected !== full),
     };
   }
 
@@ -758,7 +752,7 @@ export class Engine {
       }
       if (!result.checks.every((check) => check.passed))
         result.status = 'failed';
-      else if (!execution.test_request && execution.policy.experience_mode === 'wiki' && rubrics.criteria.some(
+      else if (!execution.test_request && rubrics.criteria.some(
         ({ required, id }) => required && scores.get(id) == null,
       )) result.status = 'unverifiable';
       else if (result.score !== null) {
@@ -796,7 +790,7 @@ export class Engine {
   private async commit(state: State) {
     // The test node checkpoint contains the exact payloads to retry after partial success.
     if (state.promote) this.checkIncumbent(this.guard(state.revision), state.candidate!);
-    for (const event of state.wiki_events ?? []) await sendEvent(this.guard(state.revision), event);
+    for (const event of state.experience_events ?? []) await sendEvent(this.guard(state.revision), event);
     this.store.tx(() => {
       const execution = this.guard(state.revision);
       const candidate = state.candidate!;
@@ -810,12 +804,10 @@ export class Engine {
         provisional,
         published: false,
       };
-      const wiki = execution.policy.experience_mode === 'wiki' && !execution.test_request;
-      if (wiki) result.wiki_decision = execution.wiki?.proposal.no_action ? 'no_action' : state.promote ? 'promote' : 'keep';
-      const publish = wiki
-        ? state.promote && !provisional && result.test_status === 'passed'
-        : !execution.test_request || (!provisional && result.test_status === 'passed');
-      if (publish && wiki) this.checkIncumbent(execution, candidate);
+      if (!execution.test_request)
+        result.learning_decision = execution.learning_draft?.proposal.no_action ? 'no_action' : state.promote ? 'promote' : 'keep';
+      const publish = (execution.test_request || state.promote) && !provisional && result.test_status === 'passed';
+      if (publish && !execution.test_request) this.checkIncumbent(execution, candidate);
       if (publish)
         result.published = this.store.publishRecipeVersion(
           candidate.recipe_id,
@@ -835,30 +827,6 @@ export class Engine {
       freezeTaskArtifact(this.store, completed);
     });
     return {};
-  }
-
-  private finishWithAvailableRecipe(revision: number) {
-    return this.store.tx(() => {
-      const execution = this.guard();
-      if (execution.input_revision !== revision || execution.policy.experience_mode === 'wiki') return false;
-      if (execution.stage !== 'analyze' && execution.stage !== 'generate') return false;
-      const recipe = this.availableRecipe(execution);
-      if (!recipe) return false;
-      const provisional = execution.questions.some(
-        (question) => !(`${question.id}:${question.revision}` in execution.answers),
-      );
-      this.store.save<Execution>({
-        ...execution,
-        ...recipe,
-        recovery_config: undefined,
-        status: 'completed',
-        stage: 'done',
-        progress_percent: 100,
-        result: { test_status: 'unverifiable', provisional, published: false },
-        error: null,
-      });
-      return true;
-    });
   }
 
   async run(): Promise<void> {
@@ -910,7 +878,7 @@ export class Engine {
                   rubric: '',
                   candidate: null,
                   test: null,
-                  wiki_events: [],
+                  experience_events: [],
                   promote: false,
                 };
           await traceable(() => graph.invoke(input, config), {
@@ -921,8 +889,6 @@ export class Engine {
           if (error instanceof RSIError && error.code === 'input_changed')
             continue;
           // If the host supplied revised inputs mid-call, abandon errors from that stale run.
-          if (error instanceof ModelToolLimitError && this.finishWithAvailableRecipe(revision))
-            return;
           if (this.guard().input_revision === revision) throw error;
         }
       }

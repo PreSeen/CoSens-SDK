@@ -54,7 +54,6 @@ import {
 } from './models.js';
 
 type EvidenceExecutionCreate = {
-  experience_mode?: 'wiki';
   memory_region?: Execution['memory_region'];
   evidence: MaterialManifest;
   input_text?: string;
@@ -315,7 +314,7 @@ export class RSIClient {
         'invalid_state',
         'continue active execution with execution_append_evidence',
       );
-    if (request.policy.experience_mode === 'wiki' && request.publication_base_version_id === undefined) {
+    if (request.publication_base_version_id === undefined) {
       // A clarification may build on an unpublished draft. Compare against the
       // incumbent pinned at creation, even when the caller supplied only a Recipe ID.
       const active = request.recipe_id ? this.store.get<Recipe>(request.recipe_id, 'recipe').active_version_id : null;
@@ -350,7 +349,6 @@ export class RSIClient {
       policy: PolicySchema.parse(input.policy),
       material_ids: [...new Set(input.material_ids)],
     };
-    if (request.policy.experience_mode === 'off') delete request.policy.experience_mode;
     const obj = this.store.tx(() => {
       const prev = this.store.replay<{ id: string }>(
         'execution_create',
@@ -406,7 +404,7 @@ export class RSIClient {
   }
 
   async execution_create_with_evidence(
-    { input_text, ...request }: EvidenceExecutionCreate,
+    { input_text, memory_region, ...request }: EvidenceExecutionCreate,
     cloudHeaders?: Headers,
     rsiBaseUrl?: string,
   ): Promise<Execution> {
@@ -460,9 +458,8 @@ export class RSIClient {
           recipe_id: selected?.recipe.id ?? this.store.createRecipe().id,
           base_recipe_version_id: selected?.versionId,
           name: selected?.recipe.name,
-          memory_region: request.memory_region,
+          memory_region,
           policy: {
-            ...(request.experience_mode ? { experience_mode: request.experience_mode } : {}),
             artifact_confirmed: true,
             confirmation_ref,
             test_task: {

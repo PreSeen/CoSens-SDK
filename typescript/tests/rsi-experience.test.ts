@@ -10,12 +10,12 @@ import type { Runtime } from '../src/rsi/models.js';
 const content = { name: 'Order records', description: 'Preserve the order of records.', instructions: 'Copy the list.' };
 const recalled = (experience_id: string, status: string) => ({
   experience_id, situation: 'Ordered input', action: 'Use stable ordering',
-  wiki: { kind: 'failure_pattern', root_cause: 'Order lost', status, recurrence_count: 2,
+  pattern: { kind: 'failure_pattern', root_cause: 'Order lost', status, recurrence_count: 2,
     revision: 3, side_effect_notes: ['Private caution'] },
 });
 
 function fixture(t: TestContext) {
-  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-wiki-'));
+  const data_dir = mkdtempSync(join(tmpdir(), 'rsi-pattern-'));
   const client = new RSIClient({ data_dir, region: 'US-dev', model_id: 'fixture',
     base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
     config: { auto_start: false, rsi_base_url: 'https://custom.example' } });
@@ -44,10 +44,13 @@ function fixture(t: TestContext) {
     const body = JSON.parse(String(init.body));
     calls.push({ url, body, headers: new Headers(init.headers) });
     if (url.endsWith('/experiences/search')) return Response.json({ items: [
-      recalled('exp_old', 'superseded'), recalled('exp_other', 'open'), recalled('exp_order', 'persistent'),
+      recalled('exp_old', 'superseded'), recalled('exp_solved', 'addressed'),
+      { experience_id: 'ordinary', situation: 'List', action: 'Copy', result: 'Done' },
+      { experience_id: 'exp_plain', situation: 'List', action: 'Review', pattern: null },
+      recalled('exp_other', 'open'), recalled('exp_order', 'persistent'),
     ] });
     if (conflict) return Response.json({ error: { code: 'conflict' } }, { status: 409 });
-    return Response.json({ experience_id: body.experience_id, revision: (body.wiki?.expected_revision ?? 0) + 1 });
+    return Response.json({ experience_id: body.experience_id, revision: (body.pattern?.expected_revision ?? 0) + 1 });
   });
   const runs: string[] = [];
   const runtime: Runtime = {
@@ -56,8 +59,8 @@ function fixture(t: TestContext) {
         rubrics: { criteria: [{ id: 'order', description: 'Preserve order', source: 'agent_inference' }] } };
     },
     async generate(context, files) {
-      const wiki = context.experience_wiki as { recalled: { experience_id: string }[] };
-      assert.deepEqual(wiki.recalled.map((row) => row.experience_id), ['exp_order', 'exp_other']);
+      const learning = context.experience_learning as { recalled: { experience_id: string }[] };
+      assert.deepEqual(learning.recalled.map((row) => row.experience_id), ['exp_order', 'exp_other', 'ordinary', 'exp_plain', 'exp_solved']);
       const evidence_locators = [files.find(({ role }) => role === 'context')!.locator];
       return {
         ...content, no_action: false,
@@ -85,7 +88,7 @@ function fixture(t: TestContext) {
       return { verifiable: true, reason: 'Scored ordering', scores: [{ criterion_id: 'order', score, evidence: 'result.txt' }] };
     },
   };
-  const request = { evidence, idempotency_key: 'learn', recipe_reference, experience_mode: 'wiki' as const };
+  const request = { evidence, idempotency_key: 'learn', recipe_reference };
   async function run() {
     const execution = await client.execution_create(request);
     await worker.run_pending({ runtime });
@@ -94,30 +97,29 @@ function fixture(t: TestContext) {
   return { client, worker, base, runtime, runs, calls, request, run, rejectWrite: () => { conflict = true; } };
 }
 
-test('ExpWiki replays the baseline and removes a harmful rule before publishing', async (t) => {
+test('Experience Learning replays the baseline and removes a harmful rule before publishing', async (t) => {
   const { run, calls, runs, worker, base } = fixture(t);
   const result = await run();
   assert.equal(result.status, 'completed', JSON.stringify(result.error));
-  assert.equal(result.experience_mode, 'wiki');
   assert.equal(result.result?.published, true);
-  assert.equal(result.result?.wiki_decision, 'promote');
+  assert.equal(result.result?.learning_decision, 'promote');
   assert.deepEqual(result.test_results.map(({ score }) => score), [0.3, 0.8, 1]);
   assert.equal(runs.at(-1), 'Copy the list.\n\n- When ordered: Verify position');
   assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
   assert.ok(calls.every(({ url, headers }) => url.startsWith('https://rsi-dev.cosens.ai/api/memory/experiences/')
     && headers.get('authorization') === 'Bearer test-secret' && !headers.has('x-virtual-user-id')));
-  assert.deepEqual(calls[0].body, { query: 'Preserve order', limit: 8, wiki: true });
+  assert.deepEqual(calls[0].body, { query: 'Preserve order', limit: 8 });
   assert.equal(calls[1].body.experience_id, 'exp_order');
-  assert.equal(calls[1].body.wiki.expected_revision, 3);
-  assert.equal(calls[1].body.wiki.outcome, 'accepted');
+  assert.equal(calls[1].body.pattern.expected_revision, 3);
+  assert.equal(calls[1].body.pattern.outcome, 'accepted');
   assert.match(calls[2].body.experience_id, /^exp_[a-f0-9]{64}$/);
-  assert.equal(calls[2].body.wiki.expected_revision, 0);
-  assert.equal(calls[2].body.wiki.outcome, 'harmful');
-  assert.equal(calls[2].body.wiki.source_ref, result.id + ':1:1');
+  assert.equal(calls[2].body.pattern.expected_revision, 0);
+  assert.equal(calls[2].body.pattern.outcome, 'harmful');
+  assert.equal(calls[2].body.pattern.source_ref, result.id + ':1:1');
   assert.doesNotMatch(JSON.stringify(result), /Private caution|source_pattern_ids/);
 });
 
-test('ExpWiki no_action keeps the incumbent without adding or testing a version', async (t) => {
+test('Experience Learning no_action keeps the incumbent without adding or testing a version', async (t) => {
   const { runtime, run, calls, worker, base } = fixture(t);
   runtime.generate = async () => ({ ...content, rules: [], patterns: [], no_action: true });
   const result = await run();
@@ -126,11 +128,11 @@ test('ExpWiki no_action keeps the incumbent without adding or testing a version'
   assert.equal(worker.recipe_get(base.id).latest_version_id, base.latest_version_id);
   assert.equal(result.result?.published, false);
   assert.deepEqual(result.test_results, []);
-  assert.equal(result.result?.wiki_decision, 'no_action');
+  assert.equal(result.result?.learning_decision, 'no_action');
   assert.equal(calls.length, 1);
 });
 
-test('ExpWiki rejects foreign evidence before replay or Memory writes', async (t) => {
+test('Experience Learning rejects foreign evidence before replay or Memory writes', async (t) => {
   const { runtime, run, calls, runs } = fixture(t);
   const generate = runtime.generate;
   runtime.generate = async (...args) => {
@@ -143,18 +145,73 @@ test('ExpWiki rejects foreign evidence before replay or Memory writes', async (t
   assert.equal(runs.length, 0);
 });
 
-test('ExpWiki keeps tied candidates unpublished and records rejection without harm', async (t) => {
+test('a matching ordinary experience gains pattern metadata under its original ID', async (t) => {
+  const { runtime, run, calls } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const proposal = await generate(...args) as { patterns: { id: string }[]; rules: { source_pattern_ids: string[] }[] };
+    Object.assign(proposal.patterns[0], { id: 'ordinary', situation: 'List', action: 'Copy' });
+    proposal.rules[0].source_pattern_ids = ['ordinary'];
+    return proposal;
+  };
+  assert.equal((await run()).result?.published, true);
+  assert.equal(calls[1].body.experience_id, 'ordinary');
+  assert.equal(calls[1].body.pattern.expected_revision, 0);
+});
+
+test('learning cannot rewrite the content of an ordinary experience', async (t) => {
+  const { runtime, run, calls, runs } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const proposal = await generate(...args) as { patterns: { id: string }[]; rules: { source_pattern_ids: string[] }[] };
+    proposal.patterns[0].id = 'ordinary';
+    proposal.rules[0].source_pattern_ids = ['ordinary'];
+    return proposal;
+  };
+  assert.equal((await run()).error?.code, 'invalid_model_output');
+  assert.equal(calls.length, 1);
+  assert.equal(runs.length, 0);
+});
+
+test('local learning fails before generation when Memory credentials are missing', async (t) => {
+  const { run, calls, runs } = fixture(t);
+  delete process.env.COSENS_API_KEY;
+  const result = await run();
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error?.code, 'invalid_argument');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(runs, []);
+});
+
+test('explicit Recipe tests run without Memory retrieval or feedback', async (t) => {
+  const { client, request, worker, runtime, run, calls } = fixture(t);
+  const learned = await run();
+  calls.length = 0;
+  delete process.env.COSENS_API_KEY;
+  const testRun = await client.execution_create({ ...request, idempotency_key: 'retest' });
+  await client.recipe_test({
+    execution_id: testRun.id, recipe_id: learned.recipe_id!,
+    version_id: learned.recipe_version_id!, rubrics_version_id: learned.rubrics_version_id!,
+  });
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(testRun.id);
+  assert.equal(result.result?.test_status, 'passed');
+  assert.equal(result.result?.learning_decision, undefined);
+  assert.deepEqual(calls, []);
+});
+
+test('Experience Learning keeps tied candidates unpublished and records rejection without harm', async (t) => {
   const { runtime, run, calls, worker, base } = fixture(t);
   runtime.assess = async () => ({ verifiable: true, reason: 'Tie',
     scores: [{ criterion_id: 'order', score: 1, evidence: 'result.txt' }] });
   const result = await run();
   assert.equal(result.result?.published, false);
   assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
-  assert.equal(result.result?.wiki_decision, 'keep');
-  assert.deepEqual(calls.slice(1).map(({ body }) => body.wiki.outcome), ['rejected', 'rejected']);
+  assert.equal(result.result?.learning_decision, 'keep');
+  assert.deepEqual(calls.slice(1).map(({ body }) => body.pattern.outcome), ['rejected', 'rejected']);
 });
 
-test('ExpWiki requires all mandatory scores before comparison or publication', async (t) => {
+test('Experience Learning requires all mandatory scores before comparison or publication', async (t) => {
   const { runtime, run, calls, runs } = fixture(t);
   runtime.analyze = async () => ({ recipe_name: content.name, sufficient_information: true,
     rubrics: { criteria: [
@@ -167,13 +224,13 @@ test('ExpWiki requires all mandatory scores before comparison or publication', a
   ] });
   const result = await run();
   assert.equal(result.result?.test_status, 'unverifiable');
-  assert.equal(result.result?.wiki_decision, 'keep');
+  assert.equal(result.result?.learning_decision, 'keep');
   assert.equal(result.result?.published, false);
   assert.equal(runs.length, 1);
   assert.equal(calls.length, 1);
 });
 
-test('ExpWiki never replaces an incumbent changed after the Execution was queued', async (t) => {
+test('Experience Learning never replaces an incumbent changed after the Execution was queued', async (t) => {
   const { request, client, worker, runtime, base, calls } = fixture(t);
   const created = await client.execution_create(request);
   const newer = worker.store.tx(() => {
@@ -197,18 +254,16 @@ test('a Memory revision conflict prevents promotion', async (t) => {
   assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
 });
 
-test('cloud and local opt-in preserve default requests and standalone Experience API fields', async (t) => {
+test('cloud and local learning use the standard requests and shared Memory endpoints', async (t) => {
   const { client, request, calls } = fixture(t);
   const input = { evidence: request.evidence, idempotency_key: 'default' };
   const first = await client.execution_create(input);
-  assert.equal((await client.execution_create({ ...input, experience_mode: 'off' })).id, first.id);
+  assert.equal((await client.execution_create(input)).id, first.id);
   const cloud = new RSIClient({ mode: 'cloud', region: 'US' });
-  await cloud.execution_create({ ...input, experience_mode: 'off' });
-  await cloud.execution_create({ ...input, experience_mode: 'wiki' });
-  assert.ok(!('experience_mode' in calls[0].body));
-  assert.equal(calls[1].body.experience_mode, 'wiki');
+  await cloud.execution_create(input);
+  assert.deepEqual(Object.keys(calls[0].body).sort(), ['context', 'files', 'idempotency_key']);
   await memoryExperienceSearch({ query: 'order' });
   await memoryExperienceUpsert({ experienceId: 'old', situation: 'list', action: 'sort', result: 'done' });
-  assert.deepEqual(calls[2].body, { query: 'order', limit: 10 });
-  assert.deepEqual(calls[3].body, { experience_id: 'old', situation: 'list', action: 'sort', result: 'done' });
+  assert.deepEqual(calls[1].body, { query: 'order', limit: 10 });
+  assert.deepEqual(calls[2].body, { experience_id: 'old', situation: 'list', action: 'sort', result: 'done' });
 });

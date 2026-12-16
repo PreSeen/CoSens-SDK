@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from learning_fixture import proposal
 from pydantic import ValidationError
 
 pytest.importorskip("langgraph")
@@ -19,6 +20,8 @@ from cosens.rsi.materials import atomic_json, read_snapshot
 from cosens.rsi.models import LeaseLost, RecipeContent, RubricsContent
 from cosens.rsi.store_schema import LEGACY_RECIPES, RECIPE_PROJECTION, SCHEMA
 
+
+pytestmark = pytest.mark.usefixtures("isolated_experiences")
 
 def settings(**overrides):
     return {
@@ -133,6 +136,7 @@ class FileRuntime:
         if self.fail:
             raise RuntimeError("secret-upstream-key-must-not-be-stored")
         result = {
+            **proposal(files),
             "name": "Answer writer",
             "description": "Write a fixed task answer",
             "instructions": "Write 42 into answer.txt",
@@ -165,6 +169,19 @@ class FileRuntime:
             "reason": "Read actual output",
         }
         atomic_json(trace_path, result)
+        return result
+
+
+class ImprovedRuntime(FileRuntime):
+    def generate(self, context, files, trace_path):
+        proposal = super().generate(context, files, trace_path)
+        proposal["rules"][0]["instruction"] = "Verify the deliverable and its encoding"
+        return proposal
+
+    def assess(self, context, files, trace_path):
+        result = super().assess(context, files, trace_path)
+        if "and its encoding" not in context["recipe"]["instructions"]:
+            result["scores"][0]["score"] = 0.8
         return result
 
 
@@ -398,7 +415,7 @@ def test_version_availability_archive_and_restore(client, tmp_path):
         material_ids=[source["id"]], policy=policy(), base_recipe_version_id=version_id
     )
     assert reopened.recipe_list()[0]["active_version_id"] == version_id
-    client.run_pending(runtime=FileRuntime())
+    client.run_pending(runtime=ImprovedRuntime())
     new_id = client.execution_get(revision["id"])["recipe_version_id"]
     assert reopened.recipe_list()[0]["active_version_id"] == new_id
     recipe = reopened.recipe_get(recipe_id, version="active")
@@ -646,23 +663,21 @@ def test_recipe_migration_preserves_archived_target_and_candidate(
     "changes,expected",
     [({"test_task": None}, "unverifiable"), ({}, "failed")],
 )
-def test_generated_recipe_is_available_without_a_pass(client, tmp_path, changes, expected):
+def test_generated_recipe_requires_a_pass(client, tmp_path, changes, expected):
     execution = run(client, material(client, tmp_path)["id"], **changes)
     runtime = FileRuntime(output="wrong")
     client.run_pending(runtime=runtime)
     result = client.execution_get(execution["id"])
     assert result["status"] == "completed", result
     assert result["result"]["test_status"] == expected
-    [test] = result["test_results"]
+    test = result["test_results"][0]
+    assert len(result["test_results"]) == (1 if expected == "unverifiable" else 2)
     assert result["result"]["score"] == test["score"]
-    assert result["result"]["published"] is True
-    recipe = client.recipe_get(result["recipe_id"])
-    assert recipe["active_version_id"] == result["recipe_version_id"]
-    assert client.recipe_list(active_only=True)[0]["status"] == "completed"
+    assert result["result"]["published"] is False
+    assert result["result"]["learning_decision"] == "keep"
+    assert client.recipe_list(active_only=True) == []
     host = PublicRSIClient(data_dir=client.data_dir)
-    artifact = host.task_get(execution["id"])["artifact"]
-    assert artifact["recipe_version_id"] == recipe["active_version_id"]
-    assert Path(artifact["zip_path"]).is_file()
+    assert host.task_get(execution["id"])["artifact"] is None
     if expected == "unverifiable":
         assert test["score"] is None
         assert test["reason"] == "There wasn't enough information to repeat the task and check the Recipe."
@@ -671,12 +686,9 @@ def test_generated_recipe_is_available_without_a_pass(client, tmp_path, changes,
 
 
 @pytest.mark.parametrize(
-    "covered_score, expected_status",
-    [(1, "passed"), (None, "unverifiable"), (0, "failed")],
+    "covered_score", [1, None, 0],
 )
-def test_uncovered_criteria_excluded_from_scoring(
-    client, tmp_path, covered_score, expected_status
-):
+def test_missing_required_score_prevents_promotion(client, tmp_path, covered_score):
     milestones = []
 
     def record_progress():
@@ -726,9 +738,9 @@ def test_uncovered_criteria_excluded_from_scoring(
     assert result["status"] == "completed", result
     assert milestones == [10, 25, 40, 55]
     assert result["progress_percent"] == 100
-    assert result["result"]["test_status"] == expected_status
+    assert result["result"]["test_status"] == "unverifiable"
     assert result["result"]["score"] == covered_score
-    assert result["result"]["published"] is True
+    assert result["result"]["published"] is False
     assert runtime.generation_count == 1
     assert len(result["test_results"]) == 1
     assert result["name"] == client.recipe_list()[0]["name"] == "Format signed answers"
@@ -782,8 +794,8 @@ def test_late_clarification_waits_for_all_answers_and_creates_child_once(
     client.run_pending(runtime=TwoQuestionRuntime(questions=True))
     parent = client.execution_get(execution["id"])
     assert parent["result"]["provisional"]
-    assert parent["result"]["published"] is True
-    assert client.recipe_get(parent["recipe_id"])["active_version_id"] == parent["recipe_version_id"]
+    assert parent["result"]["published"] is False
+    assert client.recipe_get(parent["recipe_id"], version_selector="latest")["active_version_id"] is None
     host = PublicRSIClient(data_dir=client.data_dir)
     assert host.task_get(parent["id"])["artifact"] is None
     first = {
@@ -1083,7 +1095,7 @@ def test_learning_appends_an_immutable_recipe_version(client, tmp_path):
         policy=policy(),
         base_recipe_version_id=first_version["id"],
     )
-    client.run_pending(runtime=FileRuntime())
+    client.run_pending(runtime=ImprovedRuntime())
     revised = client.execution_get(revision["id"])
     assert revised["recipe_id"] == recipe_id
     retained = client.recipe_get(recipe_id, version_id=first_version["id"])[
@@ -1219,6 +1231,8 @@ def test_concurrent_revisions_cannot_overwrite_active_pointer(client, tmp_path):
         name="Base",
         content={"name": "Base", "description": "task", "instructions": "Original"},
     )
+    with client.store.transaction() as conn:
+        assert client.store.publish_recipe_version(conn, recipe["id"], recipe["latest_version_id"])
     m = material(client, tmp_path)
     runs = [
         client.execution_create(
@@ -1232,6 +1246,7 @@ def test_concurrent_revisions_cannot_overwrite_active_pointer(client, tmp_path):
 
     class ConcurrentRuntime(FileRuntime):
         def execute(self, *args):
+            self.output = "old" if args[0]["recipe"]["instructions"] == "Original" else "42"
             result = super().execute(*args)
             barrier.wait(timeout=10)  # both candidates exist before either commits
             return result
@@ -1244,12 +1259,11 @@ def test_concurrent_revisions_cannot_overwrite_active_pointer(client, tmp_path):
         for future in futures:
             future.result(timeout=20)
     final = [client.execution_get(r["id"]) for r in runs]
-    assert all(r["status"] == "completed" for r in final), final
-    latest = client.recipe_get(recipe["id"], version_selector="latest")[
-        "selected_version"
-    ]
-    assert latest["number"] == 3
-    assert client.recipe_get(recipe["id"])["selected_version"]["id"] == latest["id"]
+    winner, = [item for item in final if item["status"] == "completed"]
+    stale, = [item for item in final if item["status"] == "failed"]
+    assert stale["error"]["code"] == "conflict"
+    assert winner["result"]["published"]
+    assert client.recipe_get(recipe["id"])["active_version_id"] == winner["recipe_version_id"]
 
 
 def test_input_and_capability_boundaries(client, tmp_path):
@@ -1742,9 +1756,10 @@ def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     assert revised["base_execution_id"] is None
     assert queue.execution_get(revised["id"]).get("base_recipe_version_id") is None
 
-    class RevisionRuntime(FileRuntime):
+    class RevisionRuntime(ImprovedRuntime):
         def generate(self, context, files, trace_path):
-            assert context["base_recipe"] == recipe_text
+            assert context["base_recipe"] == recipe["selected_version"]["content"]
+            assert recipe_text in [read_snapshot(f)["text"] for f in files if f["role"] == "recipe"]
             return super().generate(context, files, trace_path)
 
         def execute(self, context, files, workspace, trace_path):
@@ -1849,6 +1864,7 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
         if feedback:
             feedbacks.append(feedback)
         candidate = {
+            **proposal(request["evidence_catalog"]),
             "name": "Answer writer",
             "description": "Write a fixed task answer",
             "instructions": "Write 42 into answer.txt",
@@ -1896,7 +1912,7 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert completed["result"]["published"]
     content = client.store.version(completed["recipe_id"], completed["recipe_version_id"])["content"]
     assert content["description"] == "Write a fixed task answer"
-    assert content["instructions"] == "Write 42 into answer.txt"
+    assert content["instructions"] == "Write 42 into answer.txt\n\n- When saving output: Verify the deliverable"
     assert content["resources"][1]["content"] == generic_contents
     assert len(feedbacks) == 1
     assert "fixed across executions" in prompts[0]
@@ -1954,14 +1970,15 @@ def test_opt_in_recipe_package_resources_are_staged_and_kept_out_of_artifacts(cl
 
 
 def test_package_recipe_resource_schema_is_opt_in():
+    from cosens.rsi.experience import LearningRecipe, LearningBundle
     from cosens.rsi.models import BundledRecipeContent
     from cosens.rsi.runtime import ChatRuntime, parse_structured
 
     runtime = ChatRuntime(None, None, None)
     runtime._call = lambda **options: options
-    assert runtime.generate({}, [], None)["schema"] is RecipeContent
+    assert runtime.generate({}, [], None)["schema"] is LearningRecipe
     packaged = runtime.generate({"package_recipes": True}, [], None)
-    assert packaged["schema"] is BundledRecipeContent
+    assert packaged["schema"] is LearningBundle
     assert "resources" in packaged["instruction"]
     content = {"name": "Name", "description": "Description", "instructions": "Instruction"}
     assert BundledRecipeContent.model_validate(content).model_dump(exclude_defaults=True) == content

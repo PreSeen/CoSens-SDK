@@ -7,7 +7,6 @@ import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.
 import { USER_AGENT } from './chat-completions.js';
 import {
   EvidenceCreatedAtSchema,
-  ExperienceModeSchema,
   RecipeReferenceSchema,
   RSIError,
   TASK_INPUT_FILENAME,
@@ -326,12 +325,10 @@ export class CloudClient {
     evidence: EvidenceInput & { input_text?: string };
     idempotency_key: string;
     recipe_reference?: RecipeReference;
-    experience_mode?: z.input<typeof ExperienceModeSchema>;
     clarification_mode?: 'required' | 'unattended';
   }) {
     if (!request?.idempotency_key)
       throw new TypeError('idempotency_key must be a nonempty string');
-    const experienceMode = ExperienceModeSchema.optional().parse(request.experience_mode);
     const clarificationMode = z.enum(['required', 'unattended']).default('required').parse(request.clarification_mode);
     const inputText = TaskInputTextSchema.optional().parse(request.evidence?.input_text);
     const evidence = await evidenceBody(request.evidence, request.recipe_reference);
@@ -346,7 +343,6 @@ export class CloudClient {
     return this.request('POST', '/executions', {
       body: {
         idempotency_key: request.idempotency_key,
-        ...(experienceMode === 'wiki' ? { experience_mode: experienceMode } : {}),
         ...(clarificationMode === 'unattended' ? { clarification_mode: clarificationMode } : {}),
         ...evidence,
       },

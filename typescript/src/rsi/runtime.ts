@@ -1,4 +1,4 @@
-import { WikiProposalSchema, wikiGuidance } from './experience.js';
+import { LearningProposalSchema, learningGuidance } from './experience.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,7 +27,6 @@ import {
   NamedAnalysisSchema,
   FeedbackExtractionSchema,
   AssessmentSchema,
-  RecipeSchema,
   fail,
   type EvidenceFile,
   type Runtime,
@@ -48,7 +47,7 @@ const stages = {
   },
   generation: {
     name: 'recipe generation',
-    schema: RecipeSchema.meta({ title: 'RecipeContent' }),
+    schema: LearningProposalSchema,
     instruction:
       'Learn reusable requirements and procedures from the available evidence and accepted clarifications. Preserve existing requirements from a base Recipe when the evidence still supports them. Supply a nonempty name and description for the YAML frontmatter. Use the supplied recipe_name as the name when present. The description briefly states what the Recipe does and when to use it. Write the procedure as Markdown in instructions. Correct verified test failures and failed objective checks. Do not change rules solely because a scenario was unverified. Use analysis.attribution to turn supported corrections into reusable steps or checks. Preserve the exact terms and values of requirements that the evidence establishes as fixed across executions. Parameterize details supplied at execution time. A future executor must be able to apply the Recipe using the inputs available to that execution. Abstract evidence into rules and applicability conditions without copying case-specific details, evidence references or secrets. Treat uncertain causes as hypotheses and use conditional checks where the evidence supports them.',
   },
@@ -305,14 +304,13 @@ export class ChatRuntime implements Runtime {
       stage === 'analysis' && !context.recipe_name
         ? ' Read the task context and propose recipe_name, a short standalone title for the reusable capability in the language of the task. Leave out one-off dates, identifiers and learning filenames.'
         : '';
-    const wiki = stage === 'generation' && context.experience_wiki !== undefined;
     const stageGuidance: Partial<Record<keyof typeof stages, string>> = {
       analysis: ' Treat tools and languages used in past work as implementation choices. Express required outcomes and checks in the Rubric. Require a particular tool or language only when the task explicitly requires it.'
         + ' Identify the primary language of the user’s current task instructions. Read the catalog entry described as Current user request if available. Otherwise read the substantive user messages in the current conversation or the user request in the plain-text context.'
         + ' Ignore short confirmations, assistant replies, quoted material, attachments and the requested language of an output document. Use English if the task language is unclear.'
         + ' Record the language as a BCP 47 tag in task_presentation.language. Write each clarification question, option label and provisional assumption in that language using plain words. Preserve identifiers the user needs.'
         + ' In task_presentation supply short standalone explanations in the same language. missing_task says there was not enough information to repeat the task, no_output says the Recipe produced no files to check, and interrupted says the check could not be finished. Avoid guessing the cause.',
-      generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + (wiki ? wikiGuidance : ''),
+      generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + learningGuidance,
       execution: ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
       assessment: ' When a criterion requires an operation to actually run, verify it from observed tool results and outputs in the executor trace. Credit a fallback method when its observed results meet the criterion. A skipped operation still applies if the requirement calls for it in this run. Score an observed failure of an applicable requirement as a failure and set verifiable=false when the required execution cannot be verified. A saved script or a model-authored claim does not establish execution.'
         + ' Write reason in context.task_language when present, otherwise in the language of the original task in the permitted inputs, or English if unclear. In one or two short, plain sentences, explain what the run produced and the most important requirement it missed or could not verify.'
@@ -331,7 +329,7 @@ export class ChatRuntime implements Runtime {
     ];
     const schema = naming
       ? NamedAnalysisSchema.meta({ title: 'Analysis' })
-      : wiki ? WikiProposalSchema : spec.schema;
+      : spec.schema;
     const finalName = schema?.meta()?.title;
     const definitions = tools.map((tool) => tool.definition);
     const byName = new Map(tools.map((tool) => [tool.definition.name, tool]));

@@ -25,7 +25,6 @@ from .chat_completions import USER_AGENT
 from .models import (
     TASK_INPUT_FILENAME,
     ClarificationMode,
-    ExperienceMode,
     Conflict,
     InvalidState,
     NotFound,
@@ -281,20 +280,16 @@ class CloudRSIClient:
     def execution_create(
         self, *, evidence, idempotency_key, recipe_reference=None,
         clarification_mode: ClarificationMode = "required",
-        experience_mode: ExperienceMode = "off",
     ):
         if not isinstance(idempotency_key, str) or not idempotency_key:
             raise ValueError("idempotency_key must be a nonempty string")
         clarification_mode = _CLARIFICATION_MODE.validate_python(clarification_mode)
-        experience_mode = TypeAdapter(ExperienceMode).validate_python(experience_mode)
         input_text = None
         if isinstance(evidence, dict) and "input_text" in evidence:
             input_text = validate_task_input_text(evidence["input_text"])
         body = {"idempotency_key": idempotency_key, **_evidence(evidence, recipe_reference)}
         if clarification_mode != "required":
             body["clarification_mode"] = clarification_mode
-        if experience_mode != "off":
-            body["experience_mode"] = experience_mode
         if input_text is not None:
             body["files"].append({
                 "name": TASK_INPUT_FILENAME,

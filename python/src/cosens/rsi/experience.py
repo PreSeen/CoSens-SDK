@@ -16,7 +16,7 @@ Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 Kind = Literal["failure_pattern", "success_pattern"]
 
 
-class WikiState(BaseModel):
+class PatternState(BaseModel):
     kind: Kind
     root_cause: str
     status: Literal["persistent", "open", "addressed", "superseded"]
@@ -25,11 +25,12 @@ class WikiState(BaseModel):
     side_effect_notes: list[str]
 
 
-class RecalledPattern(BaseModel):
+class RecalledExperience(BaseModel):
     experience_id: Identifier
     situation: str
     action: str
-    wiki: WikiState
+    result: str | None = None
+    pattern: PatternState | None = None
 
 
 class Pattern(Contract):
@@ -48,13 +49,13 @@ class Rule(Contract):
     source_pattern_ids: list[Identifier] = Field(min_length=1)
 
 
-class WikiRecipe(RecipeContent):
+class LearningRecipe(RecipeContent):
     patterns: list[Pattern] = Field(max_length=6)
     rules: list[Rule] = Field(max_length=4)
     no_action: StrictBool
 
 
-class WikiBundle(WikiRecipe, BundledRecipeContent):
+class LearningBundle(LearningRecipe, BundledRecipeContent):
     pass
 
 
@@ -65,20 +66,19 @@ class MemoryExperiences:
         gateway = _region_gateway(region)
         self.options = {}
         if gateway:
-            self.options = dict(base_url=gateway + "/api/memory", api_key=os.environ["COSENS_API_KEY"])
+            key = os.getenv("COSENS_API_KEY")
+            if not key:
+                raise memory.MemoryError("Set COSENS_API_KEY to authorize experience learning")
+            self.options = dict(base_url=gateway + "/api/memory", api_key=key)
 
     def search(self, query, *, limit):
         result = asyncio.run(memory.memory_experience_search(
-            query=query, limit=limit, wiki=True, **self.options
+            query=query, limit=limit, **self.options
         ))
         return result["items"]
 
     def upsert(self, payload):
         return asyncio.run(memory.memory_experience_upsert(**payload, **self.options))
-
-
-def enabled(execution):
-    return execution["policy"].get("experience_mode") == "wiki" and not execution.get("test_request")
 
 
 def incumbent(execution):
@@ -87,12 +87,16 @@ def incumbent(execution):
 
 def recall(store, criteria):
     query = "\n".join(c["description"] for c in criteria)[:4000]
-    items = TypeAdapter(list[RecalledPattern | None]).validate_python(store.search(query, limit=8))
-    priority = {"persistent": 0, "open": 1, "addressed": 2}
-    return sorted(
-        [item.model_dump() for item in items if item and item.wiki.status != "superseded"],
-        key=lambda item: (priority[item["wiki"]["status"]], -item["wiki"]["recurrence_count"]),
-    )[:8]
+    items = TypeAdapter(list[RecalledExperience | None]).validate_python(store.search(query, limit=8))
+    priority = {"persistent": 0, "open": 1, "addressed": 3}
+    active = [item for item in items if item and (not item.pattern or item.pattern.status != "superseded")]
+
+    def order(item):
+        if not item.pattern:
+            return 2, 0
+        return priority[item.pattern.status], -item.pattern.recurrence_count
+
+    return [item.model_dump(exclude_none=True) for item in sorted(active, key=order)[:8]]
 
 
 def render(instructions, rules):
@@ -112,8 +116,12 @@ def compile_plan(content, recalled, files, literals):
     sources = {p["id"] for p in patterns}
     if len(sources) != len(patterns) or len({r["id"] for r in rules}) != len(rules):
         raise ModelOutputError("Duplicate pattern or rule identifier")
+    ordinary = {item["experience_id"]: item for item in recalled if "pattern" not in item}
     locators = {f["locator"] for f in files if f["role"] != "recipe"}
     for pattern in patterns:
+        existing = ordinary.get(pattern["id"])
+        if existing and any(existing[k] != pattern[k] for k in ("situation", "action")):
+            raise ModelOutputError("Learning cannot rewrite an ordinary experience")
         if not set(pattern["evidence_locators"]) <= locators:
             raise ModelOutputError("Pattern refers to unauthorized learning evidence")
         if literals.found_in(pattern[k] for k in ("situation", "root_cause", "action")):
@@ -122,12 +130,12 @@ def compile_plan(content, recalled, files, literals):
         if not set(rule["source_pattern_ids"]) <= sources:
             raise ModelOutputError("Rule must cite a currently evidenced pattern")
     # Retain version references for the later write, without copying Memory into the queue.
-    revisions = {item["experience_id"]: item["wiki"]["revision"] for item in recalled}
+    revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
     plan = dict(patterns=patterns, rules=rules, revisions=revisions,
                 instructions=content["instructions"], no_action=no_action)
     content["instructions"] = render(plan["instructions"], rules)
     private = locators | {item["experience_id"] for item in recalled}
-    private.update(note for item in recalled for note in item["wiki"]["side_effect_notes"] if note)
+    private.update(note for item in recalled if "pattern" in item for note in item["pattern"]["side_effect_notes"] if note)
     if any(token in text for text in recipe_rule_text(content) for token in private):
         raise ModelOutputError("Recipe contains private evidence or experience identifiers")
     return plan
@@ -160,7 +168,7 @@ def events(state, plan, decision, dropped=None):
     for pattern in plan["patterns"]:
         key = pattern["id"]
         previous = plan["revisions"].get(key, 0)
-        experience_id = key if previous else "exp_" + _digest(f"{origin}:{key}")
+        experience_id = key if key in plan["revisions"] else "exp_" + _digest(f"{origin}:{key}")
         outcome, note = "observed", ""
         applied = [r["instruction"] for r in retained if key in r["source_pattern_ids"]]
         if applied:
@@ -175,7 +183,7 @@ def events(state, plan, decision, dropped=None):
             "experience_id": experience_id,
             "situation": pattern["situation"],
             "action": pattern["action"],
-            "wiki": {
+            "pattern": {
                 "event_id": _digest(f"{source}:{experience_id}"),
                 "expected_revision": previous,
                 "kind": pattern["kind"],

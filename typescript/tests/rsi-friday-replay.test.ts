@@ -1,3 +1,4 @@
+import { proposalFields } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -63,8 +64,9 @@ function fixture(t: TestContext) {
         rubrics: { criteria: [{ id: 'order', description: 'Preserve list order', source: 'agent_inference' }] },
       };
     },
-    async generate() {
+    async generate(_context, files) {
       return {
+        ...proposalFields(files),
         name: 'Organize a checklist',
         description: 'Write a checklist in the requested order.',
         instructions: 'Use the supplied request to determine the list and destination.',

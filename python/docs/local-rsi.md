@@ -7,7 +7,7 @@ Agent 启动 → recover()
 任务开始 → recipe_list() → Agent 选择可用版本 → recipe_get(recipe_id, version_id)
 交付确认 → execution_create（上下文和文件）
 查看任务卡片 → task_list() → task_get(task_id)
-新 Recipe 生成并回放 → SDK 激活本地版本
+召回经验 → 生成候选并对照回放 → 写回验证结果 → 激活胜出的版本
 澄清完成 → SDK 冻结最终 ZIP → App 按 task_id 调用 recipes_upsert
 ```
 
@@ -58,7 +58,7 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 
 | 方法 | 必填参数 | 选填参数 | 返回与用途 |
 | --- | --- | --- | --- |
-| `execution_create` | `evidence`（对象）、`idempotency_key`（非空字符串） | `recipe_reference`（对象）、`experience_mode`（默认 `"off"`）。 | 排队创建 Execution，返回执行的 `id` 和关联的 `recipe_id`。 |
+| `execution_create` | `evidence`（对象）、`idempotency_key`（非空字符串） | `recipe_reference`（对象）、`clarification_mode`（默认 `"required"`）。 | 排队创建 Execution，返回执行的 `id` 和关联的 `recipe_id`。 |
 | `execution_get` | `execution_id`（字符串） | 无 | 读取名称、阶段、进度、问题、测试结果和错误。 |
 | `execution_list` | 无 | `query`，提供时须含 `execution_ids: string[]`（Python 为 `list[str]`）。 | 返回 Execution 列表。 |
 | `task_list` | 无 | 无 | 本地模式。每个任务返回一条卡片摘要，包含当前执行的状态、进度和待答问题数量。 |
@@ -75,15 +75,17 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | `recipe_test` | `execution_id`、`recipe_id`、`version_id`、`rubrics_version_id`（均为字符串） | 无 | 在活动 Execution 内安排指定版本测试。 |
 | `recipe_version_set_archived` | `recipe_id`、`version_id`（字符串）、`archived`（布尔值） | 无 | `true` 归档版本，`false` 恢复最近发布的版本。返回两个 ID 和归档状态。 |
 
-### 用 ExpWiki 更新 Recipe
+### 经验学习
 
-交付确认后，在 `execution_create` 传 `experience_mode="wiki"`（TS 用 `experience_mode: "wiki"`）。默认关闭。云端由 Worker 使用本次调用者的授权访问 Memory。本地模式使用 `COSENS_API_KEY`，按创建任务时的 `region` 访问 Memory，省略区域时使用 US。开启前确认当前账号和区域适合保存本次学习的经验。
+交付确认后，直接调用 `execution_create`。每次学习都会读写当前账号的 Memory。云端由 Worker 使用本次调用者的授权。本地 Worker 使用 `COSENS_API_KEY`，按创建任务时的 `region` 访问 Memory，省略区域时使用 US。模型的 `api_key` 只用于模型调用。运行学习任务需要对应账号的 Memory 读写权限。
+
+普通经验和带有模式的经验共用 Memory 的记录、检索、列表和详情。经验模式在记录的 `pattern` 字段中保存状态、版本、复现次数、根因和副作用。Python 使用 `memory_experience_search(query=...)`、`get_memory_items()` 和 `get_memory_experience(experience_id)` 查询。搜索同时返回普通经验和已有模式。若当前证据支持普通经验的场景和动作，SDK 可在保留两者及原有结果的前提下，为同一 ID 添加模式。原始记忆片段仍通过 `memory_recall` 查询。
 
 SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合当前学习材料提取最多 6 条有证据的模式，并生成最多 4 条条件规则。执行器只接收编译后的 Recipe、评分要求和获准回放的输入。经验 ID、证据引用和历史评价留在学习侧。
 
-首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。未胜出时最多再试一次，移除置信度最低的末条规则，同时保留其他内容。必评项不可验证时停止发布。Wiki 学习每轮最多回放三次，额外回放会消耗模型调用。
+首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。未胜出时最多再试一次，移除置信度最低的末条规则，同时保留其他内容。必评项不可验证时停止发布。每轮学习最多回放三次，额外回放会消耗模型调用。
 
-查看 `result.wiki_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。Memory 按事件去重，写入时检查经验版本。冲突或访问失败会中止发布。显式调用 `recipe_test` 不触发经验读写。
+查看 `result.learning_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。Memory 按事件去重，写入时检查经验版本。冲突或访问失败会中止发布。显式调用 `recipe_test` 不触发经验读写。
 
 ### `execution_create()` 的材料参数
 
@@ -238,9 +240,9 @@ recipe_file = (
 
 首次学习时，`execution_ids` 包含本次 Execution 的 ID。已有 Recipe 没有关联执行时返回 `[]`。未归档的 Execution 按创建时间从新到旧排序，创建时间相同时按 ID 倒序。
 
-`active_version_id` 表示 Recipe 当前可用的版本。新版本可以在待澄清时激活，对应 Execution 的 `result.provisional` 为 `true`。任务进度和澄清状态通过 `task_list()` 或 `task_get()` 读取。手动归档可用版本后，条目仍在列表，可用版本 ID 变为 `null`。恢复时可用 `recipe_get(recipe_id, "latest")`（Python 用 `version="latest"`）读取 `latest_qualified_version_id`，再调用 `recipe_version_set_archived`。
+`active_version_id` 表示 Recipe 当前可用的版本。默认需要回答所有必要的澄清问题才能激活新版本。待澄清时 `result.provisional` 为 `true`。任务进度和澄清状态通过 `task_list()` 或 `task_get()` 读取。手动归档可用版本后，条目仍在列表，可用版本 ID 变为 `null`。恢复时可用 `recipe_get(recipe_id, "latest")`（Python 用 `version="latest"`）读取 `latest_qualified_version_id`，再调用 `recipe_version_set_archived`。
 
-上一个可用版本保留到编号更高的版本激活。低分或无法评分的新 Recipe 也可以激活，评分留在测试详情中。显式复测仍按 Rubric 判断是否可以发布。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本。
+上一个可用版本保留到编号更高的版本激活。候选未通过或无法验证时，保留现有版本。显式复测仍按 Rubric 判断是否可以发布。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本。
 
 用 `rubrics_get(recipe_id, recipe_version_id=version_id)` 读取指定版本关联的评分标准。云端通过 `GET /api/rsi/recipes/{recipe_id}/versions/{recipe_version_id}/rubrics` 查询。导入的 ZIP 版本若没有评分标准关联，查询返回 `not_found`。
 
@@ -262,7 +264,7 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 | `recipe_id` | `execution_create` 返回的关联 Recipe ID。尚未绑定 Recipe 的历史执行可能为 `null`。 |
 | `recipe_version_id`, `rubrics_version_id` | 候选版本和实际采用的评分标准版本，相应阶段完成前为 `null`。 |
 | `test_results[]` | 所有测试轮次的记录，可按 `input_revision` 选择本轮评分。 |
-| `result` | 流程结束后包含 `test_status`、`provisional` 和 `published`。新生成的本地 Recipe 还返回 `score`，无法评分时为 `null`。`published` 表示完成时的发布结果，当前可用版本以 `recipe_list()` 为准。未完成时整项为 `null`。 |
+| `result` | 流程结束后包含 `test_status`、`provisional` 和 `published`。学习任务还返回 `learning_decision`。新生成的本地 Recipe 还返回 `score`，无法评分时为 `null`。`published` 表示完成时的发布结果，当前可用版本以 `recipe_list()` 为准。未完成时整项为 `null`。 |
 | `error` | 失败信息，含 `code`、`type`、`stage`，有上游状态时含 `upstream_status`。无错误时为 `null`。 |
 
 新版首次打开数据目录时，会在同一事务中将旧业务记录迁到 `executions`、`recipes`，删除废弃字段和通用的 `objects` 表。升级前先停止旧版本 Worker。升级后使用同一版本的 SDK 读取和写入该数据目录。查看生成状态时，从 Execution 顶层读取 `stage` 和当前输入对应的候选 `recipe_version_id`。如果追加过证据，可按版本查 Recipe，并核对 `selected_version.provenance` 中的 `execution_id` 和 `input_revision`。用 `result.published` 展示最终的发布结果。
@@ -356,6 +358,8 @@ execution = client.execution_get(retry["execution_id"])
 | TS 方法 | Python 方法 | 必填参数（TS / Python） | 选填参数和默认值（TS / Python） | 服务接口 |
 | --- | --- | --- | --- | --- |
 | `memoryRecall` | `memory_recall` | `query`（字符串） | `tokenBudget` / `token_budget`（整数，默认 1000，范围 1–8000） | `POST /memory/recall` |
+| `memoryExperienceSearch` | `memory_experience_search` | `query` | `limit`（默认 10，范围 1–50） | `POST /memory/experiences/search` |
+| `memoryExperienceUpsert` | `memory_experience_upsert` | `experienceId` / `experience_id`、`situation`、`action` | `result`、`pattern`（包含事件 ID 和预期版本） | `POST /memory/experiences/upsert` |
 | `memoryIngest` | `memory_ingest` | `content`（字符串）、`requestKey` / `request_key`（1–256 字符） | `sourceKind` / `source_kind`（默认 `"decision"`）、`durable`（布尔值，默认 `true`）、`sourceId` / `source_id`（非空字符串）、`expectedRevision` / `expected_revision`（非负整数） | `POST /memory/ingest` |
 | `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/v1/files` |
 | `documentUpload` | `document_upload` | `fileIds` / `file_ids`（文件 ID 数组） | `threadId` / `thread_id`、`source`、`scope`（`personal` 默认、`company`、`team:<team_id>`）、`mode`（`auto` 默认、`event`、`semantic`、`graph`）、`distill`（`auto` 默认、`true`、`false`；`true` 不能与 `mode=event` 同用）、`summary`、`background`、`createdAt` / `created_at`（带时区的 ISO 8601）、`waitSeconds` / `wait_seconds`（0–3600，默认 0；经网关请用 0 或较短的值，见下文） | `POST /memory/document/upload` |

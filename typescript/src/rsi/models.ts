@@ -261,9 +261,7 @@ export const CheckSchema = z
     (c) => c.kind === 'exists' || c.value != null,
     'check requires a value',
   );
-export const ExperienceModeSchema = z.enum(['off', 'wiki']);
 export const PolicySchema = z.strictObject({
-  experience_mode: ExperienceModeSchema.optional(),
   artifact_confirmed: z.literal(true),
   confirmation_ref: text,
   max_rounds: z.number().int().min(1).max(10).default(2),
@@ -362,7 +360,7 @@ export interface TestResult {
   evaluator_trace_path?: string;
 }
 export interface ExecutionResult {
-  wiki_decision?: 'promote' | 'keep' | 'no_action';
+  learning_decision?: 'promote' | 'keep' | 'no_action';
   test_status: TestResult['status'];
   score?: number | null;
   provisional: boolean;
@@ -379,7 +377,7 @@ export interface ExecutionAnswer {
 export interface Execution extends ObjectMetadata {
   publication_base_version_id?: string | null;
   memory_region?: import('./cloud.js').CloudOptions['region'];
-  wiki?: import('./experience.js').WikiDraft;
+  learning_draft?: import('./experience.js').LearningDraft;
   runtime_config: LocalConfig;
   recovery_config?: LocalConfig;
   material_ids: string[];

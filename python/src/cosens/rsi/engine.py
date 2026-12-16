@@ -18,11 +18,9 @@ from .materials import (
 from .models import (
     Analysis,
     Assessment,
-    BundledRecipeContent,
     FeedbackExtraction,
     InputChanged,
     ModelOutputError,
-    RecipeContent,
     clarifications_block_publication,
     parse_stored_rubrics,
 )
@@ -37,7 +35,7 @@ from .recipe_package import (
     read_recipe_version_resources,
     stage_recipe_package_files,
 )
-from .store import check_wiki_incumbent, uid
+from .store import check_learning_incumbent, uid
 
 
 _REPLAY_ERRORS = (ModelOutputError, ModelStatusError, ModelTimeout, ModelUnavailable, TimeoutError, ValidationError)
@@ -52,8 +50,8 @@ class State(TypedDict, total=False):
     version_id: str
     rubrics_version_id: str
     test: dict
-    wiki_decision: str | None
-    wiki_events: list[dict]
+    learning_decision: str | None
+    learning_events: list[dict]
 
 
 class Engine:
@@ -67,7 +65,7 @@ class Engine:
         self.owner, self.fence, self.execution_id = owner, fence, execution_id
 
     @property
-    def publishes_generated_recipes(self):
+    def local_replay(self):
         return self.runs_replay_scripts and not self.package_recipes
 
     def _recipe_version_directory(self, version):
@@ -308,8 +306,7 @@ class Engine:
             "previous_test": state.get("test"),
         }
         base_id = state.get("version_id") or execution.get("base_recipe_version_id")
-        wiki = experience.enabled(execution)
-        if wiki and not base_id:
+        if not base_id:
             base_id = experience.incumbent(execution)
         base = self.store.version_by_id(base_id, "recipe") if base_id else None
         request = execution.get("test_request")
@@ -341,18 +338,15 @@ class Engine:
         literals = self.learning_literals(
             execution, base["provenance"].get("execution_id") if base else None
         )
-        schema = RecipeContent
         if self.package_recipes:
             context["package_recipes"] = True
-            schema = BundledRecipeContent
-        if wiki:
-            recalled = self.recall_experiences(execution, context["analysis"]["rubrics"]["criteria"])
-            context["experience_wiki"] = {
-                "recalled": recalled,
-                "has_incumbent": bool(experience.incumbent(execution)),
-                "can_run_scripts": self.runs_replay_scripts,
-            }
-            schema = experience.WikiBundle if self.package_recipes else experience.WikiRecipe
+        recalled = self.recall_experiences(execution, context["analysis"]["rubrics"]["criteria"])
+        context["experience_learning"] = {
+            "recalled": recalled,
+            "has_incumbent": bool(experience.incumbent(execution)),
+            "can_run_scripts": self.runs_replay_scripts,
+        }
+        schema = experience.LearningBundle if self.package_recipes else experience.LearningRecipe
         for attempt in range(3):
             content = schema.model_validate(
                 self.runtime.generate(
@@ -361,15 +355,14 @@ class Engine:
                     self.directory(state) / f"generate-{round_number}.json",
                 )
             ).model_dump(exclude_defaults=True)
-            if wiki:
-                plan = experience.compile_plan(content, recalled, files, literals)
-                if plan["no_action"]:
-                    if not base:
-                        raise ModelOutputError("no_action requires an existing Recipe")
-                    return {
-                        "recipe_id": base["object_id"], "version_id": base["id"],
-                        "round": round_number, "wiki_decision": "no_action",
-                    }
+            plan = experience.compile_plan(content, recalled, files, literals)
+            if plan["no_action"]:
+                if not base:
+                    raise ModelOutputError("no_action requires an existing Recipe")
+                return {
+                    "recipe_id": base["object_id"], "version_id": base["id"],
+                    "round": round_number, "learning_decision": "no_action",
+                }
             if recipe_name:
                 content["name"] = recipe_name
             resources = content.get("resources", [])
@@ -405,7 +398,7 @@ class Engine:
             recipe_id=state.get("recipe_id"),
             base_id=base_id,
             operation_key=key,
-            **({"wiki_plan": plan} if wiki else {}),
+            learning_plan=plan,
         )
         if base_resources:
             stage_recipe_package_files(self._recipe_version_directory(version), base_resources)
@@ -610,7 +603,7 @@ class Engine:
                             verified_scores
                         )
                     threshold = rubrics["pass_threshold"]
-                    if experience.enabled(execution) and any(
+                    if not execution.get("test_request") and any(
                         c["required"] and c["id"] not in verified_scores for c in criteria
                     ):
                         result["status"] = "unverifiable"
@@ -631,7 +624,7 @@ class Engine:
         return self._save_test_result(state, result, attempt)
 
     def _interrupted_test(self, state, execution, result, attempt, presentation, error, stage):
-        if not self.publishes_generated_recipes or execution.get("test_request") or (
+        if not self.local_replay or execution.get("test_request") or (
             isinstance(error, ModelStatusError) and error.status_code in {401, 403}
         ):
             raise error
@@ -686,19 +679,19 @@ class Engine:
 
     def evaluate_candidates(self, state):
         execution = self.guard(state["input_revision"])
-        if not experience.enabled(execution):
+        if execution.get("test_request"):
             return self.test(state)
-        if state.get("wiki_decision") == "no_action":
-            return {"test": {"status": "unverifiable", "score": None}, "wiki_events": []}
+        if state.get("learning_decision") == "no_action":
+            return {"test": {"status": "unverifiable", "score": None}, "learning_events": []}
 
-        plan = execution["wiki_plans"][state["version_id"]]
+        plan = execution["learning_plans"][state["version_id"]]
         full = self.test(state)["test"]
         if clarifications_block_publication(execution) or full["status"] == "unverifiable":
-            return {"test": full, "wiki_decision": "keep", "wiki_events": []}
+            return {"test": full, "learning_decision": "keep", "learning_events": []}
         base_id = experience.incumbent(execution)
         base = self.test({**state, "version_id": base_id})["test"] if base_id else None
         if base and base["status"] == "unverifiable":
-            return {"test": full, "wiki_decision": "keep", "wiki_events": []}
+            return {"test": full, "learning_decision": "keep", "learning_events": []}
         selected, dropped = full, None
         if not experience.wins(full, base):
             # One leave-one-out trial. All inputs, resources and other rules stay fixed.
@@ -710,7 +703,7 @@ class Engine:
                 content={**version["content"], "instructions": instructions},
                 recipe_id=state["recipe_id"], base_id=version["id"],
                 operation_key=f"ablation:{version['id']}",
-                wiki_plan={**plan, "rules": remaining},
+                learning_plan={**plan, "rules": remaining},
             )
             if not self.package_recipes:
                 resources = self._recipe_resources(version)
@@ -721,44 +714,32 @@ class Engine:
                 selected, dropped = reduced, plan["rules"][-1]
         decision = "promote" if experience.wins(selected, base) else "keep"
         return {
-            "test": selected, "version_id": selected["version_id"], "wiki_decision": decision,
-            "wiki_events": experience.events(state, plan, decision, dropped),
+            "test": selected, "version_id": selected["version_id"], "learning_decision": decision,
+            "learning_events": experience.events(state, plan, decision, dropped),
         }
 
     def finalize(self, state):
         # The graph checkpoints the exact event payloads before any remote effects.
-        if state.get("wiki_events"):
+        if state.get("learning_events"):
             execution = self.guard(state["input_revision"])
-            if state["wiki_decision"] == "promote":
+            if state["learning_decision"] == "promote":
                 with self.store.connect() as conn:
-                    check_wiki_incumbent(self.store, conn, execution, state["recipe_id"])
+                    check_learning_incumbent(self.store, conn, execution, state["recipe_id"])
             store = self.experience_store(execution)
-            for event in state["wiki_events"]:
+            for event in state["learning_events"]:
                 self.guard(state["input_revision"])
                 receipt = store.upsert(event)
                 if (receipt["experience_id"] != event["experience_id"]
                         or type(receipt["revision"]) is not int
-                        or receipt["revision"] != event["wiki"]["expected_revision"] + 1):
+                        or receipt["revision"] != event["pattern"]["expected_revision"] + 1):
                     raise ValueError("Unexpected Memory experience receipt")
         return self.commit(state)
-
-    def route(self, state):
-        execution = self.guard(state["input_revision"])
-        if state.get("wiki_decision") or self.publishes_generated_recipes:
-            return "commit"
-        if (
-            state["test"]["status"] == "failed"
-            and state["round"] < execution["policy"]["max_rounds"]
-            and not execution.get("test_request")
-        ):
-            return "generate"
-        return "commit"
 
     def commit(self, state):
         self.store.complete(
             self.execution_id, self.owner, self.fence, state,
             freeze_task_artifact=not self.package_recipes,
-            publish_generated_recipe=self.publishes_generated_recipes,
+            include_score=self.local_replay,
         )
         return {}
 
@@ -798,9 +779,7 @@ class Engine:
             builder.add_edge(START, "analyze")
             builder.add_edge("analyze", "generate")
             builder.add_edge("generate", "test")
-            builder.add_conditional_edges(
-                "test", self.route, {"generate": "generate", "commit": "commit"}
-            )
+            builder.add_edge("test", "commit")
             builder.add_edge("commit", END)
             graph = builder.compile(checkpointer=saver)
             config = {
@@ -823,8 +802,8 @@ class Engine:
                         "recipe_id": execution.get("recipe_id"),
                         "version_id": None,
                         "test": None,
-                        "wiki_decision": None,
-                        "wiki_events": [],
+                        "learning_decision": None,
+                        "learning_events": [],
                     }
                 )
                 try:

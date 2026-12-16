@@ -7,7 +7,8 @@ CoSens turns confirmed task evidence into reusable Recipes. The SDK is available
 
 ```text
 Host Hook → SDK → (cloud service | local SQLite queue) → worker
-→ extract user feedback → analyze evidence → generate candidate → execute test → score → save result
+→ analyze evidence → recall experiences from Memory → propose rules
+→ compare replays → record outcomes in Memory → publish a passing winner
 ```
 
 | Host | Install | Import | Guide |
@@ -16,6 +17,10 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 | Python 3.10+ | `pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python](python/docs/local-rsi.md) |
 
 The host confirms the deliverable and selects the task trajectory. It submits the context and file paths to `execution_create`, then uses the returned ID to read status or answer clarification questions. The worker continues after the Hook returns.
+
+Experience learning runs on every new learning execution. The Worker searches the account's Memory for both ordinary experiences and patterns. It compares the candidate against the current Recipe on the same case, and can test one variant with the last rule removed. A tie retains the incumbent. See `result.learning_decision` and `result.published` for the decision and the publication outcome. Explicit `recipe_test` requests do not read or write experiences.
+
+Cloud learning uses the caller's Memory permissions. Local learning needs `COSENS_API_KEY` in the Worker environment. It uses the Memory service for the selected `region`, defaulting to US. Finish any in-flight learning jobs with the previous SDK before upgrading, since their saved candidates lack the new evidence and rule plan.
 
 For unattended evaluation, pass `clarification_mode="unattended"` to the
 Python SDK, or `clarification_mode: 'unattended'` to the TypeScript cloud
@@ -31,7 +36,7 @@ Recipe and Rubric rules generalize historical examples into conditions, transfor
 
 During Recipe analysis the worker asks for clarification only when the evidence leaves multiple plausible interpretations of a reusable rule and the choice changes a future outcome or the rule's applicability. The worker applies rules supported by the evidence directly and expresses differences that future inputs or established conditions can resolve as parameters or branches.
 
-Rubric criteria whose conditions are absent from a test are recorded as `status: "unverified"` with `score: null`. Only verified criteria contribute to the score or required-criterion threshold. A test with no verified criteria and passing objective checks stays unverifiable. A scenario left unverified does not trigger a new Recipe round.
+Rubric criteria whose conditions are absent from a test are recorded as `status: "unverified"` with `score: null`. Only verified criteria contribute to the score. A missing required score blocks promotion during learning. A test with no verified criteria and passing objective checks stays unverifiable. A scenario left unverified does not trigger a new Recipe round.
 
 Optional public web search is available during Recipe generation in both SDKs. Set `COSENS_RSI_WEB_SEARCH_API_KEY` to an Exa key in the host or worker environment. `COSENS_RSI_WEB_SEARCH_ALLOWED_DOMAINS` and `COSENS_RSI_WEB_SEARCH_BLOCKED_DOMAINS` accept comma-separated hostnames. The worker sends the query to Exa and records the returned excerpts and URLs in the generation trace. It can issue up to three queries per generation attempt. Test execution and assessment keep their authorized file catalogs.
 
