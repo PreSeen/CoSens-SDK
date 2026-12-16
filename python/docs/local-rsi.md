@@ -374,7 +374,7 @@ execution = client.execution_get(retry["execution_id"])
 | `getMemoryExperience` | `get_memory_experience` | `experienceId` / `experience_id`（经验 ID） | `revision`（版本号） | `GET /memory/experiences/{experience_id}` |
 | `getMemory` | `get_memory` | 无 | 无 | `GET /memory` |
 
-`memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 为召回条目。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码、请求 ID 和结构化的 `details`。
+`memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 保留原始记忆。有匹配且剩余预算足够时，`experiences` 单独返回已验证的经验模式，可含来源、实体和 Recipe 版本引用。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码、请求 ID 和结构化的 `details`。
 
 文档上传分两步。先用 `uploadFile` / `upload_file` 把文件存入 CoSens 文件服务（单个文件上限 100 MiB），再把返回的 `file_id` 交给 `documentUpload` / `document_upload`。上传 zip 时传 `unpack`，返回 `files`（每个解包文件一个 `file_id`）和 `skipped`；未解包的 zip 不能作为文档。两步使用同一个 API Key 和 Virtual User。文件服务默认地址是 `https://api.cosens.ai`；在 `uploadFile` / `upload_file` 上，`baseUrl` / `base_url` 指文件服务地址。`documentUpload` / `document_upload` 返回 `batch_id`、逐文件的 `files` 和被拒的 `rejected`。全部文件被拒时抛出 `MemoryError`，`details.rejected` / `details["rejected"]` 列出每个文件的 `error`（`code`、`message`、`retryable`）。
 

@@ -15,7 +15,23 @@ export interface MemoryIngest extends MemoryEndpointOptions, VirtualUserSelectio
   sourceId?: string;
   expectedRevision?: number;
 }
+export interface RecalledExperiencePattern {
+  type: 'experience_pattern';
+  experience_id: string;
+  revision: number;
+  kind: 'failure_pattern' | 'success_pattern';
+  status: 'addressed';
+  situation: string;
+  action: string;
+  result?: string;
+  root_cause: string;
+  episode_uuids?: string[];
+  entity_uuids?: string[];
+  recipes?: { recipe_id: string; version_id: string }[];
+  related_experience_ids?: string[];
+}
 export interface MemoryRecallResult extends Record<string, unknown> {
+  experiences?: RecalledExperiencePattern[];
   items: Record<string, unknown>[];
 }
 export interface FileUpload extends MemoryEndpointOptions, VirtualUserSelection {

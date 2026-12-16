@@ -350,3 +350,18 @@ test('a batch is read by its id and invalid fields are kept', async (t) => {
     return true;
   });
 });
+
+test('recall keeps verified procedures separate from original memories', async (t) => {
+  useFixtureKey(t);
+  const pattern = {
+    type: 'experience_pattern', experience_id: 'p', revision: 3, kind: 'failure_pattern',
+    status: 'addressed', situation: 'Timeout', action: 'Close handles', root_cause: 'Leak',
+    recipes: [{ recipe_id: 'r', version_id: 'v' }],
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [], experiences: [pattern] }));
+  const result = await memoryRecall({ query: 'Timeout' });
+  assert.deepEqual(result.items, []);
+  const version: string | undefined = result.experiences?.[0]?.recipes?.[0]?.version_id;
+  assert.equal(version, 'v');
+  assert.deepEqual(result.experiences, [pattern]);
+});

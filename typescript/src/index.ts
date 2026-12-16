@@ -17,6 +17,7 @@ export type {
   MemoryIngest,
   ExperiencePatternEvent,
   MemoryRecallResult,
+  RecalledExperiencePattern,
   FileUpload,
   StoredFile,
   UnpackedFiles,
