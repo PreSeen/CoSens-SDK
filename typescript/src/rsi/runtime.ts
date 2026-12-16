@@ -120,6 +120,25 @@ export function parseStructured(
   return { problem: `Fix these fields: ${issues.join('; ')}.` };
 }
 
+// Track actual page coverage, so overlapping offsets and searches cannot
+// repeatedly return the same trace under slightly different arguments.
+function addCoverage(ranges: [number, number][], start: number, end: number) {
+  if (end <= start) return false;
+  const i = ranges.findIndex(([, right]) => right >= start);
+  if (i < 0) {
+    ranges.push([start, end]);
+    return true;
+  }
+  if (ranges[i][0] <= start && end <= ranges[i][1]) return false;
+  let j = i;
+  while (j < ranges.length && ranges[j][0] <= end) {
+    start = Math.min(start, ranges[j][0]);
+    end = Math.max(end, ranges[j++][1]);
+  }
+  ranges.splice(i, j - i, [start, end]);
+  return true;
+}
+
 export class ChatRuntime implements Runtime {
   constructor(
     private client: RSIClient,
@@ -182,6 +201,9 @@ export class ChatRuntime implements Runtime {
     const byLocator = new Map(files.map((file) => [file.locator, file]));
     type ReadMetadata = Omit<ReturnType<typeof evidencePage>, 'text'> & { locator: string; sha256: string };
     const reads: ReadMetadata[] = [];
+    const evaluating = stage === 'assessment';
+    const coverage = new Map<string, [number, number][]>();
+    let staleTurns = 0;
     let lastFile: { locator: string; text: string } | undefined;
     const longPageMessages = new Map<string, string>();
     const read = defineTool(
@@ -309,7 +331,8 @@ export class ChatRuntime implements Runtime {
         + ' Identify the primary language of the user’s current task instructions. Read the catalog entry described as Current user request if available. Otherwise read the substantive user messages in the current conversation or the user request in the plain-text context.'
         + ' Ignore short confirmations, assistant replies, quoted material, attachments and the requested language of an output document. Use English if the task language is unclear.'
         + ' Record the language as a BCP 47 tag in task_presentation.language. Write each clarification question, option label and provisional assumption in that language using plain words. Preserve identifiers the user needs.'
-        + ' In task_presentation supply short standalone explanations in the same language. missing_task says there was not enough information to repeat the task, no_output says the Recipe produced no files to check, and interrupted says the check could not be finished. Avoid guessing the cause.',
+        + ' In task_presentation supply short standalone explanations in the same language. missing_task says there was not enough information to repeat the task, no_output says the Recipe produced no files to check, and interrupted says the check could not be finished. Avoid guessing the cause.'
+        + ' Submit Analysis in one tool call using native JSON types for nested values. Top-level task_presentation and attribution are siblings of rubrics. Cite sources in rubrics.criteria[].evidence and attribution.possible_causes[].evidence_refs. Use JSON null for an absent hypothesis. Keep criteria concise.',
       generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + learningGuidance,
       execution: ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
       assessment: ' When a criterion requires an operation to actually run, verify it from observed tool results and outputs in the executor trace. Credit a fallback method when its observed results meet the criterion. A skipped operation still applies if the requirement calls for it in this run. Score an observed failure of an applicable requirement as a failure and set verifiable=false when the required execution cannot be verified. A saved script or a model-authored claim does not establish execution.'
@@ -337,8 +360,8 @@ export class ChatRuntime implements Runtime {
       ? {
         name: finalName,
         description:
-          'Submit the final structured result after reading the relevant evidence.',
-        parameters: z.toJSONSchema(schema, { io: 'input' }),
+          'Submit the final structured result alone. Use native JSON objects, arrays, numbers, booleans and null for the corresponding fields.',
+        parameters: z.toJSONSchema(schema, { io: 'input', reused: 'inline', cycles: 'throw' }),
       }
       : undefined;
     if (finalTool) definitions.push(finalTool);
@@ -354,11 +377,13 @@ export class ChatRuntime implements Runtime {
       for (let turn = 0; turn < config.recursion_limit; turn++) {
         this.checkAlive();
         const finalTurn = turn === config.recursion_limit - 1;
-        if (finalTurn && reuseRecipeOnLimit?.()) break;
-        const submit = finalTurn ? finalTool : undefined;
+        if (finalTurn && !evaluating && reuseRecipeOnLimit?.()) break;
+        const submit = finalTurn || staleTurns >= 2 ? finalTool : undefined;
         if (submit) messages.push({
           role: 'user',
-          content: `The tool budget is exhausted. Using the evidence you have, submit the final result now by calling ${submit.name} alone.`,
+          content: evaluating
+            ? 'Submit Assessment alone now using the evidence already read. If evidence is insufficient, set verifiable=false and mark unsupported criteria unverified with score=null.'
+            : `The tool budget is exhausted. Using the evidence you have, submit the final result now by calling ${submit.name} alone.`,
         });
         const recentPages = new Set([...longPageMessages.keys()].slice(-2));
         const modelMessages = messages.map((message) => {
@@ -371,6 +396,7 @@ export class ChatRuntime implements Runtime {
           headers,
           modelMessages,
           submit ? [submit] : definitions,
+          evaluating && !!submit,
         );
         this.checkAlive();
         messages.push(reply);
@@ -390,7 +416,7 @@ export class ChatRuntime implements Runtime {
             }
             problem = parsed.problem;
           }
-          if (submit) break;
+          if (finalTurn) break;
           correct();
           for (const call of calls) {
             messages.push({
@@ -402,8 +428,12 @@ export class ChatRuntime implements Runtime {
             });
           }
         } else if (submit) {
-          break;
+          if (finalTurn) break;
+          correct();
+          for (const call of calls)
+            messages.push({ role: 'tool', tool_call_id: call.id, content: 'Only Assessment is available.' });
         } else if (calls.length) {
+          const pages: { page: ReadMetadata; message: Extract<Message, { role: 'tool' }> }[] = [];
           for (const call of calls) {
             this.checkAlive();
             const tool = byName.get(call.function.name);
@@ -420,17 +450,41 @@ export class ChatRuntime implements Runtime {
                 output = 'Tool could not complete the operation.';
               }
             }
+            const message = {
+              role: 'tool' as const,
+              tool_call_id: call.id,
+              content: typeof output === 'string' ? output : JSON.stringify(output),
+            };
+            messages.push(message);
             if (call.function.name === 'read_evidence' && output && typeof output === 'object' && 'total_chars' in output) {
-              const { text: _text, ...page } = output as ReadMetadata & { text: string };
-              if (page.total_chars > EVIDENCE_PAGE_CHARS) {
+              const { text, ...page } = output as ReadMetadata & { text: string };
+              if (text && page.total_chars > EVIDENCE_PAGE_CHARS)
                 longPageMessages.set(call.id, JSON.stringify({ ...page, text_omitted: true }));
+              if (evaluating && text) pages.push({ page, message });
+            }
+          }
+          if (evaluating) {
+            // Compaction keeps only the last two long pages. Never count a
+            // page hidden before its first delivery as evidence already read.
+            let visible = 0;
+            let newEvidence = false;
+            for (const { page, message } of pages.reverse()) {
+              const long = longPageMessages.has(message.tool_call_id);
+              if (long && visible === 2) continue;
+              const ranges = coverage.get(page.locator) ?? [];
+              coverage.set(page.locator, ranges);
+              if (addCoverage(ranges, page.offset, page.end_offset)) {
+                if (long) visible++;
+                newEvidence = true;
+              } else {
+                longPageMessages.delete(message.tool_call_id);
+                message.content = JSON.stringify({ ...page, text_omitted: true });
               }
             }
-            messages.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              content:
-                typeof output === 'string' ? output : JSON.stringify(output),
+            staleTurns = newEvidence ? 0 : staleTurns + 1;
+            if (staleTurns === 1) messages.push({
+              role: 'user',
+              content: 'This turn returned no new evidence. Read an unseen range only if necessary, otherwise submit Assessment now.',
             });
           }
         } else if (!schema) {

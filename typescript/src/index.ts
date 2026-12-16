@@ -4,6 +4,7 @@ export {
   memoryRecall,
   memoryExperienceSearch,
   memoryExperienceUpsert,
+  memoryExperienceBatch,
   memoryIngest,
   getMemoryItems,
   getMemoryJob,
@@ -16,6 +17,8 @@ export {
 export type {
   MemoryIngest,
   ExperiencePatternEvent,
+  ExperienceBatchItem,
+  RuleAttribution,
   MemoryRecallResult,
   RecalledExperiencePattern,
   FileUpload,

@@ -30,7 +30,7 @@ from .models import (
 from .progress import restart_execution
 from .recipe_identity import journal_entry, recipe_id_for, recipe_object_relation, version_id_for
 from .recipe_list import read_recipe_list
-from .store import Store, uid
+from .store import Store, feedback_for_active_version, uid
 
 
 class RSIClient:
@@ -1008,15 +1008,18 @@ class RSIClient:
                     "SELECT 1 FROM executions WHERE recipe_id=? AND status IN ('queued','running') LIMIT 1",
                     (recipe_id,),
                 ).fetchone()
-                if (
-                    execution["status"] != "failed"
-                    or (execution.get("result") or {}).get("published")
-                    or error.get("code") != "timeout"
-                    or error.get("upstream_status") is not None
-                    or open_execution is not None
-                ):
+                timeout = (
+                    not (execution.get("result") or {}).get("published")
+                    and error.get("code") == "timeout"
+                    and error.get("upstream_status") is None
+                )
+                feedback = (
+                    error.get("code") == "memory_request_failed"
+                    and feedback_for_active_version(execution, recipe)
+                )
+                if execution["status"] != "failed" or not (timeout or feedback) or open_execution:
                     raise InvalidState(
-                        "Only the latest timed-out execution can be retried"
+                        "Only the latest timed-out execution or pending feedback for the active version can be retried"
                     )
                 dispatch = True
                 execution.update(status="queued", stage=error["stage"], error=None)

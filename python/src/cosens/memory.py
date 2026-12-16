@@ -71,6 +71,18 @@ async def memory_experience_upsert(
                           base_url=base_url, api_key=api_key)
 
 
+async def memory_experience_batch(
+    *, items, validate_only=False, virtual_user_id=None, base_url=None, api_key=None,
+):
+    """Validate or atomically apply the pattern events of one learning attempt."""
+    if not isinstance(items, list) or not 1 <= len(items) <= 6 or type(validate_only) is not bool:
+        raise ValueError("Expected 1–6 items and a boolean validate_only")
+    return await _request(
+        "POST", "/experiences/batch", {"items": items, "validate_only": validate_only},
+        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+    )
+
+
 async def memory_ingest(
     *,
     content,

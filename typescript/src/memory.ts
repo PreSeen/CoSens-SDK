@@ -136,7 +136,17 @@ export function memoryExperienceSearch(options: MemoryEndpointOptions & VirtualU
   }, options, { baseUrl, apiKey });
 }
 
+export interface RuleAttribution {
+  rule_id: string;
+  verdict: 'helpful' | 'harmful' | 'neutral' | 'inconclusive';
+  comparison_version_id?: string;
+  score: number | null;
+  comparison_score: number | null;
+}
+
 export type ExperiencePatternEvent = {
+  published?: boolean;
+  attribution?: RuleAttribution[];
   episode_uuids?: string[];
   event_id: string;
   expected_revision: number;
@@ -158,6 +168,26 @@ export function memoryExperienceUpsert(options: MemoryEndpointOptions & VirtualU
   const { experienceId, situation, action, result, pattern, baseUrl, apiKey } = options;
   return request<{ experience_id: string; revision?: number }>('POST', '/experiences/upsert', {
     experience_id: experienceId, situation, action, result, pattern,
+  }, options, { baseUrl, apiKey });
+}
+
+export interface ExperienceBatchItem {
+  experience_id: string;
+  situation: string;
+  action: string;
+  result?: string;
+  pattern: ExperiencePatternEvent;
+}
+
+export function memoryExperienceBatch(options: MemoryEndpointOptions & VirtualUserSelection & {
+  items: ExperienceBatchItem[];
+  validateOnly?: boolean;
+}) {
+  const { items, validateOnly = false, baseUrl, apiKey } = options;
+  if (!Array.isArray(items) || items.length < 1 || items.length > 6 || typeof validateOnly !== 'boolean')
+    throw new TypeError('Expected 1–6 items and a boolean validateOnly');
+  return request<{ items: { experience_id: string; revision: number }[] }>('POST', '/experiences/batch', {
+    items, validate_only: validateOnly,
   }, options, { baseUrl, apiKey });
 }
 

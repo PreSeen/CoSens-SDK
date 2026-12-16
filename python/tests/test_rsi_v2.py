@@ -215,7 +215,7 @@ def test_complete_learning_test_and_activation(client, tmp_path):
     assert result["result"]["published"]
     assert result["analysis"]["attribution"] is None
     assert result["test_results"][0]["artifacts"][0]["sha256"]
-    assert runtime.test_catalogs == [[]]  # host context/output is excluded
+    assert runtime.test_catalogs == [[], []]  # host context/output is excluded
     assert (
         client.recipe_get(result["recipe_id"])["selected_version"]["id"]
         == result["recipe_version_id"]
@@ -334,7 +334,7 @@ def test_test_and_evaluation_catalogs_require_explicit_file_authorization(
     assert runtime.generation_count == 2
     assert [[f["locator"] for f in files] for files in runtime.test_catalogs] == [
         [current, shared]
-    ]
+    ] * 2
 
 
 def test_feedback_extraction_rejects_refs_outside_context_and_feedback(
@@ -671,7 +671,8 @@ def test_generated_recipe_requires_a_pass(client, tmp_path, changes, expected):
     assert result["status"] == "completed", result
     assert result["result"]["test_status"] == expected
     test = result["test_results"][0]
-    assert len(result["test_results"]) == (1 if expected == "unverifiable" else 2)
+    assert len(result["test_results"]) == 1
+    assert len(result.get("rule_trials", {})) == (0 if expected == "unverifiable" else 1)
     assert result["result"]["score"] == test["score"]
     assert result["result"]["published"] is False
     assert result["result"]["learning_decision"] == "keep"
@@ -1459,7 +1460,8 @@ def test_public_input_text_is_snapshotted_for_replay(tmp_path):
     assert len(queue.material_list()) == 1
     runtime = FileRuntime()
     queue.run_pending(runtime=runtime)
-    [replay_files] = runtime.test_catalogs
+    replay_files, trial_files = runtime.test_catalogs
+    assert trial_files == replay_files
     assert [(Path(f["path"]).name, f["role"]) for f in replay_files] == [
         ("input.csv", "input"), ("task-input.txt", "input"),
     ]
@@ -1658,7 +1660,7 @@ def test_public_required_inputs_preserve_test_and_revision(tmp_path):
     queue.run_pending(runtime=runtime)
     assert [[f["locator"] for f in catalog] for catalog in runtime.test_catalogs] == [
         [files["input"]]
-    ]
+    ] * 2
     finished = client.execution_get(created["id"])
     assert finished["recipe_id"] == created["recipe_id"]
     assert finished["result"]["test_status"] == "passed"

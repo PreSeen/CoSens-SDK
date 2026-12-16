@@ -41,6 +41,8 @@ function fixture(t: TestContext) {
   const recipe_reference = { path, recipe_id: base.id };
   const calls: { url: string; body: any; headers: Headers }[] = [];
   let conflict = false;
+  const batches: { active: string | null | undefined; body: any }[] = [];
+  const transport: { reply?: (body: any, receipts: any[]) => Response } = {};
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit) => {
     const url = String(input);
     const body = JSON.parse(String(init.body));
@@ -51,6 +53,14 @@ function fixture(t: TestContext) {
       { experience_id: 'exp_plain', situation: 'List', action: 'Review', pattern: null },
       recalled('exp_other', 'open'), recalled('exp_order', 'persistent'),
     ] });
+    if (url.endsWith('/experiences/batch')) {
+      batches.push({ active: worker.recipe_get(base.id).active_version_id, body });
+      const items = body.items.map(({ experience_id, pattern }: any) => ({
+        experience_id, revision: pattern.expected_revision + 1,
+      }));
+      if (transport.reply) return transport.reply(body, items);
+      if (!conflict) return Response.json({ items });
+    }
     if (conflict) return Response.json({ error: { code: 'conflict' } }, { status: 409 });
     return Response.json({ experience_id: body.experience_id, revision: (body.pattern?.expected_revision ?? 0) + 1 });
   });
@@ -97,32 +107,42 @@ function fixture(t: TestContext) {
     await worker.run_pending({ runtime });
     return client.execution_get(execution.id);
   }
-  return { client, worker, base, runtime, runs, calls, request, run, rejectWrite: () => { conflict = true; } };
+  return { client, worker, base, runtime, runs, calls, request, run, batches, transport, rejectWrite: () => { conflict = true; } };
 }
 
 test('Experience Learning replays the baseline and removes a harmful rule before publishing', async (t) => {
-  const { run, calls, runs, worker, base } = fixture(t);
+  const { run, calls, runs, worker, base, batches } = fixture(t);
   const result = await run();
   assert.equal(result.status, 'completed', JSON.stringify(result.error));
   assert.equal(result.result?.published, true);
   assert.equal(result.result?.learning_decision, 'promote');
   assert.deepEqual(result.test_results.map(({ score }) => score), [0.3, 0.8, 1]);
+  assert.deepEqual(runs.slice(2), ['Copy the list.\n\n- When unsorted: Sort alphabetically', 'Copy the list.\n\n- When ordered: Verify position']);
   assert.equal(runs.at(-1), 'Copy the list.\n\n- When ordered: Verify position');
   assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
   assert.ok(calls.every(({ url, headers }) => url.startsWith('https://rsi-dev.cosens.ai/api/memory/experiences/')
     && headers.get('authorization') === 'Bearer test-secret' && !headers.has('x-virtual-user-id')));
   assert.deepEqual(calls[0].body, { query: 'Preserve order', limit: 8 });
-  assert.equal(calls[1].body.experience_id, 'exp_order');
-  assert.equal(calls[1].body.pattern.expected_revision, 3);
-  assert.equal(calls[1].body.pattern.outcome, 'accepted');
-  assert.equal(calls[1].body.pattern.recipe_id, result.recipe_id);
-  assert.equal(calls[1].body.pattern.recipe_version_id, result.recipe_version_id);
-  assert.deepEqual(calls[1].body.pattern.episode_uuids, ['host-ep']);
-  assert.equal(calls[2].body.pattern.recipe_version_id, result.test_results[0].version_id);
-  assert.match(calls[2].body.experience_id, /^exp_[a-f0-9]{64}$/);
-  assert.equal(calls[2].body.pattern.expected_revision, 0);
-  assert.equal(calls[2].body.pattern.outcome, 'harmful');
-  assert.equal(calls[2].body.pattern.source_ref, result.id + ':1:1');
+  assert.deepEqual(batches.map(({ active, body }) => [active, body.validate_only]), [
+    [base.active_version_id, true], [result.recipe_version_id, false],
+  ]);
+  assert.deepEqual(batches[0].body.items, batches[1].body.items);
+  const [retained, removed] = batches[1].body.items;
+  assert.equal(retained.experience_id, 'exp_order');
+  assert.equal(retained.pattern.expected_revision, 3);
+  assert.equal(retained.pattern.outcome, 'observed');
+  assert.equal(retained.pattern.recipe_id, result.recipe_id);
+  assert.equal(retained.pattern.recipe_version_id, result.test_results[0].version_id);
+  assert.deepEqual(retained.pattern.episode_uuids, ['host-ep']);
+  assert.equal(removed.pattern.recipe_version_id, result.test_results[0].version_id);
+  assert.match(removed.experience_id, /^exp_[a-f0-9]{64}$/);
+  assert.equal(removed.pattern.expected_revision, 0);
+  assert.equal(removed.pattern.outcome, 'harmful');
+  assert.equal(removed.pattern.source_ref, result.id + ':1:1');
+  assert.equal(retained.pattern.published, false);
+  assert.equal(removed.pattern.published, false);
+  assert.deepEqual(removed.pattern.attribution, [{ rule_id: 'change', verdict: 'harmful',
+    comparison_version_id: result.recipe_version_id, score: 0.3, comparison_score: 1 }]);
   assert.doesNotMatch(JSON.stringify(result), /Private caution|source_pattern_ids/);
 });
 
@@ -162,8 +182,8 @@ test('a matching ordinary experience gains pattern metadata under its original I
     return proposal;
   };
   assert.equal((await run()).result?.published, true);
-  assert.equal(calls[1].body.experience_id, 'ordinary');
-  assert.equal(calls[1].body.pattern.expected_revision, 0);
+  assert.equal(calls[1].body.items[0].experience_id, 'ordinary');
+  assert.equal(calls[1].body.items[0].pattern.expected_revision, 0);
 });
 
 test('learning cannot rewrite the content of an ordinary experience', async (t) => {
@@ -207,7 +227,7 @@ test('explicit Recipe tests run without Memory retrieval or feedback', async (t)
   assert.deepEqual(calls, []);
 });
 
-test('Experience Learning keeps tied candidates unpublished and records rejection without harm', async (t) => {
+test('Experience Learning keeps tied candidates unpublished and records neutral observations', async (t) => {
   const { runtime, run, calls, worker, base } = fixture(t);
   runtime.assess = async () => ({ verifiable: true, reason: 'Tie',
     scores: [{ criterion_id: 'order', score: 1, evidence: 'result.txt' }] });
@@ -215,7 +235,11 @@ test('Experience Learning keeps tied candidates unpublished and records rejectio
   assert.equal(result.result?.published, false);
   assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
   assert.equal(result.result?.learning_decision, 'keep');
-  assert.deepEqual(calls.slice(1).map(({ body }) => body.pattern.outcome), ['rejected', 'rejected']);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.validate_only, false);
+  assert.deepEqual(calls[1].body.items.map(({ pattern }: any) => [pattern.outcome, pattern.published, pattern.attribution[0].verdict]),
+    [['observed', false, 'neutral'], ['observed', false, 'neutral']]);
+  assert.equal(worker.recipe_get(base.id).latest_version_id, result.recipe_version_id);
 });
 
 test('Experience Learning requires all mandatory scores before comparison or publication', async (t) => {
@@ -288,4 +312,196 @@ test('Memory context cannot be copied into an executable Recipe', async (t) => {
   assert.equal((await run()).error?.code, 'invalid_model_output');
   assert.equal(calls.length, 1);
   assert.equal(runs.length, 0);
+});
+
+test('a winning full candidate tests every changed rule privately and attributes only proved effects', async (t) => {
+  const { runtime, run, runs, batches, worker, base } = fixture(t);
+  runtime.assess = async () => ({ verifiable: true, reason: 'Rank',
+    scores: [{ criterion_id: 'order', score: runs.at(-1)!.includes('Verify') ? 1 : 0.8, evidence: 'result.txt' }] });
+  const result = await run();
+  assert.equal(result.result?.published, true);
+  assert.equal(runs.length, 4);
+  assert.equal(result.test_results.length, 2);
+  assert.equal(worker.recipe_get(base.id).latest_version_id, result.recipe_version_id);
+  const [proved, neutral] = batches.at(-1)!.body.items.map((row: any) => row.pattern);
+  assert.equal(proved.outcome, 'accepted');
+  assert.equal(neutral.outcome, 'observed');
+  assert.equal(neutral.attribution[0].verdict, 'neutral');
+  assert.deepEqual(proved.attribution, [{ rule_id: 'verify', verdict: 'helpful', score: 1, comparison_score: 0.8,
+    comparison_version_id: proved.attribution[0].comparison_version_id }]);
+  assert.notEqual(proved.attribution[0].comparison_version_id, result.recipe_version_id);
+  assert.doesNotMatch(JSON.stringify(result), /rule_id|source_pattern_ids|rule_trials/);
+});
+
+test('the first rule can be removed and a reduced candidate can rescue a failed full one', async (t) => {
+  const { runtime, run, worker, base, batches } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const out = await generate(...args) as { rules: object[] };
+    out.rules.reverse();
+    return out;
+  };
+  const result = await run();
+  assert.equal(result.result?.published, true);
+  assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
+  assert.equal(batches.at(-1)!.body.items[1].pattern.outcome, 'harmful');
+});
+
+test('unchanged rules skip trials and unproven observations cannot overwrite an addressed pattern', async (t) => {
+  const { runtime, run, worker, base, runs, batches } = fixture(t);
+  worker.store.tx(() => {
+    const version = worker.store.append(base, { ...content, instructions: 'Copy the list.\n\n- When ordered: Verify position' });
+    worker.store.publishRecipeVersion(base.id, version.id);
+  });
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const out = await generate(...args) as { patterns: { id: string }[]; rules: { source_pattern_ids: string[] }[] };
+    out.patterns[0].id = 'exp_solved';
+    out.rules[0].source_pattern_ids = ['exp_solved'];
+    return out;
+  };
+  const result = await run();
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.equal(runs.length, 3);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].body.items.length, 1);
+  assert.notEqual(batches[0].body.items[0].experience_id, 'exp_solved');
+});
+
+test('misordered receipts prevent promotion and partial feedback', async (t) => {
+  const { run, worker, base, batches, transport } = fixture(t);
+  transport.reply = (_, receipts) => Response.json({ items: receipts.reverse() });
+  const result = await run();
+  assert.equal(result.error?.code, 'invalid_response');
+  assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
+  assert.deepEqual(batches.map(({ body }) => body.validate_only), [true]);
+});
+
+test('a publication failure never commits experience feedback', async (t) => {
+  const { run, worker, base, batches } = fixture(t);
+  t.mock.method(Object.getPrototypeOf(worker.store), 'publishRecipeVersion', () => false);
+  const result = await run();
+  assert.equal(result.status, 'failed');
+  assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
+  assert.deepEqual(batches.map(({ body }) => body.validate_only), [true]);
+});
+
+test('after activation a lost receipt retries the identical batch without another replay or activation', async (t) => {
+  const { client, run, worker, runtime, runs, batches, transport } = fixture(t);
+  transport.reply = (body, items) => body.validate_only ? Response.json({ items }) : new Response('{}', { status: 503 });
+  const result = await run();
+  assert.equal(result.status, 'failed');
+  assert.equal(result.result?.published, true);
+  assert.equal(result.result?.feedback_pending, true);
+  const count = runs.length;
+  delete transport.reply;
+  t.mock.method(Object.getPrototypeOf(worker.store), 'publishRecipeVersion', () => assert.fail('double publish'));
+  t.mock.method(WorkerClient.prototype as any, 'launchWorker', async (_owner: string, slot: string) => {
+    worker.store.release(slot);
+    await worker.run_pending({ runtime });
+  });
+  const retry = { recipe_id: result.recipe_id!, retry_key: 'lost-receipt' };
+  const resumed = await client.recover(retry);
+  assert.equal(resumed.execution_id, result.id);
+  assert.equal(resumed.scheduled, true);
+  assert.equal((await client.recover(retry)).scheduled, undefined);
+  const done = worker.execution_get(result.id);
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.result?.feedback_pending, undefined);
+  assert.equal(runs.length, count);
+  assert.equal(batches.length, 3);
+  assert.deepEqual(batches[1], batches[2]);
+});
+
+test('conflicting final receipts remain explicit and cannot be retried as transport failures', async (t) => {
+  const { client, run, worker, batches, transport } = fixture(t);
+  transport.reply = (body, items) => body.validate_only ? Response.json({ items }) : new Response('{}', { status: 409 });
+  const result = await run();
+  assert.equal(result.error?.code, 'memory_conflict');
+  assert.equal(result.result?.published, true);
+  assert.equal(worker.recipe_get(result.recipe_id!).active_version_id, result.recipe_version_id);
+  await assert.rejects(client.recover({ recipe_id: result.recipe_id!, retry_key: 'stale' }), { code: 'invalid_state' });
+  assert.equal(batches.length, 2);
+});
+
+test('a task package failure rolls back activation before committing any feedback', async (t) => {
+  const { run, worker, base, batches } = fixture(t);
+  writeFileSync(join(worker.data_dir, 'task-packages'), 'not a directory');
+  const result = await run();
+  assert.equal(result.status, 'failed');
+  assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
+  assert.deepEqual(batches.map(({ body }) => body.validate_only), [true]);
+});
+
+test('missing checkpoint after publication fails closed without regenerating or sending a different batch', async (t) => {
+  const { client, run, worker, runtime, runs, batches, transport } = fixture(t);
+  transport.reply = (body, items) => body.validate_only ? Response.json({ items }) : new Response('{}', { status: 503 });
+  const result = await run();
+  assert.equal(result.result?.feedback_pending, true);
+  const count = runs.length;
+  rmSync(join(worker.data_dir, 'executions', result.id, 'checkpoints-1.sqlite3'));
+  t.mock.method(WorkerClient.prototype as any, 'launchWorker', async (_owner: string, slot: string) => {
+    worker.store.release(slot);
+    await worker.run_pending({ runtime });
+  });
+  await client.recover({ recipe_id: result.recipe_id!, retry_key: 'no-checkpoint' });
+  assert.equal(worker.execution_get(result.id).error?.code, 'invalid_state');
+  assert.equal(runs.length, count);
+  assert.equal(batches.length, 2);
+});
+
+test('four independent trials keep shared sources and incomparable criterion sets unverified', async (t) => {
+  const { runtime, run, worker, runs, batches } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const out = await generate(...args) as { rules: { id: string; when: string; instruction: string; source_pattern_ids: string[] }[] };
+    out.rules[0].source_pattern_ids = ['exp_order', 'sort'];
+    out.rules.push(
+      { id: 'check', when: 'done', instruction: 'Review', source_pattern_ids: ['sort'] },
+      { id: 'verify_names', when: 'ready', instruction: 'Verify spelling', source_pattern_ids: ['sort'] },
+    );
+    return out;
+  };
+  runtime.analyze = async () => ({ recipe_name: content.name, sufficient_information: true,
+    rubrics: { criteria: [
+      { id: 'order', description: 'Preserve order', source: 'agent_inference' },
+      { id: 'format', description: 'Format', source: 'agent_inference', required: false },
+    ] } });
+  runtime.assess = async () => {
+    const [order, format] = [[0.9, 1], [0.8, 0.8], [0.3, 0.7], [0.8, null], [1, 0.8], [0.9, 1]][runs.length - 1];
+    return { verifiable: true, reason: 'Rank', scores: [
+      { criterion_id: 'order', score: order, evidence: 'result.txt' },
+      { criterion_id: 'format', status: format === null ? 'unverified' : 'verified', score: format, evidence: 'result.txt' },
+    ] };
+  };
+  const result = await run();
+  assert.equal(result.result?.published, true);
+  assert.equal(runs.length, 6);
+  assert.equal(result.test_results.length, 2);
+  assert.equal(worker.execution_get(result.id).rule_trials?.length, 4);
+  const [first, second] = batches.at(-1)!.body.items.map((row: any) => row.pattern);
+  assert.equal(first.outcome, 'observed');
+  assert.equal(second.outcome, 'observed');
+  assert.deepEqual(second.attribution.map((row: any) => row.verdict), ['helpful', 'inconclusive', 'inconclusive', 'neutral']);
+});
+
+test('failed objective checks cannot turn an unverified required score into a comparable baseline', async (t) => {
+  const { client, request, worker, runtime, runs, batches } = fixture(t);
+  const queued = await client.execution_create(request);
+  worker.store.tx(() => {
+    const execution = worker.execution_get(queued.id);
+    execution.policy.test_task!.checks = [{ kind: 'text_contains', path: 'result.txt', value: 'Verify' }];
+    worker.store.save(execution);
+  });
+  const assess = runtime.assess;
+  runtime.assess = async (...args) => runs.length === 2 ? {
+    verifiable: true, reason: 'Missing required evidence',
+    scores: [{ criterion_id: 'order', status: 'unverified', score: null, evidence: 'Unknown' }],
+  } : assess(...args);
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(queued.id);
+  assert.equal(result.test_results[1].status, 'unverifiable');
+  assert.equal(result.result?.learning_decision, 'keep');
+  assert.equal(runs.length, 2);
+  assert.equal(batches.length, 0);
 });

@@ -288,7 +288,7 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
         const recipe = await client.recipe_get(attempt.recipe_id);
         assert.equal(recipe.active_version_id, attempt.version_id);
         assert.deepEqual(attempt.artifacts.map((artifact) => artifact.locator), ['test/report.csv']);
-        assert.equal(assessments, 2);
+        assert.equal(assessments, 4); // Full candidate and private rule trial.
         assert.equal(readFileSync(attempt.artifacts[0].path, 'utf8'), report);
         if (attemptsScript) {
           const receipts = usesTypeScript ? trace.typescript_runs : trace.python_runs;

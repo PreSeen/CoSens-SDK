@@ -20,6 +20,9 @@ async def search(*, query, limit, **kwargs):
     return {"items": []}
 
 
-async def upsert(*, experience_id, pattern, **kwargs):
-    assert pattern["event_id"]
-    return {"experience_id": experience_id, "revision": pattern["expected_revision"] + 1}
+async def batch(*, items, validate_only, **kwargs):
+    assert all(row["pattern"]["event_id"] for row in items)
+    return {"items": [
+        {"experience_id": row["experience_id"], "revision": row["pattern"]["expected_revision"] + 1}
+        for row in items
+    ]}

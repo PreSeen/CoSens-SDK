@@ -995,7 +995,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
       }
     }
     assert.equal(peak, 2);
-    assert.equal(requests, 41); // Includes two more pages for the long context.
+    assert.equal(requests, 56); // Three private trials add five executor and evaluator requests each.
     const db = new Database(join(data_dir, 'rsi-ts.sqlite3'), {
       readonly: true,
     });
@@ -1487,6 +1487,7 @@ test('all clarification answers create one continuation and only the corrected v
     },
   });
   let generationCalls = 0;
+  let replayCalls = 0;
   let continuationId: string | null = null;
   try {
     await client.run_pending({
@@ -1607,7 +1608,7 @@ test('all clarification answers create one continuation and only the corrected v
           );
           assert.equal(
             (context.recipe as { instructions: string }).instructions,
-            'Write hexadecimal\n\n- When finished: Check the output',
+            replayCalls++ === 0 ? 'Write hexadecimal\n\n- When finished: Check the output' : 'Write hexadecimal',
           );
           writeFileSync(join(workspace, 'result.txt'), '0x2a');
         },
@@ -1651,6 +1652,7 @@ test('all clarification answers create one continuation and only the corrected v
     assert.ok(continuationId);
     const result = client.execution_get(continuationId!);
     assert.equal(generationCalls, 2);
+    assert.equal(replayCalls, 2);
     assert.equal(result.base_execution_id, parent.id);
     assert.equal(result.input_revision, parent.input_revision + 1);
     assert.deepEqual(Object.keys(result.answers).sort(), [
@@ -2387,7 +2389,7 @@ test('current-case replay uses the task language and rejects failed or unverifia
   assert.deepEqual(analysisHasOriginalRequest, [false, true]);
   assert.equal(replayText, input_text);
   const [replayed] = result.test_results;
-  assert.equal(result.test_results.length, 2);
+  assert.equal(result.test_results.length, 1); // The losing comparison stays private.
   assert.equal(replayed.status, 'failed');
   assert.equal(replayed.score, 0.25);
   assert.equal(replayed.reason, '生成了任务文件，但行顺序需要检查。');

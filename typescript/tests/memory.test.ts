@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   MemoryError,
   memoryRecall,
+  memoryExperienceBatch,
   memoryIngest,
   getMemoryItems,
   getMemoryJob,
@@ -364,4 +365,24 @@ test('recall keeps verified procedures separate from original memories', async (
   const version: string | undefined = result.experiences?.[0]?.recipes?.[0]?.version_id;
   assert.equal(version, 'v');
   assert.deepEqual(result.experiences, [pattern]);
+});
+
+test('experience batches validate size and mode before sending and preserve virtual-user selection', async (t) => {
+  useFixtureKey(t);
+  const items = [{
+    experience_id: 'a', situation: 'Delivering work', action: 'Verify it',
+    pattern: { kind: 'success_pattern', root_cause: 'Verification', event_id: 'e', expected_revision: 0,
+      source_ref: 's', outcome: 'observed' },
+  }] satisfies Parameters<typeof memoryExperienceBatch>[0]['items'];
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'https://rsi.cosens.ai/api/memory/experiences/batch');
+    assert.equal(new Headers(init?.headers).get('X-Virtual-User-Id'), 'vu_demo');
+    assert.deepEqual(JSON.parse(String(init?.body)), { items, validate_only: false });
+    return Response.json({ items: [{ experience_id: 'a', revision: 1 }] });
+  });
+  assert.throws(() => memoryExperienceBatch({ items: [], validateOnly: true }), TypeError);
+  assert.throws(() => memoryExperienceBatch({ items: Array(7).fill(items[0]), validateOnly: true }), TypeError);
+  assert.throws(() => memoryExperienceBatch({ items, validateOnly: '1' as any }), TypeError);
+  await memoryExperienceBatch({ items, virtualUserId: 'vu_demo' });
+  assert.equal(fetch.mock.callCount(), 1);
 });

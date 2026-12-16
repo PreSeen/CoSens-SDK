@@ -94,8 +94,22 @@ class MemoryExperiences:
         ))
         return result["items"]
 
-    def upsert(self, payload):
-        return asyncio.run(memory.memory_experience_upsert(**payload, **self.options))
+    def batch(self, items, *, validate_only):
+        return asyncio.run(memory.memory_experience_batch(
+            items=items, validate_only=validate_only, **self.options,
+        ))
+
+
+def write_batch(store, items, *, validate_only=False):
+    response = store.batch(items, validate_only=validate_only)
+    receipts = response.get("items") if isinstance(response, dict) else None
+    if not isinstance(receipts, list) or len(receipts) != len(items):
+        raise memory.MemoryError("Unexpected Memory batch size")
+    for event, receipt in zip(items, receipts, strict=True):
+        if (not isinstance(receipt, dict) or receipt.get("experience_id") != event["experience_id"]
+                or type(receipt.get("revision")) is not int
+                or receipt["revision"] != event["pattern"]["expected_revision"] + 1):
+            raise memory.MemoryError("Unexpected Memory batch receipt")
 
 
 def incumbent(execution):
@@ -148,7 +162,8 @@ def compile_plan(content, recalled, files, literals):
             raise ModelOutputError("Rule must cite a currently evidenced pattern")
     # Retain version references for the later write, without copying Memory into the queue.
     revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
-    plan = dict(patterns=patterns, rules=rules, revisions=revisions,
+    verified = [item["experience_id"] for item in recalled if item.get("pattern", {}).get("status") == "addressed"]
+    plan = dict(patterns=patterns, rules=rules, revisions=revisions, verified=verified,
                 instructions=content["instructions"], no_action=no_action)
     content["instructions"] = render(plan["instructions"], rules)
     private = locators | {item["experience_id"] for item in recalled}
@@ -175,6 +190,10 @@ def wins(candidate, base):
         score = scores.get(previous["criterion_id"])
         if previous["score"] is not None and (score is None or score < previous["score"]):
             return False
+    checks = candidate.get("checks", [])
+    for index, previous in enumerate(base.get("checks", [])):
+        if previous["passed"] and (index >= len(checks) or not checks[index]["passed"]):
+            return False
     return base["status"] == "failed" or candidate["score"] > base["score"]
 
 
@@ -182,43 +201,72 @@ def _digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def events(state, plan, decision, dropped, *, selected_version_id, episode_uuids):
+def contribution(full, trial):
+    """Require comparable observations. A score gain cannot hide a lost criterion."""
+    if trial is None or any(t["status"] == "unverifiable" or t["score"] is None for t in (full, trial)):
+        return "inconclusive"
+
+    def measurements(test):
+        return {s["criterion_id"]: s["score"] for s in test["scores"]}
+
+    a, b = measurements(full), measurements(trial)
+    checks = [check["passed"] for check in full["checks"]]
+    compared = [check["passed"] for check in trial["checks"]]
+    if (len(checks) != len(compared) or a.keys() != b.keys()
+            or any((a[k] is None) != (b[k] is None) for k in a)):
+        return "inconclusive"
+    if wins(full, trial):
+        return "helpful"
+    if wins(trial, full):
+        return "harmful"
+    if a == b and checks == compared and full["score"] == trial["score"] and full["status"] == trial["status"]:
+        return "neutral"
+    return "inconclusive"
+
+
+def events(state, plan, promote, full, selected, trials, episode_uuids):
     origin = f"{state['execution_id']}:{state['input_revision']}"
     source = f"{origin}:{state['round']}"
-    retained = [rule for rule in plan["rules"] if rule != dropped]
     payloads = []
     for pattern in plan["patterns"]:
         key = pattern["id"]
         previous = plan["revisions"].get(key, 0)
         experience_id = key if key in plan["revisions"] else "exp_" + _digest(f"{origin}:{key}")
+        proof, direct = [], set()
+        for rule in plan["rules"]:
+            if key not in rule["source_pattern_ids"]:
+                continue
+            trial = trials.get(rule["id"])
+            verdict = contribution(full, trial)
+            if trial and selected is not full and trial is not selected:
+                # The remaining rules have not been independently tested in the reduced winner.
+                verdict = "inconclusive"
+            proof.append({
+                "rule_id": rule["id"], "verdict": verdict, "score": full["score"],
+                "comparison_score": trial["score"] if trial else None,
+                **({"comparison_version_id": trial["version_id"]} if trial else {}),
+            })
+            if len(rule["source_pattern_ids"]) == 1:
+                direct.add(verdict)
+
         outcome, note = "observed", ""
-        version_id = selected_version_id
-        applied = [r["instruction"] for r in retained if key in r["source_pattern_ids"]]
-        if applied:
-            if decision == "promote":
-                outcome = "accepted"
-            else:
-                outcome, note = "rejected", "Did not win replay with " + " / ".join(applied)
-        elif dropped and key in dropped["source_pattern_ids"]:
-            # The removed rule was evaluated only in the full candidate.
-            version_id = state["version_id"]
-            outcome = "harmful" if len(dropped["source_pattern_ids"]) == 1 else "rejected"
-            note = "Replay improved after removing this rule: " + dropped["instruction"]
+        if "harmful" in direct and "helpful" not in direct:
+            outcome, note = "harmful", "Removing a rule improved replay without a measured regression."
+        elif promote and selected is full and "helpful" in direct and "harmful" not in direct:
+            outcome = "accepted"
+        elif key in plan.get("verified", ()):
+            # An inconclusive trial, a tie, or a new candidate losing does not invalidate prior evidence.
+            continue
         payloads.append({
-            "experience_id": experience_id,
-            "situation": pattern["situation"],
-            "action": pattern["action"],
+            "experience_id": experience_id, "situation": pattern["situation"], "action": pattern["action"],
             "pattern": {
                 "event_id": _digest(f"{source}:{experience_id}"),
-                "expected_revision": previous,
-                "kind": pattern["kind"],
-                "root_cause": pattern["root_cause"],
-                "source_ref": source,
-                "recipe_id": state["recipe_id"],
-                "recipe_version_id": version_id,
+                "expected_revision": previous, "kind": pattern["kind"],
+                "root_cause": pattern["root_cause"], "source_ref": source,
+                "recipe_id": state["recipe_id"], "recipe_version_id": full["version_id"],
+                "published": promote and selected is full, "attribution": proof,
                 **({"episode_uuids": episode_uuids} if episode_uuids else {}),
-                "outcome": outcome,
-                "note": note[:400],
+                "outcome": outcome, "note": note,
             },
         })
     return payloads

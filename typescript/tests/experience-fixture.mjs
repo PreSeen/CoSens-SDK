@@ -8,6 +8,12 @@ if (!process.env.NODE_OPTIONS?.includes(preload))
 export function memoryResponse(url, options) {
   const path = String(url);
   if (path.endsWith('/experiences/search')) return Response.json({ items: [] });
+  if (path.endsWith('/experiences/batch')) {
+    const { items } = JSON.parse(options.body);
+    return Response.json({ items: items.map(({ experience_id, pattern }) => ({
+      experience_id, revision: pattern.expected_revision + 1,
+    })) });
+  }
   if (path.endsWith('/experiences/upsert')) {
     const { experience_id, pattern } = JSON.parse(options.body);
     return Response.json({ experience_id, revision: pattern.expected_revision + 1 });

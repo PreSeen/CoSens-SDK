@@ -54,6 +54,7 @@ export function responsesRequest(
   config: LocalConfig['model'],
   messages: Message[],
   tools: FunctionDefinition[],
+  requireTool = false,
 ) {
   return {
     url: base.endsWith('/responses') ? base : `${base}/responses`,
@@ -62,7 +63,7 @@ export function responsesRequest(
       ...(config.max_tokens === undefined ? {} : { max_output_tokens: config.max_tokens }),
       input: responsesInput(messages),
       tools: tools.map((definition) => ({ type: 'function', ...definition, strict: false })),
-      tool_choice: 'auto',
+      tool_choice: requireTool ? 'required' : 'auto',
       store: false,
       include: ['reasoning.encrypted_content'],
     },

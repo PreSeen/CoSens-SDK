@@ -362,6 +362,7 @@ export interface TestResult {
   evaluator_trace_path?: string;
 }
 export interface ExecutionResult {
+  feedback_pending?: boolean;
   learning_decision?: 'promote' | 'keep' | 'no_action';
   test_status: TestResult['status'];
   score?: number | null;
@@ -380,6 +381,8 @@ export interface Execution extends ObjectMetadata {
   episode_uuids?: string[];
   publication_base_version_id?: string | null;
   memory_region?: import('./cloud.js').CloudOptions['region'];
+  rule_trials?: TestResult[];
+  pending_publication?: { input_revision: number; version_id: string };
   learning_draft?: import('./experience.js').LearningDraft;
   runtime_config: LocalConfig;
   recovery_config?: LocalConfig;

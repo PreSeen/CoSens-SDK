@@ -35,11 +35,13 @@ def events(monkeypatch):
                           "root_cause": "Formatting", "recurrence_count": 2, "side_effect_notes": []}}
                 for key, status in [("exp_old", "addressed"), ("exp_format", "persistent")]
             ]})
-        assert request.url.path == "/api/memory/experiences/upsert"
-        writes.append(body)
-        return httpx.Response(200, json={
-            "experience_id": body["experience_id"], "revision": body["pattern"]["expected_revision"] + 1,
-        })
+        assert request.url.path == "/api/memory/experiences/batch"
+        if not body["validate_only"]:
+            writes.extend(body["items"])
+        return httpx.Response(200, json={"items": [
+            {"experience_id": item["experience_id"], "revision": item["pattern"]["expected_revision"] + 1}
+            for item in body["items"]
+        ]})
 
     monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
@@ -77,13 +79,14 @@ def learn(client, tmp_path, runtime, base=None):
     return client.execution_get(execution["id"])
 
 
-def test_paired_replay_rejects_ties_and_keeps_active_version(client, tmp_path, events):
+def test_paired_replay_keeps_ties_and_skips_unchanged_rules(client, tmp_path, events):
     first = learn(client, tmp_path, LearningRuntime())
     assert first["status"] == "completed", first["error"]
     assert first["result"]["published"]
     assert first["result"]["learning_decision"] == "promote"
     assert events[0]["pattern"]["expected_revision"] == 3
-    assert events[0]["pattern"]["outcome"] == "accepted"
+    assert events[0]["pattern"]["outcome"] == "observed"
+    assert events[0]["pattern"]["attribution"][0]["verdict"] == "neutral"
     assert events[0]["pattern"]["recipe_id"] == first["recipe_id"]
     assert events[0]["pattern"]["recipe_version_id"] == first["recipe_version_id"]
     assert "episode_uuids" not in events[0]["pattern"]
@@ -92,11 +95,15 @@ def test_paired_replay_rejects_ties_and_keeps_active_version(client, tmp_path, e
     assert second["status"] == "completed", second["error"]
     assert not second["result"]["published"]
     assert second["result"]["learning_decision"] == "keep"
-    assert [t["score"] for t in second["test_results"]] == [1, 1, 1]
+    assert [t["score"] for t in second["test_results"]] == [1, 1]
     assert len({t["rubrics_version_id"] for t in second["test_results"]}) == 1
     assert client.recipe_get(first["recipe_id"])["active_version_id"] == version
-    assert events[-1]["pattern"]["outcome"] == "rejected"
-    assert "Check decimal notation" in events[-1]["pattern"]["note"]
+    # The previously open pattern remains an observation, with no second ablation.
+    assert len(events) == 2
+    assert events[-1]["pattern"]["outcome"] == "observed"
+    assert not events[-1]["pattern"]["published"]
+    assert events[-1]["pattern"]["attribution"][0]["verdict"] == "inconclusive"
+    assert "comparison_version_id" not in events[-1]["pattern"]["attribution"][0]
     assert "exp_old" not in str(second["test_results"])
 
 
@@ -190,10 +197,11 @@ def test_public_create_pins_memory_region_and_replays(tmp_path):
 def test_memory_conflict_does_not_activate_candidate(client, tmp_path, events, monkeypatch):
     from cosens import MemoryError as MemoryRequestError
 
-    def conflict(self, payload):
+    def conflict(self, payload, *, validate_only):
+        assert validate_only
         raise MemoryRequestError("sensitive upstream message", status=409)
 
-    monkeypatch.setattr(MemoryExperiences, "upsert", conflict)
+    monkeypatch.setattr(MemoryExperiences, "batch", conflict)
     result = learn(client, tmp_path, LearningRuntime())
     assert result["status"] == "failed"
     assert result["error"]["code"] == "memory_conflict"
@@ -291,3 +299,106 @@ def test_recalled_context_cannot_be_copied_into_recipe(client, tmp_path, events,
     result = learn(client, tmp_path, Leaking())
     assert result["status"] == "failed"
     assert not result["test_results"] and not events
+
+
+def test_paired_rule_credit_is_per_rule_and_feedback_is_one_batch(client, tmp_path, events, monkeypatch):
+    class TwoRules(LearningRuntime):
+        def generate(self, *args):
+            data = super().generate(*args)
+            data["patterns"].append({**data["patterns"][0], "id": "other", "action": "Check whitespace"})
+            data["rules"].append({**data["rules"][0], "id": "spaces", "instruction": "Check whitespace",
+                                  "source_pattern_ids": ["other"]})
+            return data
+
+        def execute(self, context, *args):
+            self.output = "42" if "Check decimal notation" in context["recipe"]["instructions"] else "42.0"
+            return super().execute(context, *args)
+
+    calls = []
+    original = MemoryExperiences.batch
+
+    def observe(self, items, *, validate_only):
+        calls.append((validate_only, len(items), client.recipe_list()[0]["active_version_id"]))
+        return original(self, items, validate_only=validate_only)
+
+    monkeypatch.setattr(MemoryExperiences, "batch", observe)
+    runtime = TwoRules()
+    result = learn(client, tmp_path, runtime)
+    assert result["status"] == "completed", result["error"]
+    selected = result["recipe_version_id"]
+    assert calls == [(True, 2, None), (False, 2, selected)]
+    assert len(runtime.test_catalogs) == 3
+    assert [row["pattern"]["outcome"] for row in events] == ["accepted", "observed"]
+    assert [row["pattern"]["attribution"][0]["verdict"] for row in events] == ["helpful", "neutral"]
+    assert all(row["pattern"]["published"] for row in events)
+    assert len({row["pattern"]["attribution"][0]["comparison_version_id"] for row in events}) == 2
+    assert client.recipe_get(result["recipe_id"])["latest_version_id"] == selected
+
+
+def test_failed_activation_never_sends_memory(client, tmp_path, events, monkeypatch):
+    monkeypatch.setattr(type(client.store), "publish_recipe_version", lambda *args: False)
+    result = learn(client, tmp_path, LearningRuntime())
+    assert result["status"] == "failed"
+    assert not events
+
+
+def test_publication_retry_resumes_only_the_atomic_batch(client, tmp_path, events, monkeypatch):
+    from cosens import MemoryError as RequestError
+    original = MemoryExperiences.batch
+    attempts = []
+
+    def lost_ack(self, items, *, validate_only):
+        if not validate_only:
+            attempts.append(items)
+            if len(attempts) == 1:
+                raise RequestError("lost receipt", status=503)
+        return original(self, items, validate_only=validate_only)
+
+    monkeypatch.setattr(MemoryExperiences, "batch", lost_ack)
+    agent = LearningRuntime()
+    failed = learn(client, tmp_path, agent)
+    assert failed["status"] == "failed"
+    assert failed["result"]["published"]
+    assert failed["result"]["feedback_pending"]
+    assert not events
+    monkeypatch.setenv("RSI_MODEL_API_KEY", "fixture")
+    for checkpoint in client.data_dir.rglob("checkpoints-*.sqlite3"):
+        checkpoint.unlink()
+    # Keep the second worker in this process, but use the public retry path to requeue.
+    monkeypatch.setattr(client, "recover", lambda **kwargs: {"started": 0})
+    receipt = RSIClient.recover(client, recipe_id=failed["recipe_id"], retry_key="finish-memory")
+    assert receipt["execution_id"] == failed["id"]
+    client.run_pending(runtime=agent)
+    done = client.execution_get(failed["id"])
+    assert done["status"] == "completed", done["error"]
+    assert not done["result"].get("feedback_pending")
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert agent.generation_count == 1 and len(events) == 1
+
+
+def test_feedback_compares_identical_criteria_and_objective_checks():
+    from cosens.rsi.experience import contribution
+
+    full = dict(status="passed", score=1, scores=[{"criterion_id": "a", "score": 1}],
+                checks=[{"passed": True}])
+    missing = {**full, "scores": full["scores"] + [{"criterion_id": "b", "score": None}]}
+    assert contribution(full, missing) == "inconclusive"
+    assert contribution(full, {**full, "checks": []}) == "inconclusive"
+    assert not wins({**full, "checks": []}, {**full, "score": .5})
+    assert contribution(full, {**full, "status": "unverifiable"}) == "inconclusive"
+
+
+def test_shared_rule_gain_does_not_verify_each_source_or_erase_past_success():
+    from cosens.rsi.experience import events as feedback
+
+    full = dict(version_id="published", status="passed", score=1, checks=[], scores=[])
+    trial = {**full, "version_id": "reduced", "score": .5}
+    state = dict(execution_id="execution", recipe_id="recipe", input_revision=1, round=1)
+    plan = dict(patterns=[dict(id=k, kind="failure_pattern", situation="formatting", action="check",
+                               root_cause="inconsistent output") for k in ("old", "new")],
+                rules=[dict(id="r", source_pattern_ids=["old", "new"])],
+                verified=["old"], revisions={"old": 3})
+    event, = feedback(state, plan, True, full, full, {"r": trial}, None)
+    assert event["experience_id"] != "old"
+    assert event["pattern"]["outcome"] == "observed"
+    assert event["pattern"]["attribution"][0]["verdict"] == "helpful"

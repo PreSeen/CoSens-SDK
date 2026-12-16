@@ -87,9 +87,13 @@ SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合
 
 检索结果的可选 `context` 包含关联的记忆片段、实体和其他经验 ID。生成器将它们作为历史参考，当前规则仍须引用本次学习材料。SDK 不会从这些检索结果、文件定位符或模型输出推断本次交付的来源 ID。
 
-首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。未胜出时最多再试一次，移除置信度最低的末条规则，同时保留其他内容。必评项不可验证时停止发布。每轮学习最多回放三次，额外回放会消耗模型调用。
+首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。每条新增或改写的条件规则各做一次独立回放，在完整候选上只移除该规则。每轮最多测试 6 次，分别为候选、已有版本和最多 4 次对照。对照结果保留在内部，只有胜出的精简版本会成为正式候选。额外回放会消耗模型调用。连续两轮没有读到新证据或进入末轮时，评估器只能提交评分。必评项不可验证时停止发布。
 
-查看 `result.learning_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。Memory 按事件去重，写入时检查经验版本。冲突或访问失败会中止发布。显式调用 `recipe_test` 不触发经验读写。
+只有完整版本发布、单一来源的规则有独立正向证据且没有相反证据，才能将对应经验标为已验证。平局、多来源或证据不足不会把已有验证抹掉。移除规则使结果变好时，反馈记录对应的负面影响。
+
+查看 `result.learning_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。显式调用 `recipe_test` 不触发经验读写。
+
+发布前按整批事件预检，发布确认后提交同一批次。Memory 在一个数据库事务中更新经验、事件及图投影任务。预检不锁定未来版本，跨服务操作仍可能在发布后失败。`result.feedback_pending=true` 表示发布已确认，经验回执尚未确认。核对错误码再处理，版本冲突不能直接覆盖。
 
 ### `execution_create()` 的材料参数
 
@@ -340,7 +344,7 @@ TS 用 `await client.recover({ recipe_id: recipeId })`，Python 用 `client.reco
 
 ### 失败任务的显式重试
 
-任务卡片上的「重试」调用 `recover`，同时传入 `recipe_id` 和 `retry_key`。SDK 找到该 Recipe 最近的 Execution，接受状态为 `failed`、错误码为 `timeout` 的模型调用超时。旧版本仍可用时，也可以重试这条最近失败的 Execution。普通恢复调用沿用上面的条件。
+任务卡片上的「重试」调用 `recover`，同时传入 `recipe_id` 和 `retry_key`。SDK 找到该 Recipe 最近的 Execution，接受状态为 `failed`、错误码为 `timeout` 的模型调用超时。旧版本仍可用时，也可以重试这条最近失败的 Execution。若错误码为 `memory_request_failed` 且反馈仍待确认，只有输入修订号与当前激活版本均匹配才可重试。SDK 按原事件 ID 重送已保存的批次，跳过模型调用和发布。
 
 重试保留 Recipe ID、Execution ID、材料快照、已保存的候选版本和 LangGraph 断点。新 Client 使用原 `model_id` 和 `base_url`、同一 `config.credential_scope` 和当前有效的 `api_key`。旧任务没有 `credential_scope` 时，重试匹配原凭证绑定。调用 `recover` 会调度 Worker，即使 Client 设置了 `auto_start: false`。
 
@@ -365,6 +369,7 @@ execution = client.execution_get(retry["execution_id"])
 | `memoryRecall` | `memory_recall` | `query`（字符串） | `tokenBudget` / `token_budget`（整数，默认 1000，范围 1–8000） | `POST /memory/recall` |
 | `memoryExperienceSearch` | `memory_experience_search` | `query` | `limit`（默认 10，范围 1–50） | `POST /memory/experiences/search` |
 | `memoryExperienceUpsert` | `memory_experience_upsert` | `experienceId` / `experience_id`、`situation`、`action` | `result`、`pattern`（包含事件 ID 和预期版本） | `POST /memory/experiences/upsert` |
+| `memoryExperienceBatch` | `memory_experience_batch` | `items`（1–6 条带模式事件的经验） | `validateOnly` / `validate_only`（默认关闭，开启只预检） | `POST /memory/experiences/batch` |
 | `memoryIngest` | `memory_ingest` | `content`（字符串）、`requestKey` / `request_key`（1–256 字符） | `sourceKind` / `source_kind`（默认 `"decision"`）、`durable`（布尔值，默认 `true`）、`sourceId` / `source_id`（非空字符串）、`expectedRevision` / `expected_revision`（非负整数） | `POST /memory/ingest` |
 | `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/v1/files` |
 | `documentUpload` | `document_upload` | `fileIds` / `file_ids`（文件 ID 数组） | `threadId` / `thread_id`、`source`、`scope`（`personal` 默认、`company`、`team:<team_id>`）、`mode`（`auto` 默认、`event`、`semantic`、`graph`）、`distill`（`auto` 默认、`true`、`false`；`true` 不能与 `mode=event` 同用）、`summary`、`background`、`createdAt` / `created_at`（带时区的 ISO 8601）、`waitSeconds` / `wait_seconds`（0–3600，默认 0；经网关请用 0 或较短的值，见下文） | `POST /memory/document/upload` |

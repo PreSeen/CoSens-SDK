@@ -94,13 +94,35 @@ class Chunk(BaseModel):
     error: object = None
 
 
+def _tool_parameters(schema):
+    """Some chat templates discard $defs. Inline our acyclic Pydantic contracts."""
+    root = schema.model_json_schema()
+    definitions = root.pop("$defs", {})
+
+    def inline(value, path=()):
+        if isinstance(value, list):
+            return [inline(item, path) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if "$ref" in value:
+            ref = value["$ref"]
+            key = ref.removeprefix("#/$defs/")
+            if key == ref or key not in definitions or key in path:
+                raise ValueError(f"Unsupported RSI tool schema reference: {ref}")
+            resolved = inline(definitions[key], (*path, key))
+            return {**resolved, **inline({k: v for k, v in value.items() if k != "$ref"}, path)}
+        return {key: inline(item, path) for key, item in value.items()}
+
+    return inline(root)
+
+
 def function_definition(name, description, schema):
     return {
         "type": "function",
         "function": {
             "name": name,
             "description": description,
-            "parameters": schema.model_json_schema(),
+            "parameters": _tool_parameters(schema),
         },
     }
 
@@ -192,7 +214,10 @@ def request_completion(config, headers, messages, tools):
                 ),
                 "messages": messages,
                 "tools": tools,
-                "tool_choice": "auto",
+                "tool_choice": (
+                    "required" if len(tools) == 1 and tools[0]["function"]["name"] == "Assessment"
+                    else "auto"
+                ),
                 # Long generations outlast proxy idle timeouts unless bytes keep coming.
                 "stream": True,
             },

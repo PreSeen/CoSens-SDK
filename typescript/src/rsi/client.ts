@@ -884,7 +884,7 @@ export class RSIClient {
       return { recipe_id: recipe.id, version_id: version.id, archived };
     });
   }
-  private async retryTimedOutExecution(recipeId: string, retryKey: string): Promise<RecoverResult> {
+  private async retryExecution(recipeId: string, retryKey: string): Promise<RecoverResult> {
     this.check_runtime();
     const { model: current } = this.config;
     const request = { recipe_id: recipeId };
@@ -927,13 +927,15 @@ export class RSIClient {
         }
         return { target: replay, config, dispatch: queued };
       }
-      if (
-        execution.status !== 'failed' ||
-        execution.result?.published ||
-        execution.error?.code !== 'timeout' ||
-        execution.error.upstream_status !== undefined
-      )
-        return fail('invalid_state', 'only the latest timed-out execution can be retried');
+      const timeout = !execution.result?.published && execution.error?.code === 'timeout'
+        && execution.error.upstream_status === undefined;
+      const pending = execution.pending_publication;
+      const feedback = execution.error?.code === 'memory_request_failed'
+        && execution.result?.published && execution.result.feedback_pending
+        && pending?.input_revision === execution.input_revision
+        && pending.version_id === execution.recipe_version_id && pending.version_id === recipe.active_version_id;
+      if (execution.status !== 'failed' || !execution.error || !(timeout || feedback))
+        return fail('invalid_state', 'retry requires a local timeout or pending feedback for the active version');
       if (this.store.has_pending(undefined, recipeId))
         fail('invalid_state', 'a Recipe execution is already queued or running');
 
@@ -1084,7 +1086,7 @@ export class RSIClient {
     if (override?.retryKey !== undefined) {
       if (recipeId === undefined || override.previousHeaders !== undefined)
         return fail('invalid_argument', 'retry_key requires recipe_id and cannot be combined with previous_headers');
-      return this.retryTimedOutExecution(recipeId, override.retryKey);
+      return this.retryExecution(recipeId, override.retryKey);
     }
     if (override && this.model_header_binding) {
       this.store.stage_recovery(this.config, recipeId, override.previousHeaders);

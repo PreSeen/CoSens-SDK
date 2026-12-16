@@ -407,9 +407,9 @@ console.log('Calculated on host');
     assert execution["status"] == "completed", execution
     assert execution["result"]["test_status"] == test_status, execution
     assert execution["result"]["published"] is (test_status == "passed")
-    trials = 2 if test_status == "failed" else 1
+    trials = 1 if test_status == "unverifiable" else 2
     assert len(assessed) == trials
-    assert len(execution["test_results"]) == trials
+    assert len(execution["test_results"]) == 1
     tested = execution["test_results"][-1]
     trace = json.loads(Path(tested["trace_path"]).read_text())
     assert "HISTORICAL_RECORD" not in json.dumps(trace)

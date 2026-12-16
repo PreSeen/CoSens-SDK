@@ -2,6 +2,11 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Unreleased
+
+- Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare each changed rule against the full Recipe.
+- Learning requires Memory's batch endpoint. Activation records pending feedback so a retry can deliver the same events without another model run or publication.
+
 ## Python 0.11.3
 
 - `execution_append_evidence()` and `task_restart()` take `evidence.context_path` only when the context changed. Omit it to append files alone. A context byte-identical to the Execution's latest stored context is not stored again, so an append of the same context with no files changes nothing. Cloud appends send no `context` when `context_path` is omitted.

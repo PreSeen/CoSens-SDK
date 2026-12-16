@@ -19,6 +19,7 @@ from .models import (
     Analysis,
     Assessment,
     FeedbackExtraction,
+    Conflict,
     InputChanged,
     ModelOutputError,
     clarifications_block_publication,
@@ -35,7 +36,7 @@ from .recipe_package import (
     read_recipe_version_resources,
     stage_recipe_package_files,
 )
-from .store import check_learning_incumbent, uid
+from .store import check_learning_incumbent, feedback_for_active_version, uid
 
 
 _REPLAY_ERRORS = (ModelOutputError, ModelStatusError, ModelTimeout, ModelUnavailable, TimeoutError, ValidationError)
@@ -83,7 +84,7 @@ class Engine:
 
     def prepare_test_workspace(self, recipe, workspace, state):
         """Stage immutable Recipe package resources for local tests."""
-        stage_recipe_package_files(workspace, self._recipe_resources(recipe))
+        stage_recipe_package_files(workspace, self._recipe_resources(state.get("trial_base", recipe)))
 
     def guard(self, revision=None):
         with self.store.transaction() as conn:
@@ -412,12 +413,12 @@ class Engine:
         execution = self.begin(state, "test", round_number=state["round"])
         # Test IDs are deterministic for graph-node replay; each attempt gets a fresh workspace.
         test_id = f"test:{self.execution_id}:{state['input_revision']}:{state['round']}:{state['version_id']}"
-        previous = next(
+        previous = execution.get("rule_trials", {}).get(test_id) or next(
             (t for t in execution["test_results"] if t["id"] == test_id), None
         )
         if previous:
             return {"test": previous}
-        recipe = self.store.version(state["recipe_id"], state["version_id"])
+        recipe = state.get("trial") or self.store.version(state["recipe_id"], state["version_id"])
         rubric = self.store.version_by_id(state["rubrics_version_id"], "rubrics")
         rubrics = parse_stored_rubrics(rubric["content"])
         task = execution["policy"].get("test_task")
@@ -639,9 +640,16 @@ class Engine:
     def _save_test_result(self, state, result, attempt):
         if attempt is not None:
             atomic_json(attempt / "result.json", result)
-        self.store.save_test(
-            self.execution_id, self.owner, self.fence, state["input_revision"], result
-        )
+        if "trial" in state:
+            # Diagnostic variants must not change the Recipe catalogue or become the latest version.
+            with self.store.transaction() as conn:
+                execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, state["input_revision"])
+                execution.setdefault("rule_trials", {})[result["id"]] = result
+                self.store.save(conn, execution)
+        else:
+            self.store.save_test(
+                self.execution_id, self.owner, self.fence, state["input_revision"], result
+            )
         return {"test": result}
 
     @staticmethod
@@ -692,51 +700,78 @@ class Engine:
         base = self.test({**state, "version_id": base_id})["test"] if base_id else None
         if base and base["status"] == "unverifiable":
             return {"test": full, "learning_decision": "keep", "learning_events": []}
-        selected, dropped = full, None
-        if not experience.wins(full, base):
-            # One leave-one-out trial. All inputs, resources and other rules stay fixed.
-            version = self.store.version(state["recipe_id"], state["version_id"])
-            remaining = plan["rules"][:-1]
-            instructions = experience.render(plan["instructions"], remaining)
-            trial = self.store.publish_candidate(
+        version = self.store.version(state["recipe_id"], state["version_id"])
+        existing = self.store.version(state["recipe_id"], base_id)["content"]["instructions"] if base_id else ""
+        trials = {}
+        selected = full
+        rescue = None
+        for index, rule in enumerate(plan["rules"]):
+            line = experience.render("", [rule]).strip()
+            if line in existing.splitlines():
+                continue
+            remaining = plan["rules"][:index] + plan["rules"][index + 1:]
+            key = f"ablation:{version['id']}:{index}"
+            trial = {
+                **version, "id": "version_" + digest(key.encode())[:32],
+                "content": {**version["content"], "instructions": experience.render(plan["instructions"], remaining)},
+            }
+            reduced = self.test({
+                **state, "version_id": trial["id"], "trial": trial, "trial_base": version,
+            })["test"]
+            trials[rule["id"]] = reduced
+            if (not experience.wins(full, base) and experience.wins(reduced, base)
+                    and experience.wins(reduced, selected)):
+                selected, rescue = reduced, (trial, key, remaining)
+
+        if rescue:
+            trial, key, remaining = rescue
+            self.store.publish_candidate(
                 self.execution_id, self.owner, self.fence, state["input_revision"],
-                content={**version["content"], "instructions": instructions},
-                recipe_id=state["recipe_id"], base_id=version["id"],
-                operation_key=f"ablation:{version['id']}",
-                learning_plan={**plan, "rules": remaining},
+                content=trial["content"], version_id=trial["id"], recipe_id=state["recipe_id"],
+                base_id=version["id"], operation_key=key, learning_plan={**plan, "rules": remaining},
             )
             if not self.package_recipes:
-                resources = self._recipe_resources(version)
-                if resources:
-                    stage_recipe_package_files(self._recipe_version_directory(trial), resources)
-            reduced = self.test({**state, "version_id": trial["id"]})["test"]
-            if experience.wins(reduced, base) and experience.wins(reduced, full):
-                selected, dropped = reduced, plan["rules"][-1]
-        decision = "promote" if experience.wins(selected, base) else "keep"
+                stage_recipe_package_files(self._recipe_version_directory(trial), self._recipe_resources(version))
+            self.store.save_test(self.execution_id, self.owner, self.fence, state["input_revision"], selected)
+        promote = experience.wins(selected, base)
         return {
-            "test": selected, "version_id": selected["version_id"], "learning_decision": decision,
+            "test": selected, "version_id": selected["version_id"],
+            "learning_decision": "promote" if promote else "keep",
             "learning_events": experience.events(
-                state, plan, decision, dropped,
-                selected_version_id=selected["version_id"], episode_uuids=execution.get("episode_uuids"),
+                state, plan, promote, full, selected, trials, execution.get("episode_uuids"),
             ),
         }
 
     def finalize(self, state):
-        # The graph checkpoints the exact event payloads before any remote effects.
-        if state.get("learning_events"):
-            execution = self.guard(state["input_revision"])
-            if state["learning_decision"] == "promote":
-                with self.store.connect() as conn:
-                    check_learning_incumbent(self.store, conn, execution, state["recipe_id"])
-            store = self.experience_store(execution)
-            for event in state["learning_events"]:
-                self.guard(state["input_revision"])
-                receipt = store.upsert(event)
-                if (receipt["experience_id"] != event["experience_id"]
-                        or type(receipt["revision"]) is not int
-                        or receipt["revision"] != event["pattern"]["expected_revision"] + 1):
-                    raise ValueError("Unexpected Memory experience receipt")
-        return self.commit(state)
+        items = state.get("learning_events")
+        if not items:
+            return self.commit(state)
+        revision = state["input_revision"]
+        execution = self.guard(revision)
+        store = self.experience_store(execution)
+        if state["learning_decision"] != "promote":
+            experience.write_batch(store, items)
+            return self.commit(state)
+
+        with self.store.connect() as conn:
+            check_learning_incumbent(self.store, conn, execution, state["recipe_id"])
+        experience.write_batch(store, items, validate_only=True)
+        self.commit(state)
+        return self._deliver_feedback(revision)
+
+    def _deliver_feedback(self, revision):
+        # Activation persisted the exact batch. Recovery must also work if the
+        # model checkpoint vanished after publication.
+        with self.store.transaction() as conn:
+            execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, revision)
+            recipe = self.store.get_in(conn, execution["recipe_id"], "recipe")
+            if not feedback_for_active_version(execution, recipe):
+                raise Conflict("Unconfirmed publication for experience feedback")
+        experience.write_batch(self.experience_store(execution), execution["feedback_batch"])
+        self.store.finish_feedback(
+            self.execution_id, self.owner, self.fence, revision, execution["pending_feedback"],
+        )
+        return {}
 
     def commit(self, state):
         self.store.complete(
@@ -747,6 +782,10 @@ class Engine:
         return {}
 
     def run(self):
+        execution = self.guard()
+        if execution.get("pending_feedback"):
+            return self._deliver_feedback(execution["input_revision"])
+
         from langgraph.checkpoint.sqlite import SqliteSaver
         from langgraph.graph import END, START, StateGraph
         from langsmith import tracing_context

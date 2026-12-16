@@ -142,6 +142,64 @@ class RunScriptArgs(Contract):
     )
 
 
+class _EvaluationReads:
+    """Track visible character ranges, independent of how the evaluator searched."""
+
+    def __init__(self):
+        self.ranges = {}
+        self.stalled = 0
+
+    def _record(self, page):
+        start, end = page["offset"], page["end_offset"]
+        spans = self.ranges.setdefault(page["locator"], [])
+        if any(left <= start and end <= right for left, right in spans):
+            return False
+        # Merge adjacent pages too, so a search crossing their boundary is a repeat.
+        merged = []
+        for left, right in spans:
+            if left <= end and start <= right:
+                start, end = min(left, start), max(right, end)
+            else:
+                merged.append((left, right))
+        merged.append((start, end))
+        self.ranges[page["locator"]] = merged
+        return True
+
+    def finish_turn(self, pages, long_page_messages):
+        # Only the last two nonempty long pages reach the model. A page hidden
+        # before its first delivery must remain available for a later read.
+        new_evidence = False
+        visible_long_pages = 0
+        for page, message in reversed(pages):
+            call_id = message["tool_call_id"]
+            is_long = call_id in long_page_messages
+            if is_long and visible_long_pages == 2:
+                continue
+            if self._record(page):
+                new_evidence = True
+                if is_long:
+                    visible_long_pages += 1
+            else:
+                long_page_messages.pop(call_id, None)
+                message["content"] = _omitted_page(page)
+        self.stalled = 0 if new_evidence else self.stalled + 1
+
+
+def _omitted_page(page):
+    return json.dumps(
+        {k: v for k, v in page.items() if k != "text"} | {"text_omitted": True},
+        ensure_ascii=False,
+    )
+
+
+_ANALYSIS_SHAPE = (
+    " Submit task_presentation and attribution as separate top-level arguments before rubrics. "
+    "Put rubrics last, as a JSON object with criteria and pass_threshold only. "
+    "Within rubrics, criteria use evidence, not evidence_refs. Use JSON null for an absent hypothesis. "
+    "Keep the criteria concise."
+)
+
+
 class ChatRuntime:
     def __init__(self, client, owner, check_alive):
         self.client, self.owner, self.check_alive = client, owner, check_alive
@@ -189,6 +247,7 @@ class ChatRuntime:
         long_page_messages = {}
         observer = _feedback_observer.get() if observe_feedback_reads else None
         pending_pages, delivered_pages = {}, []
+        evaluation = _EvaluationReads() if schema is Assessment else None
 
         def read_evidence(locator, offset, limit, query):
             """Read a page by exact catalog locator. Use next_offset to continue. Set query to locate the next exact, case-sensitive match from offset."""
@@ -333,6 +392,27 @@ class ChatRuntime:
             "For evidence references copy material_id and locator as separate catalog fields; material_id never includes a slash. "
             + instruction
         )
+        final_name = {
+            NamedAnalysis: "Analysis",
+            BundledRecipeContent: "RecipeContent",
+            LearningRecipe: "RecipeContent",
+            LearningBundle: "RecipeContent",
+        }.get(schema, getattr(schema, "__name__", None))
+        by_name = {tool.name: tool for tool in tools}
+        definitions = [tool.definition() for tool in tools]
+        if final_name:
+            prompt += f" Submit {final_name} as one tool call. All nested values must use their native JSON types."
+            final_tool = function_definition(
+                final_name, "Submit the final structured result after reading the relevant evidence.", schema,
+            )
+            if final_name == "Analysis":
+                # Place the largest nested object last. Some tool-call templates otherwise
+                # absorb the following sibling arguments into the serialized rubric.
+                fields = final_tool["function"]["parameters"]["properties"]
+                fields["rubrics"] = fields.pop("rubrics")
+                prompt += _ANALYSIS_SHAPE
+            definitions.append(final_tool)
+
         messages = [
             {"role": "system", "content": prompt},
             {
@@ -343,23 +423,6 @@ class ChatRuntime:
                 ),
             },
         ]
-        final_name = {
-            NamedAnalysis: "Analysis",
-            BundledRecipeContent: "RecipeContent",
-            LearningRecipe: "RecipeContent",
-            LearningBundle: "RecipeContent",
-        }.get(schema, getattr(schema, "__name__", None))
-        by_name = {tool.name: tool for tool in tools}
-        definitions = [tool.definition() for tool in tools]
-        if final_name:
-            definitions.append(
-                function_definition(
-                    final_name,
-                    "Submit the final structured result after reading the relevant evidence.",
-                    schema,
-                )
-            )
-
         corrections = 0
 
         def correct():
@@ -375,8 +438,18 @@ class ChatRuntime:
 
         with self.model_slot():
             try:
-                for _ in range(self.client.config.recursion_limit):
+                limit = self.client.config.recursion_limit
+                for step in range(limit):
                     self.check_alive()
+                    finish = evaluation is not None and (evaluation.stalled >= 2 or step == limit - 1)
+                    if finish and len(definitions) > 1:
+                        definitions = definitions[-1:]
+                        messages.append({
+                            "role": "user",
+                            "content": "Stop reading and submit Assessment now using only the available evidence. "
+                            "For any applicable criterion with insufficient evidence, use status=unverified, "
+                            "score=null and verifiable=false. Never guess a score.",
+                        })
                     recent_pages = set(list(long_page_messages)[-2:])
                     model_messages = [
                         {
@@ -405,9 +478,9 @@ class ChatRuntime:
                     result = next(
                         (c for c in calls if c.function.name == final_name), None
                     )
-                    if result and schema:
+                    if (result and schema) or (finish and calls):
                         problem = "Submit the final result alone, in a separate call."
-                        if len(calls) == 1:
+                        if result and len(calls) == 1:
                             parsed, problem = parse_structured(
                                 schema, result.function.arguments
                             )
@@ -420,9 +493,10 @@ class ChatRuntime:
                             tool_message(
                                 call,
                                 "Submit one final result with valid JSON arguments matching its schema, in a separate call. "
-                                + problem,
+                                + problem + (_ANALYSIS_SHAPE if final_name == "Analysis" else ""),
                             )
                     elif calls:
+                        evaluation_pages = []
                         for call in calls:
                             self.check_alive()
                             tool = by_name.get(call.function.name)
@@ -468,18 +542,25 @@ class ChatRuntime:
                                 call.function.name == "read_evidence"
                                 and isinstance(output, dict)
                                 and output["total_chars"] > EVIDENCE_PAGE_CHARS
+                                and (evaluation is None or output.get("text"))
                             ):
-                                long_page_messages[call.id] = json.dumps(
-                                    {k: v for k, v in output.items() if k != "text"}
-                                    | {"text_omitted": True},
-                                    ensure_ascii=False,
-                                )
+                                long_page_messages[call.id] = _omitted_page(output)
                             tool_message(
                                 call,
                                 output
                                 if isinstance(output, str)
                                 else json.dumps(output, ensure_ascii=False),
                             )
+                            if evaluation is not None and isinstance(output, dict) and output.get("text"):
+                                evaluation_pages.append((output, messages[-1]))
+                        if evaluation is not None:
+                            evaluation.finish_turn(evaluation_pages, long_page_messages)
+                            if evaluation.stalled == 1:
+                                messages.append({
+                                    "role": "user",
+                                    "content": "No new evidence was found. Submit Assessment using what you have, "
+                                    "or read an unseen range only if essential to judge a criterion.",
+                                })
                     elif schema is None:
                         return {
                             "summary": reply.content or "",
@@ -535,7 +616,8 @@ class ChatRuntime:
             trace_path=trace_path,
             schema=FeedbackExtraction,
             observe_feedback_reads=True,
-            instruction="Extract requirements and corrections explicitly stated or confirmed by the user in the supplied materials. Keep only reusable requirements for the task type. Express each as a rule without details specific to a past execution. Cite the exact source file for each item. Merge equivalent rules while preserving their supporting citations. Retain applicable corrections when they explicitly replace an earlier request. Do not treat assistant suggestions, unconfirmed inferences, general approval, or decisions limited to one instance as reusable user requirements. Return an empty items list when there is no qualifying evidence.",
+            instruction="Extract requirements and corrections explicitly stated or confirmed by the user in the supplied materials. Keep only reusable requirements for the task type. Express each as a rule without details specific to a past execution. Cite the exact source file for each item. Merge equivalent rules while preserving their supporting citations. Retain applicable corrections when they explicitly replace an earlier request. Do not treat assistant suggestions, unconfirmed inferences, general approval, or decisions limited to one instance as reusable user requirements. Return an empty items list when there is no qualifying evidence. "
+            "Each object in items has kind, rule and evidence_refs, an array of material_id and locator pairs.",
         )
 
     def analyze(self, context, files, trace_path):
@@ -604,7 +686,9 @@ class ChatRuntime:
             "Order up to four rules by confidence, least certain last. The host appends them automatically. "
             "Keep experience identifiers, evidence, scores and notes out of executable content. "
             "If the existing version needs no change, set no_action=true with no rules. "
-            "A new Recipe requires at least one supported rule."
+            "A new Recipe requires at least one supported rule. "
+            "Return patterns and rules as top-level arrays of objects alongside name, description, instructions "
+            "and the boolean no_action. Use arrays of strings for evidence_locators and source_pattern_ids."
         )
         return self._call(
             stage="recipe generation",
@@ -691,6 +775,8 @@ class ChatRuntime:
             "in the permitted inputs, or English if unclear. In one or two short, plain sentences, say what the replay "
             "produced and the most important requirement it missed or could not verify. State expected and observed results "
             "where available, including failed objective checks or required criteria below the threshold even if the average "
-            "is high. Avoid internal field names, raw logs, and speculation."
+            "is high. Avoid internal field names, raw logs, and speculation. "
+            "Return verifiable, reason and a scores array. Each entry has criterion_id, status, score and a short "
+            "evidence string. Use the fixed IDs exactly. Once you have enough evidence, submit without rereading pages."
             + host_instruction,
         )
