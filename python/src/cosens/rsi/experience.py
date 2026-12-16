@@ -1,0 +1,188 @@
+"""Private, evidence-grounded experience plans and paired replay decisions."""
+
+import asyncio
+import hashlib
+import os
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, TypeAdapter
+
+from .. import memory
+from .models import BundledRecipeContent, Contract, ModelOutputError, RecipeContent
+from .portability import recipe_rule_text
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+Kind = Literal["failure_pattern", "success_pattern"]
+
+
+class WikiState(BaseModel):
+    kind: Kind
+    root_cause: str
+    status: Literal["persistent", "open", "addressed", "superseded"]
+    revision: int = Field(strict=True, gt=0)
+    recurrence_count: int = Field(strict=True, ge=0)
+    side_effect_notes: list[str]
+
+
+class RecalledPattern(BaseModel):
+    experience_id: Identifier
+    situation: str
+    action: str
+    wiki: WikiState
+
+
+class Pattern(Contract):
+    id: Identifier
+    kind: Kind
+    situation: Text
+    root_cause: Text
+    action: Text
+    evidence_locators: list[Identifier] = Field(min_length=1)
+
+
+class Rule(Contract):
+    id: Identifier
+    when: Text
+    instruction: Text
+    source_pattern_ids: list[Identifier] = Field(min_length=1)
+
+
+class WikiRecipe(RecipeContent):
+    patterns: list[Pattern] = Field(max_length=6)
+    rules: list[Rule] = Field(max_length=4)
+    no_action: StrictBool
+
+
+class WikiBundle(WikiRecipe, BundledRecipeContent):
+    pass
+
+
+class MemoryExperiences:
+    def __init__(self, region):
+        from .cloud import _region_gateway
+
+        gateway = _region_gateway(region)
+        self.options = {}
+        if gateway:
+            self.options = dict(base_url=gateway + "/api/memory", api_key=os.environ["COSENS_API_KEY"])
+
+    def search(self, query, *, limit):
+        result = asyncio.run(memory.memory_experience_search(
+            query=query, limit=limit, wiki=True, **self.options
+        ))
+        return result["items"]
+
+    def upsert(self, payload):
+        return asyncio.run(memory.memory_experience_upsert(**payload, **self.options))
+
+
+def enabled(execution):
+    return execution["policy"].get("experience_mode") == "wiki" and not execution.get("test_request")
+
+
+def incumbent(execution):
+    return execution.get("publication_base_version_id", execution.get("base_recipe_version_id"))
+
+
+def recall(store, criteria):
+    query = "\n".join(c["description"] for c in criteria)[:4000]
+    items = TypeAdapter(list[RecalledPattern | None]).validate_python(store.search(query, limit=8))
+    priority = {"persistent": 0, "open": 1, "addressed": 2}
+    return sorted(
+        [item.model_dump() for item in items if item and item.wiki.status != "superseded"],
+        key=lambda item: (priority[item["wiki"]["status"]], -item["wiki"]["recurrence_count"]),
+    )[:8]
+
+
+def render(instructions, rules):
+    if not rules:
+        return instructions
+    return instructions.rstrip() + "\n\n" + "\n".join(
+        f"- When {rule['when']}: {rule['instruction']}" for rule in rules
+    )
+
+
+def compile_plan(content, recalled, files, literals):
+    patterns = content.pop("patterns")
+    rules = content.pop("rules")
+    no_action = content.pop("no_action")
+    if no_action == bool(rules):
+        raise ModelOutputError("Supply rules for a change and zero rules for no_action")
+    sources = {p["id"] for p in patterns}
+    if len(sources) != len(patterns) or len({r["id"] for r in rules}) != len(rules):
+        raise ModelOutputError("Duplicate pattern or rule identifier")
+    locators = {f["locator"] for f in files if f["role"] != "recipe"}
+    for pattern in patterns:
+        if not set(pattern["evidence_locators"]) <= locators:
+            raise ModelOutputError("Pattern refers to unauthorized learning evidence")
+        if literals.found_in(pattern[k] for k in ("situation", "root_cause", "action")):
+            raise ModelOutputError("Pattern contains learning-only literals")
+    for rule in rules:
+        if not set(rule["source_pattern_ids"]) <= sources:
+            raise ModelOutputError("Rule must cite a currently evidenced pattern")
+    # Retain version references for the later write, without copying Memory into the queue.
+    revisions = {item["experience_id"]: item["wiki"]["revision"] for item in recalled}
+    plan = dict(patterns=patterns, rules=rules, revisions=revisions,
+                instructions=content["instructions"], no_action=no_action)
+    content["instructions"] = render(plan["instructions"], rules)
+    private = locators | {item["experience_id"] for item in recalled}
+    private.update(note for item in recalled for note in item["wiki"]["side_effect_notes"] if note)
+    if any(token in text for text in recipe_rule_text(content) for token in private):
+        raise ModelOutputError("Recipe contains private evidence or experience identifiers")
+    return plan
+
+
+def wins(candidate, base):
+    if candidate["status"] != "passed" or candidate["score"] is None:
+        return False
+    if base is None:
+        return True
+    if base["status"] == "unverifiable" or base["score"] is None:
+        return False
+    scores = {s["criterion_id"]: s["score"] for s in candidate["scores"]}
+    for previous in base["scores"]:
+        score = scores.get(previous["criterion_id"])
+        if previous["score"] is not None and (score is None or score < previous["score"]):
+            return False
+    return base["status"] == "failed" or candidate["score"] > base["score"]
+
+
+def _digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def events(state, plan, decision, dropped=None):
+    origin = f"{state['execution_id']}:{state['input_revision']}"
+    source = f"{origin}:{state['round']}"
+    retained = [rule for rule in plan["rules"] if rule != dropped]
+    payloads = []
+    for pattern in plan["patterns"]:
+        key = pattern["id"]
+        previous = plan["revisions"].get(key, 0)
+        experience_id = key if previous else "exp_" + _digest(f"{origin}:{key}")
+        outcome, note = "observed", ""
+        applied = [r["instruction"] for r in retained if key in r["source_pattern_ids"]]
+        if applied:
+            if decision == "promote":
+                outcome = "accepted"
+            else:
+                outcome, note = "rejected", "Did not win replay with " + " / ".join(applied)
+        elif dropped and key in dropped["source_pattern_ids"]:
+            outcome = "harmful" if len(dropped["source_pattern_ids"]) == 1 else "rejected"
+            note = "Replay improved after removing this rule: " + dropped["instruction"]
+        payloads.append({
+            "experience_id": experience_id,
+            "situation": pattern["situation"],
+            "action": pattern["action"],
+            "wiki": {
+                "event_id": _digest(f"{source}:{experience_id}"),
+                "expected_revision": previous,
+                "kind": pattern["kind"],
+                "root_cause": pattern["root_cause"],
+                "source_ref": source,
+                "outcome": outcome,
+                "note": note[:400],
+            },
+        })
+    return payloads

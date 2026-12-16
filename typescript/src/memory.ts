@@ -109,6 +109,44 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
   }, options, { baseUrl, apiKey });
 }
 
+export function memoryExperienceSearch(options: MemoryEndpointOptions & VirtualUserSelection & {
+  query: string;
+  limit?: number;
+  wiki?: boolean;
+}) {
+  const { query, limit = 10, wiki = false, baseUrl, apiKey } = options;
+  if (typeof wiki !== 'boolean') throw new TypeError('wiki must be a boolean');
+  return request<MemoryRecallResult>('POST', '/experiences/search', {
+    query,
+    limit: boundedInteger(limit, 'limit', 1, 50),
+    ...(wiki ? { wiki } : {}),
+  }, options, { baseUrl, apiKey });
+}
+
+export interface ExperienceWikiEvent {
+  event_id: string;
+  expected_revision: number;
+  kind: 'failure_pattern' | 'success_pattern';
+  root_cause: string;
+  source_ref: string;
+  outcome: 'observed' | 'accepted' | 'rejected' | 'helpful' | 'harmful';
+  note?: string;
+  merge_from?: { experience_id: string; revision: number }[];
+}
+
+export function memoryExperienceUpsert(options: MemoryEndpointOptions & VirtualUserSelection & {
+  experienceId: string;
+  situation: string;
+  action: string;
+  result?: string;
+  wiki?: ExperienceWikiEvent;
+}) {
+  const { experienceId, situation, action, result, wiki, baseUrl, apiKey } = options;
+  return request<{ experience_id: string; revision?: number }>('POST', '/experiences/upsert', {
+    experience_id: experienceId, situation, action, result, wiki,
+  }, options, { baseUrl, apiKey });
+}
+
 export function memoryIngest(options: MemoryIngest) {
   const {
     content,

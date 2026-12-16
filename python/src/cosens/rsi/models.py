@@ -344,6 +344,7 @@ class TestTask(Contract):
     checks: list[ObjectiveCheck] = Field(default_factory=list)
 
 
+ExperienceMode = Literal["off", "wiki"]
 ClarificationMode = Literal["required", "unattended"]
 
 
@@ -359,6 +360,7 @@ class ExecutionPolicy(Contract):
     max_rounds: int = Field(default=2, ge=1, le=10)
     test_task: TestTask | None = None
     clarification_mode: ClarificationMode = "required"
+    experience_mode: ExperienceMode = "off"
 
 
 class CriterionScore(Contract):

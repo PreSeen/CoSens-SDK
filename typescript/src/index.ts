@@ -2,6 +2,8 @@ export * from './rsi/index.js';
 export {
   MemoryError,
   memoryRecall,
+  memoryExperienceSearch,
+  memoryExperienceUpsert,
   memoryIngest,
   getMemoryItems,
   getMemoryJob,
@@ -13,6 +15,7 @@ export {
 } from './memory.js';
 export type {
   MemoryIngest,
+  ExperienceWikiEvent,
   MemoryRecallResult,
   FileUpload,
   StoredFile,

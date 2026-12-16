@@ -40,6 +40,13 @@ from .store_schema import (
 from .task import backfill_task_recipes, freeze_task_package, is_approved
 
 
+def check_wiki_incumbent(store, conn, execution, recipe_id):
+    expected = execution.get("publication_base_version_id", execution.get("base_recipe_version_id"))
+    recipe = store.get_in(conn, recipe_id_for(conn, recipe_id), "recipe")
+    if recipe["archived_at"] or recipe["active_version_id"] != version_id_for(conn, expected):
+        raise Conflict("Recipe changed during paired replay")
+
+
 def uid(prefix):
     return prefix + "_" + uuid.uuid4().hex
 
@@ -547,6 +554,7 @@ class Store:
         recipe_id,
         base_id,
         operation_key,
+        wiki_plan=None,
     ):
         with self.transaction() as conn:
             execution = self.guard(conn, execution_id, owner, fence, revision)
@@ -583,6 +591,8 @@ class Store:
                 recipe_id=recipe["id"],
                 recipe_version_id=version["id"],
             )
+            if wiki_plan is not None:
+                execution.setdefault("wiki_plans", {})[version["id"]] = wiki_plan
             self.save(conn, execution)
             return version
 
@@ -616,7 +626,16 @@ class Store:
             )
             if generated:
                 result["score"] = state["test"]["score"]
-            if generated or (state["test"]["status"] == "passed" and not provisional):
+            publish = generated or (state["test"]["status"] == "passed" and not provisional)
+            if execution["policy"].get("experience_mode") == "wiki" and not execution.get("test_request"):
+                result["wiki_decision"] = state.get("wiki_decision", "keep")
+                publish = (
+                    result["wiki_decision"] == "promote"
+                    and state["test"]["status"] == "passed" and not provisional
+                )
+                if publish:
+                    check_wiki_incumbent(self, conn, execution, recipe_id)
+            if publish:
                 result["published"] = self.publish_recipe_version(conn, recipe_id, version_id)
                 if result["published"] and on_published is not None:
                     on_published(conn)

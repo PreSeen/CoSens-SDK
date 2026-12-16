@@ -48,6 +48,33 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
     )
 
 
+async def memory_experience_search(
+    *, query, limit=10, wiki=False, virtual_user_id=None, base_url=None, api_key=None,
+):
+    """Search the authenticated account's experiences. Wiki search returns structured patterns."""
+    if not isinstance(wiki, bool):
+        raise ValueError("wiki must be a boolean")
+    body = {"query": query, "limit": _bounded_integer(limit, "limit", 1, 50)}
+    if wiki:
+        body["wiki"] = True
+    return await _request("POST", "/experiences/search", body, virtual_user_id=virtual_user_id,
+                          base_url=base_url, api_key=api_key)
+
+
+async def memory_experience_upsert(
+    *, experience_id, situation, action, result=None, wiki=None,
+    virtual_user_id=None, base_url=None, api_key=None,
+):
+    """Save an experience or record an idempotent, revision-checked Wiki observation."""
+    body = {"experience_id": experience_id, "situation": situation, "action": action}
+    if result is not None:
+        body["result"] = result
+    if wiki is not None:
+        body["wiki"] = wiki
+    return await _request("POST", "/experiences/upsert", body, virtual_user_id=virtual_user_id,
+                          base_url=base_url, api_key=api_key)
+
+
 async def memory_ingest(
     *,
     content,

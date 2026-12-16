@@ -41,6 +41,7 @@ def upgrade_execution(execution):
             "provisional": result["provisional"],
             "published": result.get("published", result.get("activated", False)),
             **({"score": result["score"]} if "score" in result else {}),
+            **({"wiki_decision": result["wiki_decision"]} if "wiki_decision" in result else {}),
         }
     for key, child_id in execution.pop("answer_children", {}).items():
         if key in execution["answers"]:

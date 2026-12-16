@@ -22,7 +22,9 @@ from .model_headers import (
     credential_scope_id,
     normalize_request_headers,
 )
-from .models import ClarificationMode, Contract, InvalidState, NotFound, RecipeReference, validate_task_input_text
+from .models import (
+    ClarificationMode, Contract, ExperienceMode, InvalidState, NotFound, RecipeReference, validate_task_input_text,
+)
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -146,6 +148,7 @@ class RSIClient:
         )
         self._upload_headers = normalize_request_headers(settings.headers)
         self._rsi_base_url = settings.rsi_base_url or region_gateway
+        self._memory_region = region
         self._queue = QueueClient(
             data_dir=data_dir,
             config={
@@ -189,6 +192,7 @@ class RSIClient:
         )
         return {
             **{field: execution[field] for field in fields},
+            **({"experience_mode": "wiki"} if execution.get("policy", {}).get("experience_mode") == "wiki" else {}),
             "clarification_mode": execution.get("policy", {}).get("clarification_mode", "required"),
             "name": execution.get("name") or "首次学习",
             "progress_percent": execution["progress_percent"],
@@ -204,9 +208,11 @@ class RSIClient:
     def execution_create(
         self, *, evidence, idempotency_key, recipe_reference=None,
         clarification_mode: ClarificationMode = "required",
+        experience_mode: ExperienceMode = "off",
     ):
         submission_id = _TEXT.validate_python(idempotency_key)
         clarification_mode = _CLARIFICATION_MODE.validate_python(clarification_mode)
+        experience_mode = TypeAdapter(ExperienceMode).validate_python(experience_mode)
         validated = ExecutionCreateEvidence.model_validate(evidence)
         submission = validated.model_dump(exclude={"input_text"})
         base = None
@@ -225,6 +231,8 @@ class RSIClient:
             base=base,
             resolve_base=self._resolve_recipe_base,
             clarification_mode=clarification_mode,
+            experience_mode=experience_mode,
+            memory_region=self._memory_region,
         )
         return self._present_execution(execution)
 

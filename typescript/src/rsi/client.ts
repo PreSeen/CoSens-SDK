@@ -54,6 +54,8 @@ import {
 } from './models.js';
 
 type EvidenceExecutionCreate = {
+  experience_mode?: 'wiki';
+  memory_region?: Execution['memory_region'];
   evidence: MaterialManifest;
   input_text?: string;
   confirmation_ref: string;
@@ -280,6 +282,8 @@ export class RSIClient {
       answers?: Record<string, ExecutionAnswer>;
       name?: string;
       test_request?: Execution['test_request'];
+      memory_region?: Execution['memory_region'];
+      publication_base_version_id?: string | null;
       recipe_id?: string | null;
       input_revision?: number;
     },
@@ -311,6 +315,12 @@ export class RSIClient {
         'invalid_state',
         'continue active execution with execution_append_evidence',
       );
+    if (request.policy.experience_mode === 'wiki' && request.publication_base_version_id === undefined) {
+      // A clarification may build on an unpublished draft. Compare against the
+      // incumbent pinned at creation, even when the caller supplied only a Recipe ID.
+      const active = request.recipe_id ? this.store.get<Recipe>(request.recipe_id, 'recipe').active_version_id : null;
+      request = { ...request, publication_base_version_id: request.base_recipe_version_id ?? active ?? null };
+    }
     return this.store.insert<Execution>('execution', {
       ...request,
       base_execution_id: request.base_execution_id ?? null,
@@ -340,6 +350,7 @@ export class RSIClient {
       policy: PolicySchema.parse(input.policy),
       material_ids: [...new Set(input.material_ids)],
     };
+    if (request.policy.experience_mode === 'off') delete request.policy.experience_mode;
     const obj = this.store.tx(() => {
       const prev = this.store.replay<{ id: string }>(
         'execution_create',
@@ -449,7 +460,9 @@ export class RSIClient {
           recipe_id: selected?.recipe.id ?? this.store.createRecipe().id,
           base_recipe_version_id: selected?.versionId,
           name: selected?.recipe.name,
+          memory_region: request.memory_region,
           policy: {
+            ...(request.experience_mode ? { experience_mode: request.experience_mode } : {}),
             artifact_confirmed: true,
             confirmation_ref,
             test_task: {
@@ -566,8 +579,10 @@ export class RSIClient {
       const execution = this.execution_insert({
         material_ids,
         policy,
+        memory_region: parent.memory_region,
         base_execution_id: parent.id,
         base_recipe_version_id: root.base_recipe_version_id,
+        publication_base_version_id: root.publication_base_version_id,
         recipe_id: parent.recipe_id,
         name: this.store.executionRecipeName(parent),
         input_revision: Math.max(parent.input_revision, ...Object.values(parent.answers).map(({ question_revision }) => question_revision)) + 1,
@@ -788,6 +803,8 @@ export class RSIClient {
           {
             material_ids: parent.material_ids,
             policy: parent.policy,
+            memory_region: parent.memory_region,
+            publication_base_version_id: parent.publication_base_version_id,
             base_execution_id: id,
             recipe_id: parent.recipe_id,
             base_recipe_version_id:

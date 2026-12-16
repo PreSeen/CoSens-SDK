@@ -1,3 +1,4 @@
+import { WikiProposalSchema, wikiGuidance } from './experience.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -304,13 +305,14 @@ export class ChatRuntime implements Runtime {
       stage === 'analysis' && !context.recipe_name
         ? ' Read the task context and propose recipe_name, a short standalone title for the reusable capability in the language of the task. Leave out one-off dates, identifiers and learning filenames.'
         : '';
+    const wiki = stage === 'generation' && context.experience_wiki !== undefined;
     const stageGuidance: Partial<Record<keyof typeof stages, string>> = {
       analysis: ' Treat tools and languages used in past work as implementation choices. Express required outcomes and checks in the Rubric. Require a particular tool or language only when the task explicitly requires it.'
         + ' Identify the primary language of the user’s current task instructions. Read the catalog entry described as Current user request if available. Otherwise read the substantive user messages in the current conversation or the user request in the plain-text context.'
         + ' Ignore short confirmations, assistant replies, quoted material, attachments and the requested language of an output document. Use English if the task language is unclear.'
         + ' Record the language as a BCP 47 tag in task_presentation.language. Write each clarification question, option label and provisional assumption in that language using plain words. Preserve identifiers the user needs.'
         + ' In task_presentation supply short standalone explanations in the same language. missing_task says there was not enough information to repeat the task, no_output says the Recipe produced no files to check, and interrupted says the check could not be finished. Avoid guessing the cause.',
-      generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.',
+      generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + (wiki ? wikiGuidance : ''),
       execution: ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
       assessment: ' When a criterion requires an operation to actually run, verify it from observed tool results and outputs in the executor trace. Credit a fallback method when its observed results meet the criterion. A skipped operation still applies if the requirement calls for it in this run. Score an observed failure of an applicable requirement as a failure and set verifiable=false when the required execution cannot be verified. A saved script or a model-authored claim does not establish execution.'
         + ' Write reason in context.task_language when present, otherwise in the language of the original task in the permitted inputs, or English if unclear. In one or two short, plain sentences, explain what the run produced and the most important requirement it missed or could not verify.'
@@ -329,7 +331,7 @@ export class ChatRuntime implements Runtime {
     ];
     const schema = naming
       ? NamedAnalysisSchema.meta({ title: 'Analysis' })
-      : spec.schema;
+      : wiki ? WikiProposalSchema : spec.schema;
     const finalName = schema?.meta()?.title;
     const definitions = tools.map((tool) => tool.definition);
     const byName = new Map(tools.map((tool) => [tool.definition.name, tool]));

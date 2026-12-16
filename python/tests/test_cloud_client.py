@@ -117,7 +117,8 @@ def test_cloud_regions_override_environment_and_reject_old_gateway_option(tmp_pa
 
 @pytest.mark.parametrize("input_text", [None, "  按区域汇总。\n输出 weekly.csv。\n"])
 @pytest.mark.parametrize("mode", ["required", "unattended"])
-def test_create_uploads_only_declared_evidence(tmp_path, input_text, mode):
+@pytest.mark.parametrize("experience", ["off", "wiki"])
+def test_create_uploads_only_declared_evidence(tmp_path, input_text, mode, experience):
     (tmp_path / "context.txt").write_text("[user] weekly report")
     (tmp_path / "sales.csv").write_text("region,amount\n")
     (tmp_path / "chart.png").write_bytes(b"\x89PNG\x00\xff")
@@ -136,6 +137,7 @@ def test_create_uploads_only_declared_evidence(tmp_path, input_text, mode):
         },
         idempotency_key="delivery-1",
         clarification_mode=mode,
+        experience_mode=experience,
         recipe_reference={"path": str(tmp_path / "RECIPE.md"), "recipe_id": "recipe_1"},
     )
     request = seen[0]
@@ -144,6 +146,7 @@ def test_create_uploads_only_declared_evidence(tmp_path, input_text, mode):
     assert request["headers"]["user-agent"].startswith("cosens-sdk-python/")
     body = request["body"]
     assert body["idempotency_key"] == "delivery-1"
+    assert body.get("experience_mode") == ("wiki" if experience == "wiki" else None)
     assert body.get("clarification_mode") == ("unattended" if mode == "unattended" else None)
     assert body["context"] == {"name": "context.txt", "content": "[user] weekly report", "encoding": "utf-8"}
     expected_names = ["sales.csv", "chart.png", "RECIPE.md"]

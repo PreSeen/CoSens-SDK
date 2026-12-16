@@ -58,7 +58,7 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 
 | 方法 | 必填参数 | 选填参数 | 返回与用途 |
 | --- | --- | --- | --- |
-| `execution_create` | `evidence`（对象）、`idempotency_key`（非空字符串） | `recipe_reference`（对象），参数见下表。 | 排队创建 Execution，返回执行的 `id` 和关联的 `recipe_id`。 |
+| `execution_create` | `evidence`（对象）、`idempotency_key`（非空字符串） | `recipe_reference`（对象）、`experience_mode`（默认 `"off"`）。 | 排队创建 Execution，返回执行的 `id` 和关联的 `recipe_id`。 |
 | `execution_get` | `execution_id`（字符串） | 无 | 读取名称、阶段、进度、问题、测试结果和错误。 |
 | `execution_list` | 无 | `query`，提供时须含 `execution_ids: string[]`（Python 为 `list[str]`）。 | 返回 Execution 列表。 |
 | `task_list` | 无 | 无 | 本地模式。每个任务返回一条卡片摘要，包含当前执行的状态、进度和待答问题数量。 |
@@ -74,6 +74,16 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | `recipe_get` | `recipe_id`（字符串） | `version`（`"active"`、`"latest"` 或版本 ID，默认 `"active"`） | 返回 Recipe 和 `selected_version`。 |
 | `recipe_test` | `execution_id`、`recipe_id`、`version_id`、`rubrics_version_id`（均为字符串） | 无 | 在活动 Execution 内安排指定版本测试。 |
 | `recipe_version_set_archived` | `recipe_id`、`version_id`（字符串）、`archived`（布尔值） | 无 | `true` 归档版本，`false` 恢复最近发布的版本。返回两个 ID 和归档状态。 |
+
+### 用 ExpWiki 更新 Recipe
+
+交付确认后，在 `execution_create` 传 `experience_mode="wiki"`（TS 用 `experience_mode: "wiki"`）。默认关闭。云端由 Worker 使用本次调用者的授权访问 Memory。本地模式使用 `COSENS_API_KEY`，按创建任务时的 `region` 访问 Memory，省略区域时使用 US。开启前确认当前账号和区域适合保存本次学习的经验。
+
+SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合当前学习材料提取最多 6 条有证据的模式，并生成最多 4 条条件规则。执行器只接收编译后的 Recipe、评分要求和获准回放的输入。经验 ID、证据引用和历史评价留在学习侧。
+
+首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。未胜出时最多再试一次，移除置信度最低的末条规则，同时保留其他内容。必评项不可验证时停止发布。Wiki 学习每轮最多回放三次，额外回放会消耗模型调用。
+
+查看 `result.wiki_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。Memory 按事件去重，写入时检查经验版本。冲突或访问失败会中止发布。显式调用 `recipe_test` 不触发经验读写。
 
 ### `execution_create()` 的材料参数
 

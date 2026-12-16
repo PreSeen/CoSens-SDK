@@ -3,6 +3,7 @@ import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
   EvidenceCreatedAtSchema,
+  ExperienceModeSchema,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -65,6 +66,7 @@ const executionCreate = z.strictObject({
   evidence: createEvidence.extend({ input_text: TaskInputTextSchema.optional() }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
+  experience_mode: ExperienceModeSchema.optional(),
   clarification_mode: z.enum(['required', 'unattended']).optional(),
 });
 const localExecutionCreate = executionCreate.extend({
@@ -116,6 +118,7 @@ export type Execution = Pick<
   | 'updated_at'
 > & {
   name: string;
+  experience_mode?: z.input<typeof ExperienceModeSchema>;
   clarification_mode?: 'required' | 'unattended';
   evidence: Pick<
     EvidenceFile,
@@ -163,6 +166,7 @@ export class RSIClient {
   readonly #queue!: QueueClient;
   readonly #cloud?: CloudClient;
   readonly #uploadHeaders?: Headers;
+  readonly #memoryRegion?: CloudOptions['region'];
   readonly #rsiBaseUrl?: string;
   readonly data_dir: string | null;
   readonly mode: 'cloud' | 'local';
@@ -179,6 +183,7 @@ export class RSIClient {
     const hasModel = 'model_id' in options || 'api_key' in options || 'base_url' in options;
     const connection = hasModel ? localExecutionOptions.parse(options) : undefined;
     const { data_dir, config: settings, region: regionalBaseUrl } = connection ?? localReadOptions.parse(options);
+    this.#memoryRegion = options.region;
     this.#rsiBaseUrl = settings?.rsi_base_url ?? regionalBaseUrl;
     try {
       this.#uploadHeaders = new Headers(settings?.headers);
@@ -246,6 +251,7 @@ export class RSIClient {
       base_execution_id,
       status,
       stage,
+      ...(execution.policy?.experience_mode === 'wiki' ? { experience_mode: 'wiki' } : {}),
       progress_percent: execution.progress_percent,
       input_revision,
       evidence: this.#queue
@@ -276,6 +282,7 @@ export class RSIClient {
       evidence: { context_path, files, input_text },
       idempotency_key,
       recipe_reference,
+      experience_mode,
     } = localExecutionCreate.parse(request);
     const recipeId = recipe_reference?.recipe_id;
     const execution = await this.#queue.execution_create_with_evidence({
@@ -288,6 +295,7 @@ export class RSIClient {
       input_text,
       idempotency_key,
       confirmation_ref: idempotency_key,
+      ...(experience_mode === 'wiki' ? { experience_mode, memory_region: this.#memoryRegion } : {}),
       base: recipeId ? { kind: 'recipe', id: recipeId, version_id: recipe_reference?.recipe_version_id } : null,
     }, this.#uploadHeaders, this.#rsiBaseUrl);
     return {
