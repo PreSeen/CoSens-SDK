@@ -22,7 +22,7 @@ let packed: string[] | undefined;
  */
 function packedFiles(): string[] {
   if (packed) return packed;
-  const copy = mkdtempSync(join(tmpdir(), 'cosens-sdk-pack-'));
+  const copy = mkdtempSync(join(tmpdir(), 'cosens-pack-'));
   try {
     cpSync(root, copy, {
       recursive: true,
@@ -87,12 +87,12 @@ test('the package loads with import and with require', () => {
     ) as string[];
   const esm = names(
     'module',
-    `import * as sdk from 'cosens-sdk'; import * as rsi from 'cosens-sdk/rsi'; import * as memory from 'cosens-sdk/memory';
+    `import * as sdk from 'cosens'; import * as rsi from 'cosens/rsi'; import * as memory from 'cosens/memory';
      console.log(JSON.stringify([...Object.keys(sdk), ...Object.keys(rsi).map((k) => 'rsi.' + k), ...Object.keys(memory).map((k) => 'memory.' + k)].sort()));`,
   );
   const cjs = names(
     'commonjs',
-    `const sdk = require('cosens-sdk'), rsi = require('cosens-sdk/rsi'), memory = require('cosens-sdk/memory');
+    `const sdk = require('cosens'), rsi = require('cosens/rsi'), memory = require('cosens/memory');
      const keys = (m) => Object.keys(m).filter((k) => k !== '__esModule' && k !== 'module.exports');
      console.log(JSON.stringify([...keys(sdk), ...keys(rsi).map((k) => 'rsi.' + k), ...keys(memory).map((k) => 'memory.' + k)].sort()));`,
   );

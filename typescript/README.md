@@ -3,15 +3,15 @@
 Use Node.js 22.12 or later. Install the SDK from npm in your Agent project.
 
 ```sh
-npm install cosens-sdk
+npm install cosens
 ```
 
-The package is an ES module. CommonJS code can load it with `require('cosens-sdk/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens-sdk` (everything), `cosens-sdk/rsi` and `cosens-sdk/memory`.
+The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
-import { RSIClient } from 'cosens-sdk/rsi';
+import { RSIClient } from 'cosens/rsi';
 
 const cloud = new RSIClient({ mode: 'cloud', region: 'CN' });
 const run = await cloud.execution_create({
@@ -29,7 +29,7 @@ To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the 
 For Recipe uploads and downloads of missing published Recipes, local clients select the gateway from `config.rsi_base_url`, the top-level `region` (`CN`, `CN-dev`, `US`, or `US-dev`), or `COSENS_RSI_BASE_URL`, in that order. Use `config.headers` for gateway authentication. Local reads and updates with a cached Recipe require no gateway address. Use `recipe_reference.recipe_version_id` to pin the baseline of an update. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
 
 ```ts
-import { RSIClient } from 'cosens-sdk/rsi';
+import { RSIClient } from 'cosens/rsi';
 
 const rsi = new RSIClient({
   data_dir: './rsi-data',
