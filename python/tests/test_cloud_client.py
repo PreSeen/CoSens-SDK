@@ -497,3 +497,17 @@ def test_cloud_create_carries_only_declared_source_episodes(tmp_path):
         with pytest.raises(ValueError):
             client.execution_create(evidence={**evidence, "episode_uuids": invalid}, idempotency_key="other")
     assert len(seen) == 1
+
+
+def test_cloud_forwards_verified_json_artifact(tmp_path):
+    context = tmp_path / "context.md"
+    context.write_text("Report")
+    artifact = tmp_path / "confirmed.json"
+    artifact.write_text('{"ids": []}')
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", transport=transport)
+    client.execution_create(evidence={"context_path": str(context), "files": [
+        {"role": "artifact", "path": str(artifact), "verify_json_as": "report.json"},
+    ]}, idempotency_key="json")
+    file, = seen[0]["body"]["files"]
+    assert file["verify_json_as"] == "report.json" and file["role"] == "artifact"

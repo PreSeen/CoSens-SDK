@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import tempfile
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -49,8 +51,66 @@ def authorized_test_files(files, task):
     return selected
 
 
+def verified_json(data):
+    """JSON with distinct object keys, exact decimals and no non-JSON constants."""
+    def object_pairs(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return obj
+
+    def invalid_number(_):
+        raise ValueError("non-finite JSON number")
+
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=object_pairs,
+                          parse_constant=invalid_number, parse_float=Decimal)
+    except (ValueError, RecursionError, ArithmeticError):
+        raise ValueError("Expected valid UTF-8 JSON with unique keys") from None
+
+
+def _same_json(expected, actual):
+    # Avoid Python's True == 1, and preserve integer-only fields such as cents.
+    if type(expected) is not type(actual):
+        return False
+    if isinstance(expected, dict):
+        return expected.keys() == actual.keys() and all(
+            _same_json(v, actual[k]) for k, v in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(expected) == len(actual) and all(_same_json(a, b) for a, b in zip(expected, actual))
+    return expected == actual
+
+
+def json_checks(files, artifacts):
+    # A corrected delivery in a later material replaces the previous reference for that path.
+    references = {f["verify_json_as"]: f for f in files if f.get("verify_json_as")}
+    outputs = {a["locator"]: a for a in artifacts}
+    checks = []
+    for path, ref in references.items():
+        data = Path(ref["snapshot"]).read_bytes()
+        if digest(data) != ref["sha256"]:
+            raise ValueError("reference snapshot integrity check failed")
+        expected = verified_json(data)
+        output = outputs.get("test/" + path)
+        passed = False
+        if output:
+            actual = Path(output["snapshot"]).read_bytes()
+            if digest(actual) != output["sha256"]:
+                raise ValueError("output changed during verification")
+            try:
+                passed = _same_json(expected, verified_json(actual))
+            except (ValueError, RecursionError):
+                passed = False
+        checks.append({"kind": "json_equals", "path": path, "passed": passed})
+    return checks
+
+
 def snapshot(root, manifest, config, *, input_bytes=None):
     manifest = MaterialManifest.model_validate(manifest)
+    targets = [f.verify_json_as for f in manifest.files if f.verify_json_as]
+    if len(set(targets)) != len(targets):
+        raise ValueError("duplicate verify_json_as output path")
     if input_bytes is not None and len(manifest.files) == 1000:
         raise ValueError("material bundle may contain at most 1000 attachments")
     material_id = uid("material")
@@ -63,7 +123,7 @@ def snapshot(root, manifest, config, *, input_bytes=None):
             "description": "Complete host context",
         }
     ] if manifest.context_path is not None else []
-    refs.extend(f.model_dump() for f in manifest.files)
+    refs.extend(f.model_dump(exclude_none=True) for f in manifest.files)
     if not refs and input_bytes is None:
         raise ValueError("material needs a context or files")
     files, total = [], 0
@@ -99,6 +159,8 @@ def snapshot(root, manifest, config, *, input_bytes=None):
                 continue
             with source.open("rb") as stream:
                 data = stream.read(config.max_file_bytes + 1)
+            if ref.get("verify_json_as"):
+                verified_json(data)
             write_attachment(file, data)
         if input_bytes is not None:
             target = directory / TASK_INPUT_FILENAME

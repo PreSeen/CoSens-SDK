@@ -402,3 +402,80 @@ def test_shared_rule_gain_does_not_verify_each_source_or_erase_past_success():
     assert event["experience_id"] != "old"
     assert event["pattern"]["outcome"] == "observed"
     assert event["pattern"]["attribution"][0]["verdict"] == "helpful"
+
+
+@pytest.mark.parametrize("output,passed", [
+    ('{"amount":42,"stale_event_ids":["evt_01","evt_02"]}', True),
+    ('{"amount":42,"stale_event_ids":["evt_01"]}', False),
+    ('{"amount":42,"stale_event_ids":["evt_02","evt_01"]}', False),
+    ('{"amount":"42","stale_event_ids":["evt_01","evt_02"]}', False),
+    ('{"amount":42,"amount":42,"stale_event_ids":["evt_01","evt_02"]}', False),
+    ("invalid", False),
+])
+def test_host_json_verification_overrides_perfect_model(client, tmp_path, events, output, passed):
+    reference = tmp_path / "confirmed.json"
+    reference.write_text('{"stale_event_ids": ["evt_01", "evt_02"], "amount": 42}')
+    context = tmp_path / "context.txt"
+    context.write_text("Calculate the result")
+    job = client.execution_create_with_evidence(
+        evidence={"context_path": str(context), "files": [
+            {"path": str(reference), "role": "artifact", "verify_json_as": "answer.txt"},
+        ]}, confirmation_ref="verified", idempotency_key="verified", base=None,
+    )
+    reference.write_text("{}")
+    runtime = LearningRuntime(output=output)
+    client.run_pending(runtime=runtime)
+    result = client.execution_get(job["id"])
+    assert result["status"] == "completed", result["error"]
+    assert result["result"]["published"] is passed
+    test = result["test_results"][0]
+    assert test["score"] == 1
+    assert test["checks"][0]["passed"] is passed
+    assert "evt_02" not in json.dumps(test["checks"])
+    assert all(not catalog for catalog in runtime.test_catalogs)
+    if not passed:
+        assert test["status"] == "failed" and "answer.txt" in test["reason"]
+
+
+def test_trial_budget_prioritizes_independent_failures_and_skips_unbeatable_base():
+    from cosens.rsi.experience import trial_indices
+    plan = dict(patterns=[dict(id=k, kind=kind+"_pattern") for k, kind in
+                          [("a", "success"), ("b", "failure"), ("c", "failure")]],
+                rules=[dict(id=str(i), when="ready", instruction=str(i), source_pattern_ids=ids)
+                       for i, ids in enumerate([["a", "b"], ["a"], ["b"], ["c"]])])
+    assert trial_indices(plan, "", None) == [2, 3]
+    assert trial_indices(plan, "- When ready: 2", None) == [3, 1]
+    assert trial_indices(plan, "", {"score": 1, "status": "passed"}) == []
+
+
+@pytest.mark.parametrize("role,target,content", [
+    ("artifact", "../escape", "{}"), ("artifact", "/root", "{}"), ("artifact", "a//b", "{}"),
+    ("input", "report.json", "{}"), ("artifact", "report.json", '{"a":1,"a":2}'),
+    ("artifact", "report.json", '{"number":NaN}'),
+])
+def test_bad_json_reference_is_rejected_at_submission(client, tmp_path, role, target, content):
+    path = tmp_path / "ref.json"
+    path.write_text(content)
+    with pytest.raises(ValueError):
+        client.material_create(manifest={"files": [
+            {"role": role, "path": str(path), "verify_json_as": target},
+        ]})
+
+
+def test_json_verification_preserves_types_precision_and_snapshot_integrity(tmp_path):
+    from cosens.rsi.materials import digest, json_checks
+    def file(name, text):
+        path = tmp_path / name
+        path.write_text(text)
+        return dict(snapshot=str(path), sha256=digest(path.read_bytes()), locator="test/" + name)
+    reference = dict(file("verified", '{"a":1,"b":9007199254740993,"c":1.20}'), verify_json_as="out")
+    assert not json_checks([reference], [])[0]["passed"]
+    for token in ("true", "1.0", "1e0"):
+        output = file("out", '{"a":'+token+',"b":9007199254740993,"c":1.2}')
+        assert not json_checks([reference], [output])[0]["passed"]
+    assert not json_checks([reference], [file("out", '{"a":1,"b":9007199254740992,"c":1.2}')])[0]["passed"]
+    output = file("out", '{"a":1,"b":9007199254740993,"c":12e-1}')
+    assert json_checks([reference], [output])[0]["passed"]
+    (tmp_path / "verified").write_text("{}")
+    with pytest.raises(ValueError, match="integrity"):
+        json_checks([reference], [output])

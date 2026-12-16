@@ -4,7 +4,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned
 
 ## Unreleased
 
-- Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare each changed rule against the full Recipe.
+- Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare up to two changed rules against the full Recipe. A passing incumbent at the score ceiling skips rule trials.
+- Hosts can set `verify_json_as` on a confirmed JSON artifact to require an exact structured match during replay.
 - Learning requires Memory's batch endpoint. Activation records pending feedback so a retry can deliver the same events without another model run or publication.
 
 ## Python 0.11.3

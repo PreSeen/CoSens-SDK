@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { RSIClient, memoryExperienceSearch, memoryExperienceUpsert } from '../src/index.js';
 import { RSIClient as WorkerClient } from '../src/rsi/client.js';
+import { digest, jsonChecks } from '../src/rsi/materials.js';
 import type { Runtime } from '../src/rsi/models.js';
 
 const content = { name: 'Order records', description: 'Preserve the order of records.', instructions: 'Copy the list.' };
@@ -227,7 +228,7 @@ test('explicit Recipe tests run without Memory retrieval or feedback', async (t)
   assert.deepEqual(calls, []);
 });
 
-test('Experience Learning keeps tied candidates unpublished and records neutral observations', async (t) => {
+test('A perfect incumbent keeps the tie without claiming unmeasured rule effects', async (t) => {
   const { runtime, run, calls, worker, base } = fixture(t);
   runtime.assess = async () => ({ verifiable: true, reason: 'Tie',
     scores: [{ criterion_id: 'order', score: 1, evidence: 'result.txt' }] });
@@ -238,7 +239,7 @@ test('Experience Learning keeps tied candidates unpublished and records neutral 
   assert.equal(calls.length, 2);
   assert.equal(calls[1].body.validate_only, false);
   assert.deepEqual(calls[1].body.items.map(({ pattern }: any) => [pattern.outcome, pattern.published, pattern.attribution[0].verdict]),
-    [['observed', false, 'neutral'], ['observed', false, 'neutral']]);
+    [['observed', false, 'inconclusive'], ['observed', false, 'inconclusive']]);
   assert.equal(worker.recipe_get(base.id).latest_version_id, result.recipe_version_id);
 });
 
@@ -349,6 +350,9 @@ test('the first rule can be removed and a reduced candidate can rescue a failed 
 
 test('unchanged rules skip trials and unproven observations cannot overwrite an addressed pattern', async (t) => {
   const { runtime, run, worker, base, runs, batches } = fixture(t);
+  // A non-perfect incumbent leaves room to improve, so only the unchanged rule skips a trial.
+  runtime.assess = async () => ({ verifiable: true, reason: 'Tie below the maximum',
+    scores: [{ criterion_id: 'order', score: 0.9, evidence: 'result.txt' }] });
   worker.store.tx(() => {
     const version = worker.store.append(base, { ...content, instructions: 'Copy the list.\n\n- When ordered: Verify position' });
     worker.store.publishRecipeVersion(base.id, version.id);
@@ -450,7 +454,7 @@ test('missing checkpoint after publication fails closed without regenerating or 
   assert.equal(batches.length, 2);
 });
 
-test('four independent trials keep shared sources and incomparable criterion sets unverified', async (t) => {
+test('two trials prioritize single sources and leave untested and incomparable rules unverified', async (t) => {
   const { runtime, run, worker, runs, batches } = fixture(t);
   const generate = runtime.generate;
   runtime.generate = async (...args) => {
@@ -468,7 +472,7 @@ test('four independent trials keep shared sources and incomparable criterion set
       { id: 'format', description: 'Format', source: 'agent_inference', required: false },
     ] } });
   runtime.assess = async () => {
-    const [order, format] = [[0.9, 1], [0.8, 0.8], [0.3, 0.7], [0.8, null], [1, 0.8], [0.9, 1]][runs.length - 1];
+    const [order, format] = [[0.9, 1], [0.8, 0.8], [0.8, null], [1, 0.8]][runs.length - 1];
     return { verifiable: true, reason: 'Rank', scores: [
       { criterion_id: 'order', score: order, evidence: 'result.txt' },
       { criterion_id: 'format', status: format === null ? 'unverified' : 'verified', score: format, evidence: 'result.txt' },
@@ -476,13 +480,14 @@ test('four independent trials keep shared sources and incomparable criterion set
   };
   const result = await run();
   assert.equal(result.result?.published, true);
-  assert.equal(runs.length, 6);
+  assert.equal(runs.length, 4);
+  assert.ok(runs.slice(2).every((text) => text.includes('Verify position') && text.includes('Verify spelling')));
   assert.equal(result.test_results.length, 2);
-  assert.equal(worker.execution_get(result.id).rule_trials?.length, 4);
+  assert.equal(worker.execution_get(result.id).rule_trials?.length, 2);
   const [first, second] = batches.at(-1)!.body.items.map((row: any) => row.pattern);
   assert.equal(first.outcome, 'observed');
   assert.equal(second.outcome, 'observed');
-  assert.deepEqual(second.attribution.map((row: any) => row.verdict), ['helpful', 'inconclusive', 'inconclusive', 'neutral']);
+  assert.deepEqual(second.attribution.map((row: any) => row.verdict), Array(4).fill('inconclusive'));
 });
 
 test('failed objective checks cannot turn an unverified required score into a comparable baseline', async (t) => {
@@ -504,4 +509,54 @@ test('failed objective checks cannot turn an unverified required score into a co
   assert.equal(result.result?.learning_decision, 'keep');
   assert.equal(runs.length, 2);
   assert.equal(batches.length, 0);
+});
+
+
+test('confirmed JSON gates perfect assessments without revealing the reference', async (t) => {
+  const { client, request, worker, runtime, runs } = fixture(t);
+  const path = join(worker.data_dir, 'confirmed.json');
+  writeFileSync(path, '{"stale":["a","missed"],"amount":42}');
+  const job = await client.execution_create({ ...request, evidence: { ...request.evidence,
+    files: [{ path, role: 'artifact', verify_json_as: 'result.json' }] } });
+  writeFileSync(path, '{}');
+  runtime.execute = async (context, files, workspace) => {
+    assert.equal(files.length, 0);
+    assert.doesNotMatch(JSON.stringify(context), /missed/);
+    const output = runs.length ? '{"amount":42, "stale":["a","missed"]}' : '{"stale":["a"],"amount":42}';
+    runs.push(output);
+    writeFileSync(join(workspace, 'result.json'), output);
+    return {};
+  };
+  runtime.assess = async () => ({ verifiable: true, reason: 'Perfect', scores: [
+    { criterion_id: 'order', score: 1, evidence: 'result.json' },
+  ] });
+  await worker.run_pending({runtime});
+  const result = await client.execution_get(job.id);
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.deepEqual(result.test_results.map((r) => [r.status,r.checks[0].passed]), [['failed',false],['passed',true]]);
+  assert.equal(result.result?.published, false);
+  assert.equal(runs.length, 2);
+  assert.doesNotMatch(JSON.stringify(result.test_results[0].checks), /missed/);
+});
+
+
+test('JSON reference comparison preserves precision, integer fields, unique keys and snapshots', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'confirmed-'));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  function file(name: string, text: string) {
+    const path = join(root, name);
+    writeFileSync(path, text);
+    return { path, snapshot: path, locator: 'test/' + name, role: 'artifact', description: '',
+      size: text.length, sha256: digest(Buffer.from(text)) };
+  }
+  const ref = { ...file('ref', '{"a":1,"b":9007199254740993,"c":1.20}'), verify_json_as: 'out' };
+  const passed = (text: string) => jsonChecks([ref], [file('out', text)])[0].passed;
+  assert.equal(jsonChecks([ref], [])[0].passed, false);
+  for (const token of ['true', '1.0', '1e0', '1,"a":1']) {
+    assert.equal(passed('{"a":' + token + ',"b":9007199254740993,"c":1.20}'), false);
+  }
+  assert.equal(passed('{"a":1,"b":9007199254740992,"c":1.20}'), false);
+  assert.equal(passed('{"a":1,"b":9007199254740993,"c":12e-1}'), true);
+  writeFileSync(ref.path, '{}');
+  assert.throws(() => passed('{}'), /integrity/);
 });

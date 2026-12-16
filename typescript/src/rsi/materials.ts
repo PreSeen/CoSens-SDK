@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -71,6 +72,72 @@ export function authorizedTestFiles(
   return selected;
 }
 
+// JSON.parse keeps the last repeated key. Count member separators outside
+// strings so a duplicate in either document cannot silently pass.
+function verifiedJson(data: Uint8Array): unknown {
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+  let keys = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') keys++;
+  }
+  const value = JSON.parse(text, (_key: string, v: unknown, ctx?: { source: string }) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)) keys -= Object.keys(v).length;
+    // Node 22+ provides the original number token. Keep large integers exact
+    // and distinguish integer fields from decimal or exponential notation.
+    if (typeof v === 'number') {
+      const raw = ctx!.source;
+      if (!/[.eE]/.test(raw)) return BigInt(raw);
+      return new DecimalToken(raw);
+    }
+    return v;
+  });
+  if (keys !== 0) throw new SyntaxError('Duplicate JSON key');
+  return value;
+}
+
+class DecimalToken {
+  readonly digits: string;
+  readonly exponent: bigint;
+  constructor(raw: string) {
+    const [mantissa, power = '0'] = raw.split(/[eE]/);
+    const [whole, fraction = ''] = mantissa.split('.');
+    const digits = (whole.replace('-', '') + fraction).replace(/^0+/, '');
+    if (power.length > 22) throw new SyntaxError('Invalid decimal exponent');
+    let end = digits.length;
+    while (end && digits[end - 1] === '0') end--;
+    const significant = digits.slice(0, end);
+    this.digits = (digits && whole.startsWith('-') ? '-' : '') + significant;
+    this.exponent = digits ? BigInt(power) + BigInt(digits.length - significant.length - fraction.length) : 0n;
+  }
+}
+
+function checkedBytes(file: EvidenceFile) {
+  const bytes = readFileSync(file.snapshot);
+  if (digest(bytes) !== file.sha256) fail('invalid_argument', 'evidence snapshot integrity check failed');
+  return bytes;
+}
+
+export function jsonChecks(files: EvidenceFile[], artifacts: EvidenceFile[]) {
+  const refs = new Map<string, EvidenceFile>();
+  for (const f of files) if (f.verify_json_as) refs.set(f.verify_json_as, f);
+  return [...refs].map(([path, ref]) => {
+    const expected = verifiedJson(checkedBytes(ref));
+    const output = artifacts.find((f) => f.locator === 'test/' + path);
+    let passed = false;
+    if (output) {
+      const bytes = checkedBytes(output);
+      try {
+        passed = isDeepStrictEqual(expected, verifiedJson(bytes));
+      } catch (error) {
+        if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError)) throw error;
+      }
+    }
+    return { kind: 'json_equals' as const, path, passed };
+  });
+}
+
 export function snapshot(
   root: string,
   input: MaterialManifest,
@@ -78,6 +145,8 @@ export function snapshot(
   inputText?: Uint8Array,
 ) {
   const manifest = ManifestSchema.parse(input);
+  const targets = manifest.files.flatMap((f) => f.verify_json_as ? [f.verify_json_as] : []);
+  if (new Set(targets).size !== targets.length) fail('invalid_argument', 'duplicate verify_json_as output path');
   if (inputText && manifest.files.length === 1000)
     fail('invalid_argument', 'material bundle may contain at most 1000 attachments');
   const id = uid('material');
@@ -121,7 +190,15 @@ export function snapshot(
           'invalid_argument',
           'material must be a regular file within max_file_bytes',
         );
-      writeAttachment(file, readFileSync(path));
+      const bytes = readFileSync(path);
+      if (ref.verify_json_as) {
+        try {
+          verifiedJson(bytes);
+        } catch {
+          fail('invalid_argument', 'Expected valid UTF-8 JSON with unique keys');
+        }
+      }
+      writeAttachment(file, bytes);
     }
     if (inputText) {
       const path = join(directory, TASK_INPUT_FILENAME);

@@ -1,6 +1,6 @@
 import { compactAnalysis } from './execution-data.js';
 import {
-  improves, parseProposal, recallExperiences, renderProposal, renderRule, sendEvents, experienceEvents, type LearningDraft,
+  improves, parseProposal, recallExperiences, renderProposal, trialIndices, sendEvents, experienceEvents, type LearningDraft,
 } from './experience.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
@@ -12,6 +12,7 @@ import type { RSIClient } from './client.js';
 import {
   atomic_json,
   authorizedTestFiles,
+  jsonChecks,
   currentFiles,
   digest,
   inside,
@@ -493,8 +494,7 @@ export class Engine {
     const trials = new Map<string, TestResult>();
     const wins = improves(full, base);
     let selected = full;
-    for (const [index, rule] of draft.proposal.rules.entries()) {
-      if (existing.has(renderRule(rule))) continue;
+    for (const { index, rule } of trialIndices(draft.proposal, existing, base)) {
       const version_id = trialId(original.id, index);
       const trial = (await this.test({ ...state, candidate: { ...candidate, version_id } }, { original, index })).test;
       trials.set(rule.id, trial);
@@ -676,7 +676,9 @@ export class Engine {
           'Actual Recipe test output',
         ),
       );
+    const references = task.replay_current_case ? jsonChecks(this.evidence(execution), result.artifacts) : [];
     if (!result.artifacts.length) {
+      result.checks = references;
       result.reason = state.analysis?.task_presentation?.no_output
         ?? 'The Recipe produced no files we could check.';
       return;
@@ -706,6 +708,7 @@ export class Engine {
       }
       return { ...check, passed };
     });
+    result.checks.push(...references);
     const files = [...result.artifacts, ...inputs];
     if (existsSync(trace))
       files.push(
@@ -755,7 +758,10 @@ export class Engine {
     if (!evaluated) return;
     const { assessment, scores } = evaluated.value;
     result.evaluator_trace_path = judgeTrace;
-    result.reason = assessment.reason;
+    const mismatches = result.checks.filter((c) => c.kind === 'json_equals' && !c.passed);
+    result.reason = mismatches.length
+      ? 'JSON differs from the confirmed delivery: ' + mismatches.map((c) => c.path).join(', ')
+      : assessment.reason;
     result.scores = assessment.scores;
     if (assessment.verifiable) {
       const verifiedScores = [...scores.values()].filter(

@@ -105,7 +105,7 @@ export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, 
 type EvidenceInput = {
   context_path?: string;
   created_at?: string;
-  files: { path: string; role: string }[];
+  files: { path: string; role: string; verify_json_as?: string }[];
 };
 
 type Upload = {
@@ -118,7 +118,7 @@ type Upload = {
 
 async function upload(
   path: string,
-  extra: { role?: string; recipe_id?: string } = {},
+  extra: { role?: string; recipe_id?: string; verify_json_as?: string } = {},
 ): Promise<Upload> {
   const data = await readFile(path);
   let content: string;
@@ -157,7 +157,7 @@ async function evidenceBody(
       throw new TypeError(
         'supply the Recipe using execution_create.recipe_reference',
       );
-    files.push(await upload(file.path, { role: file.role }));
+    files.push(await upload(file.path, { role: file.role, verify_json_as: file.verify_json_as }));
   }
   if (reference) {
     const { path, recipe_id } = reference;

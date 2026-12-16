@@ -520,6 +520,7 @@ export class RSIClient {
               return (
                 file.path === incoming.path &&
                 file.role === incoming.role &&
+                file.verify_json_as === incoming.verify_json_as &&
                 file.sha256 === incoming.sha256
               );
             })

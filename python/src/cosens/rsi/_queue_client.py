@@ -504,10 +504,10 @@ class RSIClient:
                 return execution, False
             if latest_context(data["files"]) is None:
                 # A context change is always new; otherwise skip files that are already attached.
-                incoming = [(file["path"], file["role"], file["sha256"]) for file in data["files"]]
+                incoming = [(file["path"], file["role"], file["sha256"], file.get("verify_json_as")) for file in data["files"]]
                 if any(
                     incoming == [
-                        (file["path"], file["role"], file["sha256"])
+                        (file["path"], file["role"], file["sha256"], file.get("verify_json_as"))
                         for file in files
                         if file["role"] != "context"
                     ]

@@ -13,6 +13,7 @@ from .materials import (
     authorized_test_files,
     current_files,
     digest,
+    json_checks,
     read_snapshot,
 )
 from .models import (
@@ -541,13 +542,16 @@ class Engine:
                 trace_path=str(attempt / "executor-trace.json"),
             )
 
+            reference_checks = json_checks(self.files(execution), artifacts) if task.get("replay_current_case") else []
             if not artifacts:
+                result["checks"] = reference_checks
                 result["reason"] = presentation.get("no_output") or (
                     "Recipe executor produced no verifiable output files"
                     if self.package_recipes else "The Recipe produced no files we could check."
                 )
             else:
                 checks = self.objective_checks(workspace, task["checks"])
+                checks.extend(reference_checks)
                 evaluator_files = artifacts + test_files
                 executor_trace = attempt / "executor-trace.json"
                 if executor_trace.is_file():
@@ -617,9 +621,11 @@ class Engine:
                             if c["required"] and c["id"] in verified_scores
                         )
                         result["status"] = "passed" if passed else "failed"
+                mismatches = [c["path"] for c in checks if c["kind"] == "json_equals" and not c["passed"]]
                 result.update(
                     scores=assessment["scores"],
-                    reason=assessment["reason"],
+                    reason=("JSON differs from the confirmed delivery: " + ", ".join(mismatches)
+                            if mismatches else assessment["reason"]),
                     evaluator_trace_path=str(attempt / "evaluator-trace.json"),
                 )
         return self._save_test_result(state, result, attempt)
@@ -705,10 +711,8 @@ class Engine:
         trials = {}
         selected = full
         rescue = None
-        for index, rule in enumerate(plan["rules"]):
-            line = experience.render("", [rule]).strip()
-            if line in existing.splitlines():
-                continue
+        for index in experience.trial_indices(plan, existing, base):
+            rule = plan["rules"][index]
             remaining = plan["rules"][:index] + plan["rules"][index + 1:]
             key = f"ablation:{version['id']}:{index}"
             trial = {

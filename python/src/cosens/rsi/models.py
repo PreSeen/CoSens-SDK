@@ -104,7 +104,22 @@ class LocalConfig(Contract):
         return value
 
 
-class FileRef(Contract):
+class ReplayReference(Contract):
+    verify_json_as: str | None = Field(default=None, min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def check_target(self):
+        target = self.verify_json_as
+        if target is not None:
+            if self.role != "artifact":
+                raise ValueError("verify_json_as requires a confirmed artifact")
+            if (any(part in {"", ".", ".."} for part in target.split("/"))
+                    or any(c in target for c in ("\\", ":", "\0"))):
+                raise ValueError("verify_json_as must be a relative output path")
+        return self
+
+
+class FileRef(ReplayReference):
     path: str
     role: Literal["input", "artifact", "reference", "feedback", "recipe"] = "input"
     description: str = ""

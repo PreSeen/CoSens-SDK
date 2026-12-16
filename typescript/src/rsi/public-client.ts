@@ -4,6 +4,7 @@ import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions
 import {
   EvidenceCreatedAtSchema,
   EpisodeUUIDsSchema,
+  JsonTargetSchema,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -49,6 +50,7 @@ const versionArchive = z.strictObject({
 const evidenceFile = z.strictObject({
   path: text,
   role: z.enum(['input', 'artifact', 'reference', 'feedback']),
+  verify_json_as: JsonTargetSchema.optional(),
 });
 const createEvidence = z.strictObject({
   context_path: text,

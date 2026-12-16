@@ -138,6 +138,21 @@ def render(instructions, rules):
     )
 
 
+def trial_indices(plan, existing, base):
+    """Spend at most two extra replays on changes that can affect the decision."""
+    if base and base["status"] == "passed" and base["score"] == 1:
+        return []  # A tie cannot replace the incumbent.
+    lines = set(existing.splitlines())
+    failures = {p["id"] for p in plan["patterns"] if p["kind"] == "failure_pattern"}
+    ranked = []
+    for index, rule in enumerate(plan["rules"]):
+        if render("", [rule]).strip() in lines:
+            continue
+        sources = rule["source_pattern_ids"]
+        ranked.append((len(sources) != 1, failures.isdisjoint(sources), index))
+    return [index for _, _, index in sorted(ranked)[:2]]
+
+
 def compile_plan(content, recalled, files, literals):
     patterns = content.pop("patterns")
     rules = content.pop("rules")

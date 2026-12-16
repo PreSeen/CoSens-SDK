@@ -118,6 +118,16 @@ export function renderProposal({ name, description, instructions, rules }: Propo
   return { name, description, instructions: lines.length ? instructions.trimEnd() + '\n\n' + lines.join('\n') : instructions };
 }
 
+export function trialIndices({ patterns, rules }: Proposal, existing: Set<string>, base?: TestResult) {
+  if (base?.status === 'passed' && base.score === 1) return [];
+  const failures = new Set(patterns.filter((p) => p.kind === 'failure_pattern').map((p) => p.id));
+  const priority = (ids: string[]) => (ids.length === 1 ? 0 : 2) + (ids.some((id) => failures.has(id)) ? 0 : 1);
+  return rules.map((rule, index) => ({ rule, index }))
+    .filter(({ rule }) => !existing.has(renderRule(rule)))
+    .sort((a, b) => priority(a.rule.source_pattern_ids) - priority(b.rule.source_pattern_ids))
+    .slice(0, 2);
+}
+
 export function improves(candidate: TestResult, base?: TestResult) {
   if (candidate.status !== 'passed' || candidate.score === null) return false;
   if (!base) return true;

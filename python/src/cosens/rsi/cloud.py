@@ -98,7 +98,10 @@ def _evidence(evidence, recipe_reference=None, *, append=False):
             raise ValueError("each evidence file needs path and role")
         if item["role"] == "recipe":
             raise ValueError("supply the Recipe using execution_create.recipe_reference")
-        files.append(_upload(item["path"], {"role": item["role"]}))
+        extra = {"role": item["role"]}
+        if "verify_json_as" in item:
+            extra["verify_json_as"] = item["verify_json_as"]
+        files.append(_upload(item["path"], extra))
     if reference is not None:
         extra = {"role": "recipe"}
         if reference.recipe_id is not None:
