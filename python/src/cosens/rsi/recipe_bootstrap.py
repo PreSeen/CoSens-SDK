@@ -14,7 +14,8 @@ from .recipe_identity import (
     require_unclaimed_upload_target, version_id_for,
 )
 from .recipe_package import (
-    ENTRYPOINT, assert_recipe_package_matches, read_published_recipe, stage_recipe_package_files,
+    ENTRYPOINT, assert_recipe_package_matches, check_install_paths, read_published_recipe,
+    stage_recipe_package_files,
 )
 
 def _recipe_or_none(store, conn, recipe_id):
@@ -44,11 +45,15 @@ def install_recipe_version_files(store, recipe, version_id, archive, *, staged=N
     else:
         directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if staged is not None:
-            staged.rename(directory)
+            package, files = staged
+            check_install_paths(directory, files)
+            package.rename(directory)
         else:
+            files = read(archive)
+            check_install_paths(directory, files)
             with TemporaryDirectory(dir=directory.parent) as temporary:
                 package = Path(temporary) / "version"
-                stage_recipe_package_files(package, read(archive))
+                stage_recipe_package_files(package, files)
                 package.rename(directory)
     return directory
 
@@ -113,6 +118,7 @@ def _install(store, recipe_id, version_id, archive, sha256, display, destination
     files = read_published_recipe(archive, display)
     with TemporaryDirectory(prefix="recipe-bootstrap-", dir=store.root) as temporary:
         staged = Path(temporary) / "version"
+        check_install_paths(staged, files)
         staged.mkdir(mode=0o700)
         for name, contents in files.items():
             target = staged / name
@@ -133,13 +139,13 @@ def _install(store, recipe_id, version_id, archive, sha256, display, destination
                 cached = journal_entry(conn, BOOTSTRAP, version_id) or journal_entry(conn, RECEIPT, version_id)
                 if existing["recipe_id"] != recipe_id or not cached or cached[0].get("zip_sha256") != sha256:
                     raise Conflict("cloud Recipe version conflicts with a local version")
-                install_recipe_version_files(store, recipe, version_id, archive, staged=staged, display=display)
+                install_recipe_version_files(store, recipe, version_id, archive, staged=(staged, files), display=display)
                 return _pinned(store, conn, recipe, version_id)
             require_unclaimed_upload_target(conn, recipe_id)
             if recipe is None:
                 recipe = store.insert(conn, "recipe", {"id": recipe_id, "name": content["name"], "active_version_id": None})
                 store.remember(conn, IDENTITY, recipe_id, destination, {})
-            install_recipe_version_files(store, recipe, version_id, archive, staged=staged, display=display)
+            install_recipe_version_files(store, recipe, version_id, archive, staged=(staged, files), display=display)
             store.append_version(
                 conn, recipe, content, recipe_markdown=markdown, version_id=version_id,
                 provenance={"source": "cloud", "package_sha256": sha256},

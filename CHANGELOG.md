@@ -2,6 +2,10 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.5 and TypeScript 0.10.6
+
+- On macOS the local Recipe installer checks the full UTF-8 paths in both staging and the final version directory. Paths that exceed the device limit now report how to shorten them before a version is installed. The ZIP path limit stays at 1,024 bytes on all platforms.
+
 ## Python 0.11.4 and TypeScript 0.10.5
 
 - Local RSI clients accept `config.max_input_file_bytes` for input and artifact files. The default is 4 MiB and the maximum is 20 MiB. The 32 MiB attachment budget and test output limits stay unchanged.

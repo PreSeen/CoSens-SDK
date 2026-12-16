@@ -710,10 +710,11 @@ function installedFiles(directory: string) {
 }
 
 async function bootstrapOriginal(
-  t: TestContext, archive: Uint8Array,
+  t: TestContext, source: Uint8Array | ((directory: string) => Uint8Array),
   run: (client: RSIClient, create: (key?: string) => Promise<Execution>) => Promise<void>, content?: unknown,
 ) {
   const data_dir = mkdtempSync(join(tmpdir(), 'rsi-cloud-original-'));
+  const archive = typeof source === 'function' ? source(realpathSync(data_dir)) : source;
   const context_path = join(data_dir, 'context.md');
   writeFileSync(context_path, 'Update the existing Recipe');
   setTestEnv(t, 'COSENS_RSI_BASE_URL', undefined);
@@ -849,18 +850,49 @@ test('a package that fits compressed is built as before', () => {
   assert.deepEqual([...methods], [8]);
 });
 
-const longest = {
-  ['a'.repeat(255)]: '1', ['é'.repeat(127)]: '2', [Array(32).fill('b').join('/')]: '3',
-  [[...Array(3).fill('c'.repeat(255)), 'd'.repeat(254), 'e'].join('/')]: '4',
-};
+function longResource(bytes: number) {
+  const parts = [];
+  while (bytes > 255) {
+    const length = Math.min(255, bytes - 2);
+    parts.push('c'.repeat(length));
+    bytes -= length + 1;
+  }
+  return [...parts, 'd'.repeat(bytes)].join('/');
+}
+
+function installBudget(root: string) {
+  const prefix = join(root, 'recipes', 'recipe_original', 'version_original') + '/';
+  return process.platform === 'darwin' ? 1023 - Buffer.byteLength(prefix) : 1024;
+}
 
 test('local execution installs the longest paths allowed', async (t) => {
-  await bootstrapOriginal(t, zipOf({ 'RECIPE.md': originalEntry, ...longest }), async (client, create) => {
+  const files: Record<string, string> = {
+    'RECIPE.md': originalEntry,
+    ['a'.repeat(255)]: '1', ['é'.repeat(127)]: '2', [Array(32).fill('b').join('/')]: '3',
+  };
+  await bootstrapOriginal(t, root => {
+    files[longResource(installBudget(root))] = '4';
+    return zipOf(files);
+  }, async (client, create) => {
     await create();
     const recipe = await client.recipe_get('recipe_original', 'version_original');
-    assert.deepEqual(installedFiles(join(client.data_dir, recipe.storage_path, 'version_original')),
-      { 'RECIPE.md': originalEntry, ...longest });
+    assert.deepEqual(installedFiles(join(client.data_dir, recipe.storage_path, 'version_original')), files);
   });
+});
+
+test('archive limit stays portable and overflowing the device path leaves no version', async t => {
+  const max = longResource(1024);
+  assert.ok(readPublishedRecipe(zipOf({ 'RECIPE.md': originalEntry, [max]: '4' })).has(max));
+  await bootstrapOriginal(t, root =>
+    zipOf({ 'RECIPE.md': originalEntry, [longResource(installBudget(root) + 1)]: '4' }),
+    async (client, create) => {
+      await assert.rejects(create(), (err: RSIError) =>
+        err.code === 'invalid_argument' && /path is too long/.test(err.message));
+      assert.deepEqual(await client.execution_list(), []);
+      assert.deepEqual(await client.recipe_list(), []);
+      assert.equal(readdirSync(client.data_dir!, { recursive: true }).some(name =>
+        String(name).includes('version_original') || String(name).includes('.r-')), false);
+    });
 });
 
 for (const [kind, [archive, expected]] of Object.entries(originals)) {
