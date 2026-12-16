@@ -137,6 +137,14 @@ run = client.execution_create(
 
 本地完整文本上下文随 `context_path` 创建快照，无固定单文件或批次大小上限。Agent 通过 `read_evidence(locator, offset?, limit?, query?)` 读取，每页最多 8192 字符。按 `next_offset` 继续读取，或用 `query` 从指定位置查找下一处精确匹配。在较长的工具调用历史中，旧页的正文会从发给模型的请求中移除，原始快照和读取轨迹可供追查。普通附件以及云端上传仍适用各自的大小限制。
 
+### 本地材料预检
+
+创建带模型配置的客户端时可传入 `config={"max_input_file_bytes": 20 * 1024 * 1024}`。这项设置只调整本地 `input`、`artifact` 的单文件上限，默认 4 MiB，最高 20 MiB。其他附件、单独输入的 `input_text` 和脚本输出保持原限制。每批附件合计最多 32 MiB、1,000 项，context 另计。已创建的任务在追加材料时沿用保存的配置。
+
+调用 `client.preflight_materials({"context_path": context_path, "files": files})` 可在提交前获取 `attachment_count`、`attachment_bytes`、`context_bytes` 和 `issues`。预检只读取文件元数据。更新 Recipe 时把已解析的基础版本以 `recipe` 角色放入预检清单一次。单独的 `input_text` 作为同名字段传入，按 UTF-8 字节计量。
+
+文件索引从 0 开始，有 context 时其索引为 0。数量超限或文件不可用会抛出 `MaterialError`。提交时重新检查，大小超限也会抛出该异常。可读取 `exc.issues` 显示具体限制。云端按编码后的 JSON 检查 10 MiB 上限，HTTP 422 返回的材料详情也会附在异常的 `issues` 字段上。
+
 ### Recipe 文件格式
 
 Recipe Markdown 使用 UTF-8，开头的 YAML 包含非空字符串 `name` 和 `description`，由两行 `---` 包围。模型生成的正文必须是非空 Markdown。`selected_version.content` 将正文放在 `instructions` 字段。示例文件如下。

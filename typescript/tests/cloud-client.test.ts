@@ -1617,3 +1617,13 @@ test('cloud rejects invalid evidence times before sending a request', async (t) 
     assert.equal(seen.length, 0);
   });
 });
+
+test('cloud material issues survive 422 responses', async () => {
+  const issues = [{ reason: 'file_too_large', name: 'pic.png', actual: 9, limit: 8 }];
+  await withService({
+    'GET /api/rsi/executions/rejected': [422, { error: { code: 'invalid_request', message: 'oversize', issues } }],
+  }, async () => {
+    const cloud = new CloudClient({ api_key: 'fixture' });
+    await assert.rejects(cloud.execution_get('rejected'), { status: 422, issues });
+  });
+});

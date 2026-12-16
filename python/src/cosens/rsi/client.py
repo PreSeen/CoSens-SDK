@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from . import task
+from .materials import preflight_materials, check_count
 from ._queue_client import RSIClient as QueueClient
 from .cloud import Region, _region_gateway
 from .model_headers import (
@@ -22,7 +23,10 @@ from .model_headers import (
     credential_scope_id,
     normalize_request_headers,
 )
-from .models import ClarificationMode, Contract, InvalidState, NotFound, RecipeReference, validate_task_input_text
+from .models import (
+    ClarificationMode, Contract, InputFileLimit, InvalidState, NotFound, RecipeReference,
+    validate_task_input_text,
+)
 
 Text = Annotated[str, StringConstraints(min_length=1)]
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -44,6 +48,7 @@ class LocalOptions(Contract):
     rsi_base_url: NonBlankText | None = None
     credential_scope: Text | None = None
     auto_start: StrictBool = True
+    max_input_file_bytes: InputFileLimit | None = None
     max_tokens: Positive | None = None
     timeout: Annotated[float, Field(gt=0, le=3600)] | None = None
 
@@ -51,6 +56,11 @@ class LocalOptions(Contract):
 class File(Contract):
     path: Text
     role: Literal["input", "artifact", "reference", "feedback"]
+
+
+def _check_file_count(evidence, extra=0):
+    if isinstance(evidence, dict) and isinstance(evidence.get("files"), list):
+        check_count(len(evidence["files"]) + extra)
 
 
 class ExecutionEvidence(Contract):
@@ -149,6 +159,7 @@ class RSIClient:
         self._queue = QueueClient(
             data_dir=data_dir,
             config={
+                "max_input_file_bytes": settings.max_input_file_bytes,
                 "model": {
                     "model": endpoint.model_id,
                     "base_url": endpoint.base_url,
@@ -201,12 +212,18 @@ class RSIClient:
             ],
         }
 
+    def preflight_materials(self, evidence):
+        """Inspect the final local manifest, including any resolved Recipe, without queuing work."""
+        return preflight_materials(evidence, self._queue.config)
+
     def execution_create(
         self, *, evidence, idempotency_key, recipe_reference=None,
         clarification_mode: ClarificationMode = "required",
     ):
         submission_id = _TEXT.validate_python(idempotency_key)
         clarification_mode = _CLARIFICATION_MODE.validate_python(clarification_mode)
+        extra = int(recipe_reference is not None) + int(isinstance(evidence, dict) and "input_text" in evidence)
+        _check_file_count(evidence, extra)
         validated = ExecutionCreateEvidence.model_validate(evidence)
         submission = validated.model_dump(exclude={"input_text"})
         base = None
@@ -267,6 +284,7 @@ class RSIClient:
 
     def task_restart(self, task_id: str, *, idempotency_key: str, evidence=None):
         """Start a fresh Execution in the same Task, carrying accepted answers and evidence."""
+        _check_file_count(evidence)
         return self._queue.task_restart(
             _TEXT.validate_python(task_id),
             idempotency_key=_TEXT.validate_python(idempotency_key),
@@ -274,6 +292,7 @@ class RSIClient:
         )
 
     def execution_append_evidence(self, execution_id, *, evidence):
+        _check_file_count(evidence)
         return self._present_execution(
             self._queue.execution_append_evidence(
                 execution_id, ExecutionEvidence.model_validate(evidence).model_dump()

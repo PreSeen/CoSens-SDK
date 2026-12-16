@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 
 TASK_INPUT_FILENAME = "task-input.txt"
 # Match the whitespace characters in the TypeScript SDK's JavaScript pattern.
@@ -84,7 +84,11 @@ class ModelConfig(Contract):
         return self
 
 
+InputFileLimit = Annotated[int, Field(strict=True, ge=1, le=20 * 1024 * 1024)]
+
+
 class LocalConfig(Contract):
+    max_input_file_bytes: InputFileLimit | None = None
     model: ModelConfig
     max_executions: int = Field(default=2, ge=1, le=32)
     max_model_requests: int = Field(default=2, ge=1, le=32)
@@ -92,6 +96,14 @@ class LocalConfig(Contract):
     max_file_bytes: int = Field(default=4 * 1024 * 1024, ge=1)
     max_bundle_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
     recursion_limit: int = Field(default=40, ge=4, le=500)
+
+    @model_serializer(mode="wrap")
+    def _persist_limits(self, handler):
+        # Keep the record shape of unconfigured clients readable by older workers.
+        result = handler(self)
+        if self.max_input_file_bytes is None:
+            result.pop("max_input_file_bytes", None)
+        return result
 
     @model_validator(mode="before")
     @classmethod

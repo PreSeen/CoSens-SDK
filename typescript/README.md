@@ -20,7 +20,7 @@ const run = await cloud.execution_create({
 });
 ```
 
-All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `region`, `timeout` in seconds (default 60), and `virtualUserId`. Service errors are `RSIError` with the service's `code` and the HTTP `status`.
+Execution methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `region`, `timeout` in seconds (default 60), and `virtualUserId`. Service errors are `RSIError` with the service's `code` and the HTTP `status`.
 
 Use `region: 'CN'` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region: 'US'` for `https://rsi.cosens.ai/api/rsi`, `region: 'CN-dev'` for `https://friday-memeory-dev.rosettalab.top/api/rsi`, or `region: 'US-dev'` for `https://rsi-dev.cosens.ai/api/rsi`. If you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway URL or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1` or `/v1`.
 
@@ -72,6 +72,16 @@ const run = await rsi.execution_create({
 ```
 
 On SDK 0.10.1, save the user request to a separate UTF-8 file and submit it in `evidence.files` with `role: 'input'` when creating the Execution.
+
+### Local evidence limits
+
+With a model configured, set `config: { max_input_file_bytes: 20 * 1024 * 1024 }` to allow local `input` and `artifact` files up to 20 MiB each. The default is 4 MiB. Other roles, UTF-8 `input_text` and script output keep their own limits. Each batch allows 1,000 attachments totaling 32 MiB. The local context is counted separately.
+
+Use the synchronous `rsi.preflight_materials({ context_path, files })` before queuing work. Include the resolved base Recipe once with role `recipe` when applicable, and supply any `input_text` separately. The check reads file metadata without creating a snapshot or an execution.
+
+The report contains `attachment_count`, `attachment_bytes`, `context_bytes` and `issues`. Sizes are in bytes. File indices start at zero and include the context first when present. An invalid count or unavailable path throws. Creation checks again and rejects oversized snapshots with `RSIError.code === 'invalid_argument'` and `issues`. Retry an accepted submission with its original idempotency key. Use a fresh key after replacing materials.
+
+Cloud requests keep the 10 MiB encoded JSON limit. A service limit rejection can include `issues` on the thrown HTTP 422 error.
 
 Pass just `data_dir` for read-only clients. After rotating the model key, create a Client with the same data directory and `config.credential_scope` and the new `api_key`. `recover()` resumes that account's unfinished work with the new Client settings. Use `recover({ recipe_id: recipeId })` to recover only executions for that SDK Recipe. Close each client with `close()` when done. The worker uses LangGraph for recovery and sends direct model API requests from its nodes.
 

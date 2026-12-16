@@ -2,12 +2,23 @@
 import { z } from 'zod';
 import type { UpstreamModelError } from './model-error.js';
 
+export interface MaterialIssue {
+  reason: 'file_too_large' | 'bundle_too_large' | 'too_many_files' | 'file_changed'
+    | 'not_regular_file' | 'storage_full' | 'file_unavailable' | 'request_too_large';
+  name?: string;
+  role?: string;
+  index?: number;
+  actual?: number;
+  limit?: number;
+}
+
 export class RSIError extends Error {
   constructor(
     public readonly code: string,
     message: string,
     /** HTTP status of a cloud service error; undefined for local errors. */
     public readonly status?: number,
+    public readonly issues?: MaterialIssue[],
   ) {
     super(message);
     this.name = 'RSIError';
@@ -59,11 +70,14 @@ export const ModelConfigSchema = z.strictObject({
   // Unset leaves the completion budget to the endpoint; reasoning models need more than a fixed 4096.
   max_tokens: z.number().int().positive().optional(),
 });
+// Opt-in for ordinary host inputs only. Script output and Recipe limits stay independent.
+export const InputFileLimit = z.number().int().positive().max(20 * 1024 * 1024).optional();
 export const LocalConfigSchema = z.strictObject({
   model: ModelConfigSchema,
   max_executions: z.number().int().min(1).max(32).default(2),
   max_model_requests: z.number().int().min(1).max(32).default(2),
   lease_seconds: z.number().min(3).max(3600).default(30),
+  max_input_file_bytes: InputFileLimit,
   max_file_bytes: z
     .number()
     .int()

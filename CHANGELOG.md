@@ -2,6 +2,11 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.4 and TypeScript 0.10.5
+
+- Local RSI clients accept `config.max_input_file_bytes` for input and artifact files. The default is 4 MiB and the maximum is 20 MiB. The 32 MiB attachment budget and test output limits stay unchanged.
+- `preflight_materials` reports attachment counts, byte totals and size issues without creating work. Snapshot creation verifies and copies files in chunks. Cloud errors retain material diagnostics when supplied by the service.
+
 ## Python 0.11.3
 
 - `execution_append_evidence()` and `task_restart()` take `evidence.context_path` only when the context changed. Omit it to append files alone. A context byte-identical to the Execution's latest stored context is not stored again, so an append of the same context with no files changes nothing. Cloud appends send no `context` when `context_path` is omitted.
