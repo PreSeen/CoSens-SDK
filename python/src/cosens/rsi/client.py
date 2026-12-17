@@ -24,7 +24,7 @@ from .model_headers import (
     normalize_request_headers,
 )
 from .models import (
-    ClarificationMode, Contract, InputFileLimit, InvalidState, NotFound, RecipeReference,
+    ClarificationMode, Contract, InvalidState, NotFound, RecipeReference,
     validate_task_input_text,
 )
 
@@ -48,7 +48,6 @@ class LocalOptions(Contract):
     rsi_base_url: NonBlankText | None = None
     credential_scope: Text | None = None
     auto_start: StrictBool = True
-    max_input_file_bytes: InputFileLimit | None = None
     max_tokens: Positive | None = None
     timeout: Annotated[float, Field(gt=0, le=3600)] | None = None
 
@@ -159,7 +158,6 @@ class RSIClient:
         self._queue = QueueClient(
             data_dir=data_dir,
             config={
-                "max_input_file_bytes": settings.max_input_file_bytes,
                 "model": {
                     "model": endpoint.model_id,
                     "base_url": endpoint.base_url,

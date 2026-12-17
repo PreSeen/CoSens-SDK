@@ -70,14 +70,11 @@ export const ModelConfigSchema = z.strictObject({
   // Unset leaves the completion budget to the endpoint; reasoning models need more than a fixed 4096.
   max_tokens: z.number().int().positive().optional(),
 });
-// Opt-in for ordinary host inputs only. Script output and Recipe limits stay independent.
-export const InputFileLimit = z.number().int().positive().max(20 * 1024 * 1024).optional();
 export const LocalConfigSchema = z.strictObject({
   model: ModelConfigSchema,
   max_executions: z.number().int().min(1).max(32).default(2),
   max_model_requests: z.number().int().min(1).max(32).default(2),
   lease_seconds: z.number().min(3).max(3600).default(30),
-  max_input_file_bytes: InputFileLimit,
   max_file_bytes: z
     .number()
     .int()
@@ -93,9 +90,8 @@ export const LocalConfigSchema = z.strictObject({
 export type LocalConfig = z.output<typeof LocalConfigSchema>;
 export type LocalConfigInput = z.input<typeof LocalConfigSchema>;
 export function parseStoredLocalConfig(value: unknown): LocalConfig {
-  if (value && typeof value === 'object' &&
-    ('test_script_mode' in value || 'test_python_image' in value)) {
-    const { test_script_mode: _mode, test_python_image: _image, ...current } =
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const { test_script_mode: _mode, test_python_image: _image, max_input_file_bytes: _limit, ...current } =
       value as Record<string, unknown>;
     return LocalConfigSchema.parse(current);
   }

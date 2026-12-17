@@ -75,7 +75,7 @@ On SDK 0.10.1, save the user request to a separate UTF-8 file and submit it in `
 
 ### Local evidence limits
 
-With a model configured, set `config: { max_input_file_bytes: 20 * 1024 * 1024 }` to allow local `input` and `artifact` files up to 20 MiB each. The default is 4 MiB. Other roles, UTF-8 `input_text` and script output keep their own limits. Each batch allows 1,000 attachments totaling 32 MiB. The local context is counted separately.
+Local `input` and `artifact` files each have a fixed 20 MiB limit (20,971,520 bytes) on creation and append. Other attachments, UTF-8 `input_text` and script output keep their 4 MiB limit. Each batch allows 1,000 attachments totaling 32 MiB. The local context is counted separately.
 
 Use the synchronous `rsi.preflight_materials({ context_path, files })` before queuing work. Include the resolved base Recipe once with role `recipe` when applicable, and supply any `input_text` separately. The check reads file metadata without creating a snapshot or an execution.
 

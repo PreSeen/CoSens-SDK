@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from cosens.rsi import MaterialError, RSIClient
+from cosens.rsi.models import LocalConfig
 
 MIB = 1024 * 1024
 
@@ -14,14 +15,15 @@ def local(root, **settings):
 
 def test_default_limits_and_issue_details(tmp_path):
     pic = tmp_path / "image.png"
-    pic.write_bytes(b"x" * (4 * MIB + 1))
+    with pic.open("wb") as image:
+        image.truncate(20 * MIB + 1)
     ctx = tmp_path / "context.json"
     ctx.write_text("{}")
-    evidence = {"context_path": str(ctx), "files": [{"path": str(pic), "role": "input"}] * 8}
+    evidence = {"context_path": str(ctx), "files": [{"path": str(pic), "role": "input"}] * 2}
     client = local(tmp_path / "db")
     report = client.preflight_materials(evidence)
     assert report["context_bytes"] == 2
-    assert len(report["issues"]) == 9
+    assert len(report["issues"]) == 3
     assert report["issues"][0]["name"] == "image.png"
     assert report["issues"][-1]["reason"] == "bundle_too_large"
     with pytest.raises(MaterialError) as exc:
@@ -31,12 +33,34 @@ def test_default_limits_and_issue_details(tmp_path):
     assert not (tmp_path / "db/materials").exists()
 
 
+@pytest.mark.parametrize("role", ["input", "artifact"])
+def test_fixed_local_file_limit(tmp_path, role):
+    client = local(tmp_path / "db")
+    path = tmp_path / "data.bin"
+    ctx = tmp_path / "context.json"
+    ctx.write_text("{}")
+    evidence = {"context_path": str(ctx), "files": [{"path": str(path), "role": role}]}
+    with path.open("wb") as file:
+        file.truncate(20 * MIB)
+    assert client.preflight_materials(evidence)["issues"] == []
+    run = client.execution_create(evidence=evidence, idempotency_key="boundary")
+    assert run["status"] == "queued"
+    with path.open("ab") as file:
+        file.write(b"x")
+    issues = client.preflight_materials(evidence)["issues"]
+    assert issues == [{"reason": "file_too_large", "index": 1, "name": path.name,
+                       "role": role, "actual": 20 * MIB + 1, "limit": 20 * MIB}]
+    with pytest.raises(MaterialError) as exc:
+        client.execution_append_evidence(run["id"], evidence=evidence)
+    assert exc.value.issues == issues
+
+
 def test_host_limit_does_not_expand_script_or_reference_limits(tmp_path):
     ctx = tmp_path / "context.json"
     ctx.write_text("{}")
     pic = tmp_path / "image.png"
     pic.write_bytes(b"y" * (5 * MIB))
-    client = local(tmp_path / "db", max_input_file_bytes=20 * MIB)
+    client = local(tmp_path / "db")
     for role in ("recipe", "reference", "feedback"):
         result = client.preflight_materials({"files": [{"path": str(pic), "role": role}]})
         assert result["issues"][0]["limit"] == 4 * MIB
@@ -44,7 +68,9 @@ def test_host_limit_does_not_expand_script_or_reference_limits(tmp_path):
     created = client.execution_create(evidence=evidence, idempotency_key="accept")
     assert created["status"] == "queued"
     saved = client._queue.execution_get(created["id"])
-    assert saved["runtime_config"]["max_input_file_bytes"] == 20 * MIB
+    assert "max_input_file_bytes" not in saved["runtime_config"]
+    legacy = {**saved["runtime_config"], "max_input_file_bytes": 4 * MIB}
+    assert LocalConfig.model_validate(legacy).model_dump() == saved["runtime_config"]
     assert saved["runtime_config"]["max_file_bytes"] == 4 * MIB
     pic.write_text("changed")
     assert client.execution_create(evidence=evidence, idempotency_key="accept")["id"] == created["id"]
@@ -56,7 +82,7 @@ def test_host_limit_does_not_expand_script_or_reference_limits(tmp_path):
 def test_byte_limits_text_and_final_count(tmp_path):
     ctx = tmp_path / "context.json"
     ctx.write_text("{}")
-    client = local(tmp_path / "db", max_input_file_bytes=20 * MIB)
+    client = local(tmp_path / "db")
     text = client.preflight_materials({"input_text": "汉" * 1_400_000})
     assert text["issues"][0]["actual"] == 4_200_000
     evidence = {"context_path": str(ctx), "files": [{"path": str(ctx), "role": "input"}] * 1000}
@@ -65,7 +91,7 @@ def test_byte_limits_text_and_final_count(tmp_path):
         client.execution_create(evidence=evidence, recipe_reference={"path": str(ctx)}, idempotency_key="count")
     assert exc.value.issues[0]["reason"] == "too_many_files"
     with pytest.raises(ValueError):
-        local(tmp_path / "invalid", max_input_file_bytes=20 * MIB + 1)
+        local(tmp_path / "invalid", max_input_file_bytes=20 * MIB)
 
 
 def test_changed_snapshot_and_short_write_cleanup(tmp_path, monkeypatch):

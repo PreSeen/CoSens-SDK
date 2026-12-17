@@ -31,6 +31,9 @@ import {
   type ExecutionPolicy,
 } from './models.js';
 import { uid, encode } from './store.js';
+
+const HOST_FILE_LIMIT = 20 * 1024 * 1024;
+
 export const digest = (data: Uint8Array) =>
   createHash('sha256').update(data).digest('hex');
 
@@ -77,7 +80,7 @@ function inspect(input: MaterialManifest, config: LocalConfig, textSize?: number
       [{ reason: 'not_regular_file', name: basename(path), role: ref.role, index }]);
     if (ref.role !== 'context') {
       const hostInput = ref.role === 'input' || ref.role === 'artifact';
-      count(info.size, hostInput ? config.max_input_file_bytes ?? config.max_file_bytes : config.max_file_bytes,
+      count(info.size, hostInput ? HOST_FILE_LIMIT : config.max_file_bytes,
         basename(path), ref.role, index);
     }
     return { ref, path, info };
@@ -167,7 +170,7 @@ export function snapshot(
 ) {
   const { manifest, files: refs, summary } = inspect(input, config, inputText?.length);
   if (summary.issues.length) reject(summary.issues[0].reason === 'file_too_large'
-    ? 'material must be a regular file within max_file_bytes' : 'material bundle exceeds size limit',
+    ? `material file exceeds ${summary.issues[0].limit} bytes: ${summary.issues[0].name}` : 'material bundle exceeds size limit',
     summary.issues);
   const id = uid('material');
   const directory = join(root, 'materials', id);

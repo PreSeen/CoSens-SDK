@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 TASK_INPUT_FILENAME = "task-input.txt"
 # Match the whitespace characters in the TypeScript SDK's JavaScript pattern.
@@ -84,11 +84,7 @@ class ModelConfig(Contract):
         return self
 
 
-InputFileLimit = Annotated[int, Field(strict=True, ge=1, le=20 * 1024 * 1024)]
-
-
 class LocalConfig(Contract):
-    max_input_file_bytes: InputFileLimit | None = None
     model: ModelConfig
     max_executions: int = Field(default=2, ge=1, le=32)
     max_model_requests: int = Field(default=2, ge=1, le=32)
@@ -97,21 +93,13 @@ class LocalConfig(Contract):
     max_bundle_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
     recursion_limit: int = Field(default=40, ge=4, le=500)
 
-    @model_serializer(mode="wrap")
-    def _persist_limits(self, handler):
-        # Keep the record shape of unconfigured clients readable by older workers.
-        result = handler(self)
-        if self.max_input_file_bytes is None:
-            result.pop("max_input_file_bytes", None)
-        return result
-
     @model_validator(mode="before")
     @classmethod
-    def discard_legacy_runner_settings(cls, value):
+    def discard_legacy_settings(cls, value):
         if isinstance(value, dict):
             return {
                 key: item for key, item in value.items()
-                if key not in {"test_python_image", "test_script_mode"}
+                if key not in {"test_python_image", "test_script_mode", "max_input_file_bytes"}
             }
         return value
 

@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { RSIClient, RSIError } from '../src/rsi/index.js';
 import { Store } from '../src/rsi/store.js';
+import { parseStoredLocalConfig } from '../src/rsi/models.js';
 import type { Material, Execution } from '../src/rsi/models.js';
 
 const MiB = 1024 * 1024;
-function fixture(t: TestContext, max_input_file_bytes?: number) {
+function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'rsi-limits-'));
   const data_dir = join(dir, 'db');
   const context_path = join(dir, 'context.json');
@@ -17,7 +18,7 @@ function fixture(t: TestContext, max_input_file_bytes?: number) {
   writeFileSync(path, 'data');
   const client = new RSIClient({
     data_dir, model_id: 'offline', base_url: 'http://127.0.0.1:1/v1', api_key: 'test',
-    config: { auto_start: false, max_input_file_bytes },
+    config: { auto_start: false },
   });
   t.after(() => { client.close(); rmSync(dir, { recursive: true, force: true }); });
   return { client, data_dir, context_path, path, dir };
@@ -25,11 +26,11 @@ function fixture(t: TestContext, max_input_file_bytes?: number) {
 
 test('preflight reports both per-file and aggregate issues without snapshots', async t => {
   const { client, data_dir, path, context_path } = fixture(t);
-  truncateSync(path, Math.round(8.89 * MiB));
+  truncateSync(path, 20 * MiB + 1);
   const evidence = { context_path, files: Array(4).fill({ path, role: 'input' }) };
   const result = client.preflight_materials(evidence);
   assert.equal(result.context_bytes, 2);
-  assert.equal(result.attachment_bytes, 4 * Math.round(8.89 * MiB));
+  assert.equal(result.attachment_bytes, 4 * (20 * MiB + 1));
   assert.equal(result.issues.length, 5);
   assert.equal(result.issues[0].name, 'image.png');
   assert.equal(result.issues.at(-1)?.reason, 'bundle_too_large');
@@ -43,8 +44,8 @@ test('preflight reports both per-file and aggregate issues without snapshots', a
   assert.equal((await client.task_list()).length, 0);
 });
 
-test('input and artifact opt-in at the boundary, frozen bytes and idempotent retries', async t => {
-  const { client, dir, data_dir, path, context_path } = fixture(t, 20 * MiB);
+test('input and artifact at the default boundary, frozen bytes and idempotent retries', async t => {
+  const { client, dir, data_dir, path, context_path } = fixture(t);
   const output = join(dir, 'out.bin');
   truncateSync(path, 20 * MiB);
   writeFileSync(output, Buffer.alloc(12 * MiB, 23));
@@ -63,7 +64,9 @@ test('input and artifact opt-in at the boundary, frozen bytes and idempotent ret
   const store = new Store(data_dir);
   try {
     const saved = store.get<Execution>(first.id, 'execution');
-    assert.equal(saved.runtime_config.max_input_file_bytes, 20 * MiB);
+    assert.ok(!('max_input_file_bytes' in saved.runtime_config));
+    assert.deepEqual(parseStoredLocalConfig({ ...saved.runtime_config, max_input_file_bytes: 4 * MiB }),
+      saved.runtime_config);
     assert.equal(saved.runtime_config.max_file_bytes, 4 * MiB);
     assert.equal(saved.runtime_config.max_bundle_bytes, 32 * MiB);
     const material = store.get<Material>(saved.material_ids[0], 'material');
@@ -71,8 +74,25 @@ test('input and artifact opt-in at the boundary, frozen bytes and idempotent ret
   } finally { store.close(); }
 });
 
+test('one local file can reach 20 MiB regardless of the remaining batch budget', async t => {
+  const { client, path, context_path } = fixture(t);
+  for (const role of ['input', 'artifact'] as const) {
+    const evidence = { context_path, files: [{ path, role }] };
+    truncateSync(path, 20 * MiB);
+    assert.deepEqual(client.preflight_materials(evidence).issues, []);
+    truncateSync(path, 20 * MiB + 1);
+    const issues = [{ reason: 'file_too_large', index: 1, name: 'image.png',
+      role, actual: 20 * MiB + 1, limit: 20 * MiB }];
+    assert.deepEqual(client.preflight_materials(evidence).issues, issues);
+    await assert.rejects(client.execution_create({ evidence, idempotency_key: role }), (e: RSIError) => {
+      assert.deepEqual(e.issues, issues);
+      return true;
+    });
+  }
+});
+
 test('ordinary files, text and resolved recipe count keep original limits', async t => {
-  const { client, path, context_path } = fixture(t, 20 * MiB);
+  const { client, path, context_path } = fixture(t);
   truncateSync(path, 4 * MiB + 1);
   for (const role of ['recipe','reference','feedback'] as const) {
     const { issues } = client.preflight_materials({ files: [{ path, role }] });
@@ -98,8 +118,8 @@ test('missing material does not disclose parent directories or create tasks', as
   assert.equal((await client.task_list()).length, 0);
 });
 
-test('8.89 MiB in a 28 MiB batch, persisted opt-in and one-byte overflow', async t => {
-  const { client, data_dir, context_path, path, dir } = fixture(t, 20 * MiB);
+test('8.89 MiB in a 28 MiB batch, append after reopening and one-byte overflow', async t => {
+  const { client, data_dir, context_path, path, dir } = fixture(t);
   const second = join(dir, 'output.bin');
   const imageBytes = Math.round(8.89 * MiB);
   truncateSync(path, imageBytes);
@@ -124,6 +144,7 @@ test('8.89 MiB in a 28 MiB batch, persisted opt-in and one-byte overflow', async
   ]);
   assert.throws(() => new RSIClient({
     data_dir, model_id: 'test', base_url: 'http://127.0.0.1:1/v1', api_key: 'test',
-    config: { max_input_file_bytes: 20 * MiB + 1 },
+    // @ts-expect-error The removed option is also rejected at runtime.
+    config: { max_input_file_bytes: 20 * MiB },
   }));
 });

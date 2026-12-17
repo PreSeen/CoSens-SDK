@@ -4,7 +4,6 @@ import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
   EvidenceCreatedAtSchema,
-  InputFileLimit,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -27,7 +26,6 @@ const localCloudConfig = z.strictObject({
 const config = localCloudConfig.extend({
   credential_scope: z.string().trim().min(1).optional(),
   auto_start: z.boolean().optional(),
-  max_input_file_bytes: InputFileLimit,
   max_tokens: z.number().int().positive().optional(),
   timeout: z.number().positive().max(3600).optional(),
 });
@@ -200,8 +198,6 @@ export class RSIClient {
       ...(connection && binding
         ? {
             config: {
-              ...(modelSettings?.max_input_file_bytes === undefined
-                ? {} : { max_input_file_bytes: modelSettings.max_input_file_bytes }),
               model: {
                 model: connection.model_id,
                 base_url: connection.base_url,

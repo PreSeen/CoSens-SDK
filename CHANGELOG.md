@@ -2,6 +2,12 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.6 and TypeScript 0.10.8
+
+### Breaking
+
+- Local RSI now accepts up to 20 MiB per `input` or `artifact` file. Remove `config.max_input_file_bytes` from client options. Existing tasks ignore the retired setting. The 32 MiB batch budget and cloud limits are unchanged.
+
 ## TypeScript 0.10.7
 
 - Publish the TypeScript SDK as `cosens`. Update imports to `cosens/rsi` and `cosens/memory`.

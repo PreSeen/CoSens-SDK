@@ -139,7 +139,7 @@ run = client.execution_create(
 
 ### 本地材料预检
 
-创建带模型配置的客户端时可传入 `config={"max_input_file_bytes": 20 * 1024 * 1024}`。这项设置只调整本地 `input`、`artifact` 的单文件上限，默认 4 MiB，最高 20 MiB。其他附件、单独输入的 `input_text` 和脚本输出保持原限制。每批附件合计最多 32 MiB、1,000 项，context 另计。已创建的任务在追加材料时沿用保存的配置。
+本地创建任务和追加材料时，`input` 和 `artifact` 每个文件最多 20 MiB（20,971,520 字节），无需配置。其他附件、单独输入的 `input_text` 和脚本输出仍各限 4 MiB。每批附件合计最多 32 MiB、1,000 项，context 另计。
 
 调用 `client.preflight_materials({"context_path": context_path, "files": files})` 可在提交前获取 `attachment_count`、`attachment_bytes`、`context_bytes` 和 `issues`。预检只读取文件元数据。更新 Recipe 时把已解析的基础版本以 `recipe` 角色放入预检清单一次。单独的 `input_text` 作为同名字段传入，按 UTF-8 字节计量。
 

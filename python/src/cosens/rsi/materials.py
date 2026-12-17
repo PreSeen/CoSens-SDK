@@ -15,6 +15,8 @@ from xml.etree import ElementTree
 from .models import TASK_INPUT_FILENAME, MaterialManifest, validate_task_input_text
 from .store import uid
 
+HOST_FILE_LIMIT = 20 * 1024 * 1024
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -73,9 +75,7 @@ def _inspect(manifest, config, text_size):
         if role == "context":
             context_bytes = info.st_size
         else:
-            limit = config.max_file_bytes
-            if role in ("input", "artifact") and config.max_input_file_bytes is not None:
-                limit = config.max_input_file_bytes
+            limit = HOST_FILE_LIMIT if role in ("input", "artifact") else config.max_file_bytes
             account(index, source.name, role, info.st_size, limit)
         sources.append((ref, source, info))
     if text_size is not None:
@@ -149,7 +149,7 @@ def snapshot(root, manifest, config, *, input_bytes=None):
     )
     if summary["issues"]:
         first = summary["issues"][0]
-        message = (f"material file exceeds max_file_bytes: {first['name']}"
+        message = (f"material file exceeds {first['limit']} bytes: {first['name']}"
                    if first["reason"] == "file_too_large" else "material bundle exceeds max_bundle_bytes")
         raise MaterialError(message, summary["issues"])
     material_id = uid("material")
