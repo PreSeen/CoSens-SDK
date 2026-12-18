@@ -27,7 +27,7 @@ Choose the region for your account. For US accounts, a read-only check is
 ```ts
 import { RSIClient } from 'cosens/rsi';
 
-const client = new RSIClient({region: 'US'});
+const client = new RSIClient({mode: 'cloud', region: 'US'});
 console.log((await client.recipe_list()).length);
 ```
 
