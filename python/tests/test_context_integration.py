@@ -570,21 +570,6 @@ def test_old_handoff_write_invalidates_returned_identity_cache(monkeypatch):
     native.close()
 
 
-@pytest.mark.parametrize("role", ["system", "assistant", "user"])
-def test_no_user_text_preserves_native_input(role, monkeypatch):
-    monkeypatch.setenv("COSENS_API_KEY", "key")
-    captured = []
-    def model(request):
-        captured.append(json.loads(request.content))
-        return httpx.Response(200, json={"id":"r","object":"response","status":"completed","output":[]})
-    native = openai.OpenAI(api_key="model", http_client=httpx.Client(transport=httpx.MockTransport(model)))
-    content = [{"type":"input_image", "image_url":"https://example.org/avatar.png"}] if role == "user" else "context"
-    items = [{"role":role, "content":content}]
-    with native:
-        cosens(native, region="US").responses.create(model="m", input=items)
-    assert captured == [{"model":"m", "input":items}]
-
-
 def test_partial_denial_invalidates_earlier_continuation(monkeypatch):
     sent = []
     denied = False

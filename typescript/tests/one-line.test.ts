@@ -213,7 +213,7 @@ test('handoff capacity preserves pending calls and expires collisions', async ()
   const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id,object:'response',created_at:1,model:'m',status:'completed',output:[
     {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)},
     {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}]})});
-  const client=cosens(native,{region:'US',memory:false,recipes:false});
+  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     const pending=client.cosens.handle_tool_call(first.id,first.output[0]);
@@ -244,7 +244,7 @@ for (const invalid of ['incomplete','empty','duplicate','missing-key']) test(`in
     const output=count===1 ? [call,host] : invalid==='empty' ? [] : invalid==='duplicate' ? [call,call] : [call,host];
     return Response.json({id:'same',object:'response',created_at:1,model:'m',status:count===2 && invalid==='incomplete' ? 'incomplete':'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false});
+  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
   try {
     const request=client.responses.create({model:'m',input:'first'});
     const first=await request;
@@ -268,7 +268,7 @@ for (const mode of ['await','withResponse']) test(`image-only native ${mode} obs
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}] : [];
     return Response.json({id:'same',object:'response',created_at:1,model:'m',status:'completed',output},{headers:{'x-request-id':'image-request'}});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false});
+  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     const image=client.responses.create({model:'m',input:[{role:'user',content:[{type:'input_image',image_url:'https://example.com/a.png',detail:'auto'}]}]});
@@ -294,7 +294,7 @@ test('unrelated image-only response leaves prior handoff available', async () =>
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}] : [];
     return Response.json({id:count===1?'first':'other',object:'response',created_at:1,model:'m',status:'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false});
+  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     const image=client.responses.create({model:'m',input:[{role:'user',content:[{type:'input_image',image_url:'https://example.com/a.png',detail:'auto'}]}]});
@@ -316,7 +316,7 @@ for (const invalidKey of [undefined,'bad key']) for (const collides of [true,fal
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}] : [];
     return Response.json({id:count===1||collides?'same':'other',object:'response',created_at:1,model:'m',status:'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false});
+  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     if (invalidKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=invalidKey;
@@ -332,26 +332,48 @@ for (const invalidKey of [undefined,'bad key']) for (const collides of [true,fal
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
-test('a failed read handoff can be retried and success is cached', async t => {
-  const oldKey = process.env.COSENS_API_KEY;
-  process.env.COSENS_API_KEY = 'key';
-  t.after(() => { if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey; });
-  let attempts = 0;
-  t.mock.method(globalThis, 'fetch', async url => {
-    if (!String(url).endsWith('/sdk/memory_recall')) return Response.json({});
-    if (++attempts === 1) throw new Error('network failed');
-    return Response.json({ok:true});
+test('the default client hands learning back until a host callback approves the exact evidence', async t => {
+  const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    globalThis.fetch = original;
+    if (key === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = key;
   });
-  const output = [
-    {type:'function_call',id:'item',call_id:'read',name:'cosens_memory_recall',arguments:'{"query":"test"}'},
-    {type:'function_call',id:'other',call_id:'host',name:'host_tool',arguments:'{}'}];
-  const client = cosens(new OpenAI({apiKey:'model',fetch:async () =>
-    Response.json({id:'r',object:'response',created_at:1,model:'m',status:'completed',output})}),
-    {region:'CN',recipes:false});
-  const response = await client.responses.create({model:'m',input:'read'});
-  const retry = () => client.cosens.handle_tool_call(response.id,response.output[0]);
-  await assert.rejects(retry());
-  assert.deepEqual(await retry(), {ok:true});
-  assert.deepEqual(await retry(), {ok:true});
-  assert.equal(attempts, 2);
+  let submitted = 0;
+  globalThis.fetch = async () => {
+    submitted++;
+    return Response.json({id:'execution-1',status:'queued'});
+  };
+  const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)};
+  const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
+    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:[call],
+  })});
+  const client = cosens(native, {region:'US',memory:false,recipes:false});
+  const response = await client.responses.create({model:'m',input:c.approval});
+  assert.equal(response.output[0].type, 'function_call');
+  await assert.rejects(client.cosens.handle_tool_call(response.id, call), /host approval/);
+  assert.equal(submitted,0);
+  await client.cosens.handle_tool_call(response.id, call, e => e.artifact === c.evidence.artifact);
+  assert.equal(submitted,1);
+});
+
+test('memory deletion is handed to the host even with learning approval', async t => {
+  const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    globalThis.fetch = original;
+    if (key === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = key;
+  });
+  const urls:string[] = [];
+  globalThis.fetch = async url => {urls.push(String(url)); return Response.json({});};
+  const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_memory_delete',arguments:JSON.stringify({uuid:'id',target_type:'episode'})};
+  const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
+    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:[call],
+  })});
+  const client = cosens(native, {region:'US',recipes:false,beforeLearn:()=>true});
+  const response = await client.responses.create({model:'m',input:'show my notes'});
+  assert.equal(response.output[0].type, 'function_call');
+  assert.ok(!urls.some(url=>url.includes('memory_delete')));
 });

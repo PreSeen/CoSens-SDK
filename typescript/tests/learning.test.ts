@@ -14,8 +14,8 @@ test('retry key is stable and temporary files are removed', async () => {
     assert.equal(await readFile(req.evidence.files[0].path, 'utf8'), 'delivery');
     calls.push(req); return {id:'e1'};
   }};
-  await submit(evidence, 'scope', 'response', 'call', client);
-  await submit(evidence, 'scope', 'response', 'call', client);
+  await submit(evidence, 'scope', 'response', 'call', client, () => true);
+  await submit(evidence, 'scope', 'response', 'call', client, () => true);
   assert.equal(calls[0].idempotency_key, calls[1].idempotency_key);
   await assert.rejects(access(calls[0].evidence.context_path));
 });
@@ -34,7 +34,7 @@ test('raw response modes do not issue request until chosen, or invite learning',
         const result = {status:'completed',output:[]};
         return {then: (resolve: any) => {read = true; return Promise.resolve(result).then(resolve);}, withResponse: async () => ({data:result,response:{}}), asResponse: async () => ({ok:true})};
       }}};
-      const wrapper: any = cosens(native, {region:'US', memory:false, recipes:false, learning:true});
+      const wrapper: any = cosens(native, {region:'US', memory:false, recipes:false, learning:true,beforeLearn:() => true});
       const promise = wrapper.responses.create({input:'hello'});
       assert.equal(requests.length, 0);
       await promise[method]();
@@ -57,7 +57,7 @@ test('learning-only wrapper drives create with real IDs', async () => {
       requests.push(req);
       return requests.length === 1 ? {id:'resp-1',status:'completed',output:[{type:'function_call',call_id:'call-1',name:'cosens_execution_create',arguments:JSON.stringify(evidence)}]} : {id:'resp-2',status:'completed',output:[]};
     }}};
-    const wrapper: any = cosens(native, {region:'US', memory:false, recipes:false, learning:true});
+    const wrapper: any = cosens(native, {region:'US', memory:false, recipes:false, learning:true,beforeLearn:() => true});
     await wrapper.responses.create({input:'learn this'});
     assert.equal(requests.length,2); assert.ok(requests[0].tools.some((x: any) => x.name === 'cosens_execution_create'));
     assert.equal(bodies.length,1); assert.match(bodies[0].url, /\/api\/rsi\/executions$/);
@@ -93,7 +93,7 @@ for (const mode of ['valid','expired','identity_changed']) test(`recipe chain sp
       if (count === 5) return {id:'r2-call',status:'completed',output:[{type:'function_call',call_id:'learn-call',name:'cosens_execution_create',arguments:JSON.stringify({...evidence,recipe_id:'r1'})}]};
       return {id:'done',status:'completed',output:[]};
     }}};
-    const wrapper: any = cosens(native, {region:'CN',memory:false,recipes:true,learning:true});
+    const wrapper: any = cosens(native, {region:'CN',memory:false,recipes:true,learning:true,beforeLearn:() => true});
     await wrapper.responses.create({input:'prepare'});
     now = 1_200_000;
     await wrapper.responses.create({previous_response_id:'invitation',input:'what will be sent?'});
@@ -131,7 +131,7 @@ test('abort reaches cloud request and exposes unknown call receipt', async () =>
   });
   try {
     const native = {responses:{create: async () => ({id:'resp',status:'completed',output:[{type:'function_call',call_id:'call-1',name:'cosens_execution_create',arguments:JSON.stringify(evidence)}]})}};
-    const wrapper: any = cosens(native,{region:'US',memory:false,recipes:false,learning:true});
+    const wrapper: any = cosens(native,{region:'US',memory:false,recipes:false,learning:true,beforeLearn:() => true});
     const result = Promise.resolve(wrapper.responses.create({input:'learn'}, {signal:controller.signal}));
     await enteredPromise; controller.abort();
     await assert.rejects(result, (e: any) => e instanceof ToolCancelled && e.unknownCallId === 'call-1');
@@ -165,4 +165,10 @@ test('recipe read expiry during host approval stops the submission', async () =>
   try {
     await assert.rejects(dispatch('cosens_execution_create', {...evidence,recipe_id:'r1'}, {region:'CN',memory:false,recipes:true,learning:true,beforeLearn:() => {now = 10; return true;},readRecipeExpires:10,readRecipe:{id:'r1',versionId:'v1',text:'# Recipe'}}, 'key', undefined, 'resp','call'), /expired/);
   } finally {Date.now = oldNow;}
+});
+
+test('missing approval cannot send evidence', async () => {
+  let sent = false;
+  await assert.rejects(submit(evidence,'scope','r','c',{execution_create:async () => {sent = true;}}), /approval/);
+  assert.equal(sent,false);
 });

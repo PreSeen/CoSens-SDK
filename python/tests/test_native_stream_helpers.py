@@ -169,10 +169,13 @@ def test_async_native_helper_cancellation_during_tool_dispatch(monkeypatch):
         task = asyncio.create_task(consume())
         await asyncio.wait_for(started.wait(), 2)
         task.cancel()
-        with pytest.raises(ToolCancelled) as caught:
+        with pytest.raises(asyncio.CancelledError) as caught:
             await task
-        assert caught.value.unknown_call_id == 'call-1'
-        assert caught.value.completed == []
+        # CPython 3.10 wraps cancellation subclasses at task boundaries.
+        error = caught.value if isinstance(caught.value, ToolCancelled) else caught.value.__context__
+        assert isinstance(error, ToolCancelled)
+        assert error.unknown_call_id == 'call-1'
+        assert error.completed == []
         assert len(requests) == 1
         await native.close()
     asyncio.run(run())

@@ -11,7 +11,8 @@ export async function submit(evidence: any, identity: string, responseId: string
   if (![identity,responseId,callId].every(v => typeof v === 'string' && v)) throw new Error('learning requires identity, response ID and tool call ID');
   if (evidence.recipe_id && (!recipe || recipe.id !== evidence.recipe_id)) throw new Error('recipe must be read before learning');
   const safe: any = Object.fromEntries(Object.entries(evidence).map(([k,v]) => [k, apiKey ? (v as string).split(apiKey).join('[REDACTED]') : v]));
-  if (beforeLearn && await beforeLearn({...safe}) !== true) throw new Error('learning denied by host');
+  if (!beforeLearn) throw new Error("learning requires host approval");
+  if (await beforeLearn({...safe}) !== true) throw new Error('learning denied by host');
   checkAbort();
   const key = createHash('sha256').update(JSON.stringify([identity,responseId,callId])).digest('hex');
   const dir = await mkdtemp(join(tmpdir(), 'cosens-learning-'));

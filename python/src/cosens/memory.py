@@ -168,7 +168,8 @@ async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virt
                 raise MemoryError("CoSens file service returned an unexpected response")
         except (MemoryError, OSError, asyncio.CancelledError) as error:
             # The server may have stored the bytes even if its response was lost.
-            error.upload_status = "unknown"
+            rejected = isinstance(error, MemoryError) and error.status in (400, 401, 403, 404, 405, 413, 415, 422)
+            error.upload_status = "rejected" if rejected else "unknown"
             raise
     return payload["data"]
 

@@ -18,14 +18,16 @@ async def submit(evidence, identity, response_id, call_id, client, before_learn=
     if 'recipe_id' in evidence and (not recipe or recipe.get('id') != evidence['recipe_id']):
         raise ValueError('recipe must be read before learning')
     safe = {k: v.replace(api_key, '[REDACTED]') if api_key else v for k, v in evidence.items()}
-    if before_learn is not None:
-        approved = before_learn(dict(safe))
-        if inspect.isawaitable(approved):
-            approved = await approved
-        if approved is not True:
-            raise PermissionError('learning denied by host')
+    if before_learn is None:
+        raise PermissionError('learning requires host approval')
+    approved = before_learn(dict(safe))
+    if inspect.isawaitable(approved):
+        # gather preserves cancellation even if the host swallows it on Python 3.10.
+        approved, = await asyncio.gather(approved)
+    if approved is not True:
+        raise PermissionError('learning denied by host')
     task = asyncio.current_task()
-    if task is not None and task.cancelling():
+    if getattr(task, 'cancelling', lambda: 0)():
         raise asyncio.CancelledError
     key = hashlib.sha256(json.dumps([identity, response_id, call_id], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     with TemporaryDirectory(prefix='cosens-learning-') as temp:
@@ -44,15 +46,15 @@ async def submit(evidence, identity, response_id, call_id, client, before_learn=
             path.write_text(recipe['text'].replace(api_key, '[REDACTED]') if api_key else recipe['text'], encoding='utf-8')
             kwargs['recipe_reference'] = {'path': str(path), 'recipe_id': recipe['id']}
         if verify_recipe is not None:
-            await verify_recipe()
-        if task is not None and task.cancelling():
+            await asyncio.gather(verify_recipe())
+        if getattr(task, 'cancelling', lambda: 0)():
             raise asyncio.CancelledError
         return await run_blocking(client.execution_create, **kwargs)
 
 
 async def run_blocking(fn, *args, **kwargs):
     task = asyncio.current_task()
-    if task is not None and task.cancelling():
+    if getattr(task, 'cancelling', lambda: 0)():
         raise asyncio.CancelledError
     worker = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
     try:

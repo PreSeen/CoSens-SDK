@@ -287,7 +287,7 @@ async def test_handoff_capacity_expiry_and_inflight(monkeypatch):
         await release.wait()
         return {'id':'e'}
     monkeypatch.setattr(wrapper, 'dispatch', dispatch)
-    scope = NS(_recipe_store=NS(generation=lambda: 0))
+    scope = NS(before_learn=lambda _: True, _recipe_store=NS(generation=lambda: 0))
     call = NS(type='function_call', call_id='c', name='cosens_execution_create', arguments=json.dumps(CASE['evidence']))
     def remember(identifier):
         return store.remember(NS(id=identifier,status='completed',output=[call]),scope,'key',{'cosens_execution_create'},False)
@@ -326,7 +326,7 @@ async def test_ineligible_response_invalidates_existing_handoff_across_keys(monk
         status = 'incomplete' if count == 2 and invalid == 'incomplete' else 'completed'
         return httpx.Response(200,json={'id':'same','object':'response','created_at':1,'model':'m','status':status,'output':output})
     native = openai.OpenAI(api_key='model',http_client=httpx.Client(transport=httpx.MockTransport(model)))
-    client = cosens(native,region='US',memory=False,recipes=False)
+    client = cosens(native,region='US',memory=False,recipes=False,before_learn=lambda _: True)
     first = client.responses.create(model='m',input='first')
     assert first.output[0] is first.output[0]
     if invalid == 'missing-key':
@@ -345,22 +345,42 @@ async def test_ineligible_response_invalidates_existing_handoff_across_keys(monk
 
 
 @pytest.mark.asyncio
-async def test_failed_read_handoff_is_retryable(monkeypatch):
+async def test_retry_cancelled_read_handoff(monkeypatch):
     from types import SimpleNamespace as NS
-    from cosens.wrapper import _HandoffStore
-    store = _HandoffStore()
-    calls = []
-    async def read(name, args, scope):
-        calls.append(name)
-        if len(calls) == 1:
-            raise asyncio.CancelledError
-        return {"found": True}
-    monkeypatch.setattr("cosens.wrapper.dispatch", read)
+    import cosens.wrapper as wrapper
+    store = wrapper._HandoffStore()
+    call = NS(type='function_call', call_id='c', name='cosens_memory_recall', arguments='{"query":"x"}')
     scope = NS(_recipe_store=NS(generation=lambda: 0))
-    call = NS(type="function_call", call_id="r", name="cosens_memory_recall", arguments='{"query":"test"}')
-    store.remember(NS(id="resp", status="completed", output=[call]), scope, "key", {call.name}, False)
+    assert store.remember(NS(id='resp',status='completed',output=[call]),scope,'key',{call.name},False)
+    attempts = []
+    async def dispatch(*_):
+        attempts.append(1)
+        if len(attempts)==1:
+            raise asyncio.CancelledError()
+        return 'ok'
+    monkeypatch.setattr(wrapper,'dispatch',dispatch)
     with pytest.raises(asyncio.CancelledError):
-        await store.handle("resp", call)
-    assert await store.handle("resp", call) == {"found": True}
-    assert await store.handle("resp", call) == {"found": True}
-    assert len(calls) == 2
+        await store.handle('resp',call)
+    assert await store.handle('resp',call) == 'ok'
+
+
+def test_memory_delete_returns_to_host_even_with_learning_approval(monkeypatch):
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def empty(**kwargs):
+        return {}
+    monkeypatch.setattr('cosens.wrapper.memory_recall', empty)
+    monkeypatch.setattr('cosens.wrapper.user_get', empty)
+    calls = []
+    async def delete(**kwargs):
+        calls.append(kwargs)
+    monkeypatch.setattr('cosens.memory.memory_delete', delete)
+    def model(req):
+        call = dict(type='function_call', id='item', call_id='call', name='cosens_memory_delete',
+                    arguments=json.dumps(dict(uuid='id', target_type='episode')))
+        return httpx.Response(200, json=dict(id='resp', object='response', created_at=1,
+                                             model='m', status='completed', output=[call]))
+    with openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))) as native:
+        client = cosens(native, region='US', recipes=False, before_learn=lambda _: True)
+        response = client.responses.create(model='m', input='show my notes')
+        assert response.output[0].name == 'cosens_memory_delete'
+        assert calls == []

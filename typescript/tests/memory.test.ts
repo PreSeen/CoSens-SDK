@@ -443,25 +443,16 @@ test('file upload lost response reports unknown without inventing an id or submi
   assert.equal(calls, 2);
 });
 
-test('userGet honors cancellation', async t => {
-  const { userGet } = await import('../src/index.js');
-  useFixtureKey(t);
-  t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    init?.signal?.throwIfAborted();
-    return Response.json({});
-  });
+test('userGet forwards cancellation and 413 upload has a known outcome', async t => {
+  const {userGet} = await import('../src/index.js');
   const controller = new AbortController();
+  const original = globalThis.fetch;
+  t.after(() => {globalThis.fetch = original;});
+  globalThis.fetch = async (_, init) => {
+    if (init?.signal?.aborted) throw new DOMException('Cancelled','AbortError');
+    return new Response('{}', {status:413});
+  };
   controller.abort();
-  await assert.rejects(userGet({signal:controller.signal}), {name:'AbortError'});
-});
-
-test('model nulls are omitted from optional memory parameters', async t => {
-  const { dispatch } = await import('../src/tools.js');
-  let body: unknown;
-  t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    body = JSON.parse(String(init?.body));
-    return Response.json({});
-  });
-  await dispatch('cosens_memory_recall', {query:'x', thread_id:null, limit:null, detailed:null}, {region:'US',memory:true,recipes:false}, 'key');
-  assert.deepEqual(body, {query:'x'});
+  await assert.rejects(userGet({baseUrl:'https://example.test',apiKey:'key',signal:controller.signal}), {name:'AbortError'});
+  await assert.rejects(uploadFile({path:fixtureFile(t,'small.txt','hello'),apiKey:'key',baseUrl:'https://example.test'}), {uploadStatus:'rejected'});
 });

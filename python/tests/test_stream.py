@@ -372,9 +372,13 @@ def test_async_task_cancel_during_dispatch_preserves_receipt_and_stops(monkeypat
         task = asyncio.create_task(consume())
         await started.wait()
         task.cancel()
-        with pytest.raises(ToolCancelled) as caught: await task
-        assert caught.value.completed == [{'call_id': 'call-0', 'output': '{"ok": true}'}]
-        assert caught.value.unknown_call_id == 'call-1'
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        # CPython 3.10 wraps cancellation subclasses at task boundaries.
+        error = caught.value if isinstance(caught.value, ToolCancelled) else caught.value.__context__
+        assert isinstance(error, ToolCancelled)
+        assert error.completed == [{'call_id': 'call-0', 'output': '{"ok": true}'}]
+        assert error.unknown_call_id == 'call-1'
         assert calls == ['call-0', 'call-1'] and len(requests) == 1
         await stream.close()
         await native.close()
@@ -528,7 +532,11 @@ def test_async_close_while_dispatch_running_can_be_retried(monkeypatch):
         assert not stream._closed
         task.cancel()
         from cosens.tools import ToolCancelled
-        with pytest.raises(ToolCancelled): await task
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        # CPython 3.10 wraps cancellation subclasses at task boundaries.
+        error = caught.value if isinstance(caught.value, ToolCancelled) else caught.value.__context__
+        assert isinstance(error, ToolCancelled)
         await stream.close()
         assert stream._closed
         await native.close()

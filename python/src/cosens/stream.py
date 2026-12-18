@@ -179,15 +179,15 @@ class Stream:
     def __init__(self, first, request, create, dispatch, enabled, validate, remember, register_handoff=None):
         self._used = set()
         self._observer = _HandoffObserver('messages' in request, register_handoff, self._used) if register_handoff else None
+        self._completed = []
         self._current = first
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
         self._transferred = False
-        self._completed = []
 
     @property
     def completed(self):
-        """Snapshot of completed tool receipts, available even after close."""
+        """Tool receipts retained after close, including a partial stream."""
         return [dict(receipt) for receipt in self._completed]
 
     def __iter__(self):
@@ -480,15 +480,15 @@ class AsyncStream:
     def __init__(self, first, request, create, dispatch, enabled, validate, remember, register_handoff=None):
         self._used = set()
         self._observer = _HandoffObserver('messages' in request, register_handoff, self._used) if register_handoff else None
+        self._completed = []
         self._current = first
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
         self._transferred = False
-        self._completed = []
 
     @property
     def completed(self):
-        """Snapshot of completed tool receipts, available even after close."""
+        """Tool receipts retained after close, including a partial stream."""
         return [dict(receipt) for receipt in self._completed]
 
     def __aiter__(self):

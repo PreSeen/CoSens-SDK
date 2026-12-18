@@ -138,7 +138,7 @@ test('caller abort reaches real fetch and prevents following write batch call', 
    return Promise.resolve(new Response(path.endsWith('/recipes') ? '[]' : '{}', {status:200}));
  }) as typeof fetch;
  try {
-   const native = {responses:{create: async () => ({status:'completed',output:[{type:'function_call',call_id:'w',name:'cosens_memory_write',arguments:'{"data":"hi"}'},{type:'function_call',call_id:'d',name:'cosens_memory_delete',arguments:'{"uuid":"id","target_type":"episode"}'}]})}};
+   const native = {responses:{create: async () => ({status:'completed',output:[{type:'function_call',call_id:'w',name:'cosens_memory_write',arguments:'{"data":"hi"}'},{type:'function_call',call_id:'d',name:'cosens_memory_write',arguments:'{"data":"second"}'}]})}};
    await assert.rejects((cosens(native,{region:'US'}).responses.create as any)({input:'hi'}, {signal:controller.signal}), (e: any) => {assert.ok(e instanceof ToolCancelled); assert.equal(e.unknownCallId,'w'); return true;});
    assert.deepEqual(paths, ['/api/memory/write']);
  } finally {
