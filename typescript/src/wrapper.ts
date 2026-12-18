@@ -4,6 +4,7 @@ import { parseTurn, type Turn } from './turn-boundary.js';
 import { ContextEnricher, ContextScope } from './context-retrieval.js';
 import { regionBaseUrl } from './rsi/cloud.js';
 import { definitions, registerTools, drive, dispatch, validate } from './tools.js';
+import { wrapStream } from './stream.js';
 
 export type Region = 'CN' | 'CN-dev' | 'US' | 'US-dev';
 export interface CoSensOptions { region?: Region; virtualUserId?: string; memory?: boolean; recipes?: boolean; learning?: boolean; beforeLearn?: unknown }
@@ -142,7 +143,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
         selectedMode = automatic;
         pending = (async () => {
         const create = (req: any, ...rest: any[]) => {
-          if (automatic && defs.length && !request.stream) {
+          if (automatic && defs.length) {
             registeredRequest = registerTools(req, defs, 'messages' in req);
             registeredRequest = remind(registeredRequest, turn, scope, learningToolAvailable);
             return nativeCreate(registeredRequest, ...rest);
@@ -188,7 +189,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       const remember = (data: any, context?: Record<string, unknown>) => {
         if (remembered) return data;
         remembered = true;
-        if (context && !request.stream) {
+        if (context) {
           const entry: Saved = { context, query, expires };
           for (const [k,v] of saved) if (v && v.expires <= Date.now()) saved.delete(k);
           for (const id of responseIds(data)) {
@@ -196,12 +197,45 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
             saved.set(k, saved.has(k) ? null : entry);
           }
           while (saved.size > 512) saved.delete(saved.keys().next().value!);
-        } else if (request.stream) scope.lastDiagnostic = (scope.lastDiagnostic ? scope.lastDiagnostic + '; ' : '') + 'CoSens stream continuation context is not captured';
+        }
         return data;
       };
       let parsed: Promise<any> | undefined;
       const parse = () => parsed ??= prepare(true).then(async ({native, context}) => {
         if (!registeredRequest) return remember(await native, context);
+        if (request.stream) {
+          const firstStream = await native;
+          const streamSignal: AbortSignal | undefined = firstStream.controller?.signal
+            ? (callerSignal ? AbortSignal.any([callerSignal, firstStream.controller.signal]) : firstStream.controller.signal)
+            : callerSignal;
+          return wrapStream(firstStream, registeredRequest, async req => {
+            const stream = await nativeCreate(remind(req, parseTurn(req), scope, learningToolAvailable), {...args[1], signal: streamSignal}, ...args.slice(2));
+            if (toolScope.pendingRecipe) {
+              toolScope.readRecipe = toolScope.pendingRecipe;
+              toolScope.readRecipeExpires = Date.now()+300_000;
+              toolScope.recipeCallId = toolScope.pendingRecipeCallId;
+              toolScope.pendingRecipe = undefined;
+              toolScope.pendingRecipeCallId = undefined;
+            }
+            return stream;
+          }, async (name, toolArgs, responseId, callId) => {
+            const result = await dispatch(name, toolArgs, toolScope, key, streamSignal, responseId, callId);
+            if (name === 'cosens_recipe_get' && toolScope.pendingRecipe) toolScope.pendingRecipeCallId = callId;
+            return result;
+          }, new Set(defs.map(d => d.name)), validate, data => {
+            const entry = toolScope.recipeCallId && toolScope.readRecipe
+              ? {recipe:toolScope.readRecipe, expires:toolScope.readRecipeExpires!}
+              : priorRecipe && toolScope.readRecipe === priorRecipe.recipe ? priorRecipe : undefined;
+            if (entry && entry.expires > Date.now()) {
+              for (const id of [...(toolScope.recipeCallId ? [toolScope.recipeCallId] : []), ...responseIds(data)]) {
+                const k = identity + '\0' + id;
+                recipeSaved.set(k, recipeSaved.has(k) ? null : entry);
+              }
+              while (recipeSaved.size > 512) recipeSaved.delete(recipeSaved.keys().next().value!);
+            }
+            remember(data, context);
+          }, streamSignal);
+        }
         let first = true;
         const data = await drive(registeredRequest, async (req) => {
           const result = await (first ? (first = false, native) : nativeCreate(remind(req, parseTurn(req), scope, learningToolAvailable), ...args.slice(1)));
@@ -238,7 +272,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
         override finally(onfinally?: any): any { return parse().finally(onfinally); }
       }
       const facade: any = new DeferredPromise();
-      facade.withResponse = async () => { const { native, context } = await prepare(false); if (registeredRequest) scope.lastDiagnostic = 'CoSens tool calls are returned to the host when using withResponse'; const result = await native.withResponse(); remember(result.data, context); return result; };
+      facade.withResponse = async () => { const { native, context } = await prepare(false); if (defs.length) scope.lastDiagnostic = 'CoSens tool calls are returned to the host when using withResponse'; const result = await native.withResponse(); remember(result.data, context); return result; };
       facade.asResponse = async () => { const { native } = await prepare(false); scope.lastDiagnostic = 'CoSens tool loop is skipped and continuation context is not captured for asResponse'; return native.asResponse(); };
       return facade;
     },

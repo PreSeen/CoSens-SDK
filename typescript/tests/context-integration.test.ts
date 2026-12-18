@@ -76,7 +76,7 @@ test('stream create preserves native events and request options; raw does not co
     const wrapped=cosens(native,{region:'US'});
     const stream=await wrapped.responses.create({model:'m',input:'hello',stream:true},{headers:{'x-extra':'kept'}});
     const events=await Array.fromAsync(stream); assert.equal(events[0].type,'response.completed'); assert.equal(header,'kept');
-    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/stream continuation/);
+    assert.doesNotMatch((wrapped as any)[COSENS_SCOPE].lastDiagnostic ?? '', /stream continuation/);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
 
