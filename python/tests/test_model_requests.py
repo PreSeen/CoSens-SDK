@@ -195,3 +195,29 @@ def test_null_spelled_as_text_is_decoded_and_remaining_errors_are_reported():
         json.dumps({"hypothesis": "None", "criteria": json.dumps([{"id": "c"}])}),
     )
     assert "criteria.0.required" in problem and "valid list" not in problem
+
+
+def test_analysis_preserves_joined_tool_parameters():
+    from cosens.rsi.models import NamedAnalysis
+
+    rubrics = {"criteria": [{"id": "one", "description": "Two lines", "source": "task"}]}
+    base = {"recipe_name": "Report", "sufficient_information": True}
+    joined = '[]\n<parameter name="rubrics">' + json.dumps(rubrics)
+    parsed, error = parse_structured(NamedAnalysis, json.dumps(dict(base, questions=joined)))
+    assert error is None
+    assert parsed.rubrics.criteria[0].description == "Two lines"
+
+    presentation = {"language": "en", "missing_task": "Missing task", "no_output": "No output"}
+    value = json.dumps(rubrics) + '\n<parameter name="task_presentation">' + json.dumps(presentation)
+    parsed, error = parse_structured(NamedAnalysis, json.dumps(dict(base, rubrics=value)))
+    assert error is None
+    assert parsed.task_presentation.language == "en"
+
+    for bad in (
+        dict(questions=joined, rubrics=rubrics),
+        dict(questions=joined[:-1]),
+        dict(questions=joined.replace("rubrics", "unknown")),
+        dict(questions=joined.replace('"task"', '"invalid"')),
+        dict(questions=joined + " trailing"),
+    ):
+        assert parse_structured(NamedAnalysis, json.dumps({**base, **bad}))[0] is None

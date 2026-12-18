@@ -95,6 +95,28 @@ def _decode_nested(value, *, literal_fields=()):
     return value
 
 
+def _split_analysis_parameters(data):
+    """Recover a lost tool parameter boundary only between complete JSON containers."""
+    if not isinstance(data, dict):
+        return data
+    fields = {"questions", "rubrics", "task_presentation", "attribution"}
+    result = data.copy()
+    for key, value in data.items():
+        if key not in fields or not isinstance(value, str):
+            continue
+        left, marker, tail = value.partition('\n<parameter name="')
+        name, end, right = tail.partition('">')
+        if not marker or not end or name not in fields or name in result:
+            continue
+        try:
+            first, second = json.loads(left), json.loads(right)
+        except ValueError:
+            continue
+        if isinstance(first, (dict, list)) and isinstance(second, (dict, list)):
+            result[key], result[name] = first, second
+    return result
+
+
 def parse_structured(schema, arguments):
     """Return (result, None) or (None, a short description of what was wrong)."""
     try:
@@ -106,6 +128,8 @@ def parse_structured(schema, arguments):
     except ValidationError:
         pass
     try:
+        if schema in (Analysis, NamedAnalysis):
+            data = _split_analysis_parameters(data)
         literal_fields = ("content",) if schema is BundledRecipeContent else ()
         return schema.model_validate(_decode_nested(data, literal_fields=literal_fields)), None
     except ValidationError as error:
