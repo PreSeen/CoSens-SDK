@@ -51,7 +51,7 @@ def test_deadline_cancels_and_toggles_and_errors():
         e = ContextEnricher(profile=slow, recall=fail, recipes=slow)
         start = time.monotonic()
         result = await e.enrich({}, Turn('q', False), scope)
-        assert 0.18 <= time.monotonic() - start < 0.5
+        assert 0.58 <= time.monotonic() - start < 0.95
         await asyncio.sleep(0)
         assert len(cancelled) == 2
         assert result.diagnostics == {'profile': 'timeout', 'recall': 'error', 'recipes': 'timeout'}

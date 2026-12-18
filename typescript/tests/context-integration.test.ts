@@ -57,7 +57,7 @@ test('service errors remain isolated, toggles and deadline preserve caller reque
   try {
     const wrapped = cosens(native, {region:'US'}); const start=Date.now();
     await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
-    assert.ok(Date.now()-start < 500); assert.equal(sent.messages.length,1);
+    assert.ok(Date.now()-start < 950); assert.equal(sent.messages.length,1);
     assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic, /timeout/);
     const disabled = cosens(native,{region:'US',memory:false,recipes:false});
     const before=requests; await disabled.chat.completions.create({model:'m',messages:[{role:'user',content:'x'}]}); assert.equal(requests,before);

@@ -76,7 +76,7 @@ export class ContextEnricher {
     let cancel: (() => void) | undefined;
     const deadline = new Promise<{ error: 'timeout' }>(resolve => {
       cancel = () => { controller.abort(); resolve({ error: 'timeout' }); };
-      timer = setTimeout(cancel, 200);
+      timer = setTimeout(cancel, 600);
       if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, {once:true});
     });
     const entries = await Promise.all(Object.entries(jobs).map(async ([name, job]) => [name, await Promise.race([job, deadline])] as const));

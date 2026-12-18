@@ -164,7 +164,7 @@ const client = cosens(new OpenAI(), {region: 'US'});
 const response = await client.responses.create({model: 'your-model', input: 'Hello'});
 ```
 
-Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 200 ms wait budget. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
+Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 600 ms wait budget. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
 
 Memory deletion always returns to the host. Verify an explicit user request for the exact target before calling `client.cosens.handle_tool_call`. Never forward unreviewed deletions automatically.
 
