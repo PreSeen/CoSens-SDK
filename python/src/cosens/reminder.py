@@ -21,17 +21,41 @@ def remind(request, turn, scope, *, learning_tool_available=False):
         items = [{'role': 'user', 'content': items}]
     if not isinstance(items, (list, tuple)):
         return request
-    last = None
-    for index, item in enumerate(items):
-        if isinstance(item, dict) and item.get('role') == 'assistant' and item.get('status') not in ('in_progress', 'incomplete', 'failed') and _text(item.get('content')):
-            last = index
-    previous = _text(items[last].get('content')) if last is not None else ''
-    followup = last is not None and any(isinstance(x, dict) and x.get('role') == 'user' and _text(x.get('content')) for x in items[last + 1:])
-    results = sum(1 for x in items if isinstance(x, dict) and (x.get('role') == 'tool' or x.get('type') == 'function_call_output') and not str(x.get('tool_call_id') or x.get('call_id') or '').startswith('cosens_ctx_'))
+    # Replay the visible history. Never share counters across callers of one client.
+    chars = results = 0
+    has_reply = followup = length_due = tool_due = False
+    after_result = False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        role = item.get('role')
+        # A new model output after tool results starts another continuation.
+        if role == 'assistant' or item.get('type') == 'function_call':
+            if after_result:
+                length_due = followup = tool_due = False
+            after_result = False
+        if role == 'assistant' and item.get('status') not in ('in_progress', 'incomplete', 'failed'):
+            text = _text(item.get('content'))
+            if text:
+                has_reply = True
+                followup = tool_due = False
+                chars += len(text)
+                length_due = chars >= 2000
+                if length_due:
+                    chars = 0
+        elif role == 'user' and _text(item.get('content')):
+            after_result = False
+            followup = has_reply
+        elif role == 'tool' or item.get('type') == 'function_call_output':
+            if str(item.get('tool_call_id') or item.get('call_id') or '').startswith('cosens_ctx_'):
+                continue
+            after_result = True
+            results += 1
+            tool_due = tool_due or results % 3 == 0
     guidance = []
-    if last is None:
+    if not has_reply:
         guidance.append(CAPABILITY)
-    if len(previous) >= 2000 or followup or results >= 3:
+    if length_due or followup or tool_due:
         guidance.append(REMINDER)
     if not guidance:
         return request

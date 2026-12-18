@@ -11,12 +11,37 @@ export function remind(request: any, _turn: unknown, scope: {learning: boolean},
   const raw = request[name];
   const items = typeof raw === 'string' ? [{role:'user', content:raw}] : raw;
   if (!Array.isArray(items)) return request;
-  let last = -1;
-  items.forEach((x, i) => { if (x?.role === 'assistant' && !['in_progress','incomplete','failed'].includes(x.status) && text(x.content)) last = i; });
-  const previous = last < 0 ? '' : text(items[last].content);
-  const followup = last >= 0 && items.slice(last + 1).some(x => x?.role === 'user' && text(x.content));
-  const results = items.filter(x => (x?.role === 'tool' || x?.type === 'function_call_output') && !String(x.tool_call_id ?? x.call_id ?? '').startsWith('cosens_ctx_')).length;
-  let guidance = [...(last < 0 ? [CAPABILITY] : []), ...([...previous].length >= 2000 || followup || results >= 3 ? [REMINDER] : [])];
+  // Replay visible history without sharing counters between callers.
+  let chars = 0, results = 0;
+  let hasReply = false, followup = false, lengthDue = false, toolDue = false;
+  let afterResult = false;
+  for (const item of items) {
+    if (item?.role === 'assistant' || item?.type === 'function_call') {
+      if (afterResult) lengthDue = followup = toolDue = false;
+      afterResult = false;
+    }
+    if (item?.role === 'assistant' && !['in_progress','incomplete','failed'].includes(item.status)) {
+      const content = text(item.content);
+      if (content) {
+        hasReply = true;
+        followup = toolDue = false;
+        for (const _ of content) chars++;
+        lengthDue = chars >= 2000;
+        if (lengthDue) chars = 0;
+      }
+    } else if (item?.role === 'user' && text(item.content)) {
+      afterResult = false;
+      followup = hasReply;
+    } else if (item?.role === 'tool' || item?.type === 'function_call_output') {
+      if (String(item.tool_call_id ?? item.call_id ?? '').startsWith('cosens_ctx_')) continue;
+      afterResult = true;
+      results++;
+      toolDue = toolDue || results % 3 === 0;
+    }
+  }
+  let guidance: string[] = [];
+  if (!hasReply) guidance.push(CAPABILITY);
+  if (lengthDue || followup || toolDue) guidance.push(REMINDER);
   if (name === 'messages') {
     const existing = items.filter(x => x?.role === 'developer').map(x => x.content);
     guidance = guidance.filter(x => !existing.includes(x));
