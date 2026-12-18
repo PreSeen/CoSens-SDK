@@ -1,7 +1,6 @@
 """Synchronous native stream continuation for complete, internal tool batches."""
 import asyncio
 import inspect
-import itertools
 import json
 import threading
 from types import SimpleNamespace
@@ -28,11 +27,61 @@ def _run(coro):
     return result[0][1]
 
 
+def _remember_event(event, remember):
+    ids = []
+    identifier = _get(event, 'id') or _get(_get(event, 'response'), 'id')
+    if identifier:
+        ids.append(identifier)
+    item = _get(event, 'item')
+    if _get(item, 'type') == 'function_call' and _get(item, 'call_id'):
+        ids.append(_get(item, 'call_id'))
+    for choice in _get(event, 'choices', []) or []:
+        for call in _get(_get(choice, 'delta'), 'tool_calls', []) or []:
+            if _get(call, 'id'):
+                ids.append(_get(call, 'id'))
+    for identifier in ids:
+        remember(SimpleNamespace(id=identifier))
+
+
+class _sync_chain:
+    def __init__(self, events, stream, remember):
+        self._events = iter(events)
+        self._stream = stream
+        self._remember = remember
+        self._closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._closed:
+            raise StopIteration
+        try:
+            try:
+                event = next(self._events)
+            except StopIteration:
+                if self._stream is None:
+                    raise
+                event = next(self._stream)
+            _remember_event(event, self._remember)
+            return event
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            if self._stream is not None:
+                self._stream.close()
+
+
 class Stream:
     def __init__(self, first, request, create, dispatch, enabled, validate, remember):
         self._current = first
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
+        self._transferred = False
 
     def __iter__(self):
         return self
@@ -44,7 +93,8 @@ class Stream:
         if not self._closed:
             self._closed = True
             self._iterator.close()
-            self._current.close()
+            if not self._transferred:
+                self._current.close()
 
     def __enter__(self):
         return self
@@ -85,7 +135,9 @@ class Stream:
                                 has_tool = (_get(event, 'type') == 'response.output_item.added' and
                                             _get(_get(event, 'item'), 'type') == 'function_call')
                             if has_tool:
-                                raise ToolHandoff(itertools.chain([event], self._current), current, list(completed))
+                                remember(SimpleNamespace(id=response_id))
+                                self._transferred = True
+                                raise ToolHandoff(_sync_chain([event], self._current, remember), current, list(completed))
                         yield event
                         continue
                     events.append(event)
@@ -156,7 +208,9 @@ class Stream:
                                 has_tool = (_get(event, 'type') == 'response.output_item.added' and
                                             _get(_get(event, 'item'), 'type') == 'function_call')
                             if has_tool:
-                                raise ToolHandoff(itertools.chain(events, self._current), current, list(completed))
+                                remember(SimpleNamespace(id=response_id))
+                                self._transferred = True
+                                raise ToolHandoff(_sync_chain(events, self._current, remember), current, list(completed))
                         yield from events
                         events.clear()
                 if host:
@@ -180,7 +234,7 @@ class Stream:
                         for index, call in calls.items())
                 if not internal or not valid_finish or current.get('tool_choice') not in (None, 'auto'):
                     if completed and (ordered or finish != ('stop' if chat else 'completed')):
-                        raise ToolHandoff(events, current, list(completed))
+                        raise ToolHandoff(_sync_chain(events, None, remember), current, list(completed))
                     if chat:
                         remember(SimpleNamespace(id=response_id, choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[SimpleNamespace(id=c.get('id')) for c in calls.values()]))]))
                     elif response:
@@ -233,7 +287,8 @@ class Stream:
 
 
 class _async_chain:
-    def __init__(self, events, stream):
+    def __init__(self, events, stream, remember=None):
+        self._remember = remember
         self._events = iter(events)
         self._stream = stream
         self._closed = False
@@ -245,14 +300,18 @@ class _async_chain:
         if self._closed:
             raise StopAsyncIteration
         try:
-            return next(self._events)
+            event = next(self._events)
+            if self._remember: _remember_event(event, self._remember)
+            return event
         except StopIteration:
             pass
         if self._stream is None:
             await self.aclose()
             raise StopAsyncIteration
         try:
-            return await self._stream.__anext__()
+            event = await self._stream.__anext__()
+            if self._remember: _remember_event(event, self._remember)
+            return event
         except BaseException:
             await self.aclose()
             raise
@@ -324,7 +383,8 @@ class AsyncStream:
                                             _get(_get(event, 'item'), 'type') == 'function_call')
                             if has_tool:
                                 self._transferred = True
-                                raise ToolHandoff(_async_chain([event], self._current), current, list(completed))
+                                remember(SimpleNamespace(id=response_id))
+                                raise ToolHandoff(_async_chain([event], self._current, remember), current, list(completed))
                         yield event
                         continue
                     events.append(event)
@@ -396,7 +456,8 @@ class AsyncStream:
                                             _get(_get(event, 'item'), 'type') == 'function_call')
                             if has_tool:
                                 self._transferred = True
-                                raise ToolHandoff(_async_chain(events, self._current), current, list(completed))
+                                remember(SimpleNamespace(id=response_id))
+                                raise ToolHandoff(_async_chain(events, self._current, remember), current, list(completed))
                         for buffered in events:
                             yield buffered
                         events.clear()
@@ -421,7 +482,7 @@ class AsyncStream:
                         for index, call in calls.items())
                 if not internal or not valid_finish or current.get('tool_choice') not in (None, 'auto'):
                     if completed and (ordered or finish != ('stop' if chat else 'completed')):
-                        raise ToolHandoff(_async_chain(events, None), current, list(completed))
+                        raise ToolHandoff(_async_chain(events, None, remember), current, list(completed))
                     if chat:
                         remember(SimpleNamespace(id=response_id, choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[SimpleNamespace(id=c.get('id')) for c in calls.values()]))]))
                     elif response:

@@ -16,10 +16,10 @@ from dataclasses import dataclass
 
 from .reminder import remind
 from .turn_boundary import parse_turn
-from .context_retrieval import ContextEnricher, ContextScope, _catalogue
+from .context_retrieval import ContextEnricher, ContextScope
 from .memory import user_get, memory_recall
 from .rsi.cloud import _region_gateway
-from .tools import definitions, register_tools, drive, dispatch, validate
+from .tools import definitions, register_tools, drive, dispatch, validate, ToolHandoff
 
 
 def _unsupported_input(request):
@@ -54,7 +54,7 @@ class _ContextStore:
             self.entries = {k: v for k, v in self.entries.items() if v[0] > now}
             for identifier in ids:
                 key = (identity, identifier)
-                if key in self.entries:
+                if key in self.entries and self.entries[key][1] is not context:
                     self.entries[key] = (expires, None)
                 else:
                     self.entries[key] = (expires, context)
@@ -202,80 +202,14 @@ class Scope:
             key = os.environ.get("COSENS_API_KEY", "")
             identity = self._context_scope(key).identity if key else None
             ids = _request_ids(request)
-            generation = self._context_store.generation()
-            context = self._context_store.get(identity, ids) if identity else None
-            if context is None or not isinstance(items, (list, tuple)):
+            entry = self._context_store.get_entry(identity, ids) if identity else None
+            if entry is None or not isinstance(items, (list, tuple)):
                 self.last_diagnostic = "CoSens could not restore context for tool continuation from this request"
                 if request.get("previous_response_id"):
                     self.last_diagnostic += "; model provider history may retain earlier context and cannot be retracted"
                 return args, kwargs, None
+            context, expires = entry
             text, rule, query = context
-            try:
-                values = json.loads(text[len(_CONTEXT_PREFIX):])
-            except (TypeError, ValueError):
-                values = {}
-            if not isinstance(values, dict):
-                values = {}
-            checks = {}
-            memory_options = {"virtual_user_id": self.virtual_user_id,
-                              "base_url": _region_gateway(self.region) + "/api/memory", "api_key": key}
-            if self.memory and "profile" in values:
-                checks["profile"] = asyncio.create_task(user_get(**memory_options))
-            if self.memory and "recall" in values and query:
-                checks["recall"] = asyncio.create_task(memory_recall(query=query, token_budget=1000, **memory_options))
-            if self.recipes and "recipes" in values:
-                checks["recipes"] = asyncio.create_task(_recipe_catalogue(self.region, self.virtual_user_id, key))
-            if checks:
-                try:
-                    _, pending = await asyncio.wait(checks.values(), timeout=.2)
-                except asyncio.CancelledError:
-                    for task in checks.values():
-                        task.cancel()
-                    await asyncio.gather(*checks.values(), return_exceptions=True)
-                    raise
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    await asyncio.gather(*pending, return_exceptions=True)
-            recipe_task = checks.get('recipes')
-            if recipe_task is not None and not recipe_task.cancelled():
-                error = recipe_task.exception()
-                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403):
-                    self._rsi_auth_failed = True
-            if not self._context_store.valid(identity, ids, context, generation):
-                self.last_diagnostic = "CoSens could not restore context for tool continuation from this request"
-                if request.get("previous_response_id"):
-                    self.last_diagnostic += "; model provider history may retain earlier context and cannot be retracted"
-                return args, kwargs, None
-            failed = [name for name, task in checks.items() if task.cancelled() or task.exception() is not None]
-            fresh = {}
-            for name, task in checks.items():
-                if name in failed:
-                    continue
-                value = task.result()
-                if name == "recipes":
-                    try:
-                        value, partial = _catalogue(value)
-                    except (TypeError, ValueError, OverflowError):
-                        failed.append(name)
-                        continue
-                    if partial:
-                        fresh["catalogue_partial"] = True
-                if value:
-                    fresh[name] = value
-            changed = fresh != values
-            values = fresh
-            if failed:
-                self._context_store.clear(identity)
-                self.last_diagnostic = "CoSens context retrieval unavailable: " + ", ".join(failed)
-            if request.get("previous_response_id") and (changed or failed):
-                note = "model provider history may retain earlier context and cannot be retracted"
-                self.last_diagnostic = (self.last_diagnostic + "; " if self.last_diagnostic else "CoSens: ") + note
-            if not values:
-                note = "CoSens could not restore context for tool continuation from this request"
-                self.last_diagnostic = (self.last_diagnostic + "; " + note) if self.last_diagnostic else note
-                return args, kwargs, None
-            text = _CONTEXT_PREFIX + json.dumps(values, ensure_ascii=False)
             request = dict(request)
             name = "messages" if "messages" in request else "input"
             pair = _context_pair(name, text)
@@ -289,7 +223,7 @@ class Scope:
                     self.last_diagnostic = "CoSens could not restore context: instructions cannot be safely extended"
                     return args, kwargs, None
                 request["instructions"] = ((instructions + "\n") if instructions else "") + rule
-            return (((request, *args[1:]), kwargs, (text, query)) if args and isinstance(args[0], dict) else (args, request, (text, query)))
+            return (((request, *args[1:]), kwargs, (context, expires)) if args and isinstance(args[0], dict) else (args, request, (context, expires)))
         if not turn.text or not (self.memory or self.recipes):
             return args, kwargs, None
         key = os.environ.get("COSENS_API_KEY", "")
@@ -345,8 +279,8 @@ class Scope:
                 self.last_diagnostic = "CoSens skipped context: instructions cannot be safely extended"
                 return args, kwargs, None
         if args and isinstance(args[0], dict):
-            return (request, *args[1:]), kwargs, (text, turn.text)
-        return args, request, (text, turn.text)
+            return (request, *args[1:]), kwargs, ((text, rule, turn.text), self._context_store.clock() + 300)
+        return args, request, ((text, rule, turn.text), self._context_store.clock() + 300)
 
     def execute(self, create, args, kwargs, turn):
         async def prepare_call():
@@ -396,8 +330,8 @@ class Scope:
                 def remember_stream(result):
                     ids = _response_ids(result)
                     if context_text and ids and identity:
-                        text, query = context_text
-                        self._context_store.put(identity, ids, (text, _CONTEXT_RULE, query), generation)
+                        context, expires = context_text
+                        self._context_store.put(identity, ids, context, generation, expires=expires)
                     recipe = getattr(tool_scope, '_read_recipe', None)
                     if identity and recipe and getattr(tool_scope, '_recipe_call_id', None):
                         self._recipe_store.put(identity, [tool_scope._recipe_call_id, *ids], recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
@@ -447,13 +381,23 @@ class Scope:
                         if name == 'cosens_recipe_get' and tool_scope._pending_recipe:
                             tool_scope._pending_recipe_call_id = call_id
                         return result
-                    result = await drive(registered, native, handle, {d["name"] for d in defs}, validate, include_ids=True)
+                    handoff = None
+                    try:
+                        result = await drive(registered, native, handle, {d["name"] for d in defs}, validate, include_ids=True)
+                    except ToolHandoff as exc:
+                        handoff = exc
+                        result = exc.response
+                    if handoff and context_text and identity:
+                        context, expires = context_text
+                        self._context_store.put(identity, _response_ids(result), context, generation, expires=expires)
                     recipe = getattr(tool_scope, '_read_recipe', None)
                     if identity and recipe and getattr(tool_scope, '_recipe_call_id', None):
                         ids = [tool_scope._recipe_call_id, *_response_ids(result)]
                         self._recipe_store.put(identity, ids, recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
                     elif identity and prior_recipe and recipe is prior_recipe[0]:
                         self._recipe_store.put(identity, _response_ids(result), recipe, recipe_generation, expires=prior_recipe[1])
+                    if handoff:
+                        raise handoff
                     return result
                 response = run_tools() if getattr(create, "_cosens_async_create", False) else await run_tools()
             else:
@@ -466,8 +410,8 @@ class Scope:
                 return response
             ids = _response_ids(response)
             if context_text and ids and identity:
-                text, query = context_text
-                self._context_store.put(identity, ids, (text, _CONTEXT_RULE, query), generation)
+                context, expires = context_text
+                self._context_store.put(identity, ids, context, generation, expires=expires)
             return response
         if getattr(create, "_cosens_async_stream", False):
             class AsyncStream:
