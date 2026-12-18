@@ -467,6 +467,9 @@ test('partial denial invalidates earlier continuation', async () => {
     await client.responses.create({model:'m', previous_response_id:'r1',
       input:[{type:'function_call_output', call_id:'c1', output:'ok'}]});
     assert.doesNotMatch(JSON.stringify(sent[2]), /old-recipe/);
+    await client.responses.create({model:'m', previous_response_id:'r2',
+      input:[{type:'function_call_output', call_id:'c2', output:'ok'}]});
+    assert.match(JSON.stringify(sent[3]), /authorized-recall/);
   } finally {
     globalThis.fetch = original;
     if (old === undefined) delete process.env.COSENS_API_KEY;

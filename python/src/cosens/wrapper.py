@@ -377,6 +377,7 @@ class Scope:
             # Discard prior snapshots without dropping independently authorized results.
             identity = self._context_scope(key).identity
             self._context_store.clear(identity)
+            self._cleared_prior_context = True
             if self._rsi_auth_failed:
                 self._recipe_store.clear(identity)
             if result.diagnostics.get('recall') == 'authentication_failed':
@@ -422,7 +423,11 @@ class Scope:
             generation = self._context_store.generation()
             request_scope = copy(self)
             request_scope._rsi_auth_failed = False
+            request_scope._cleared_prior_context = False
             call_args, call_kwargs, context_text = await request_scope._prepare(args, kwargs, turn)
+            if request_scope._cleared_prior_context:
+                # Account only for our own clear. Concurrent invalidations still win.
+                generation += 1
             self.last_diagnostic = request_scope.last_diagnostic
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
             defs = definitions(self.memory, self.recipes, self.learning, self.resolve_document is not None)

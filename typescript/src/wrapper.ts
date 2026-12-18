@@ -78,6 +78,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
   if (options.resolveDocument !== undefined && (typeof options.resolveDocument !== 'function' || typeof options.fileBaseUrl !== 'string' || !options.fileBaseUrl.trim())) throw new TypeError('resolveDocument requires a callback and an explicit regional fileBaseUrl');
   let profileScope: ContextScope | undefined;
   let profileRevision = savedState.revision;
+  let recipeRevision = 0;
   const recipeSaved = new Map<string, {recipe: {id:string; text:string; versionId:string}; expires:number} | null>();
   type Handoff = {expires:number; scope:Scope; key:string; ambiguous:boolean; calls:Map<string, {name:string; raw:string; result?:Promise<any>; pending?:boolean}>};
   const handoffs = new Map<string,Handoff>();
@@ -124,6 +125,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
     if (captured.result) return captured.result;
     const approval = entry!.scope.beforeLearn ?? beforeLearn;
     if (captured.name === 'cosens_execution_create' && typeof approval !== 'function') throw new Error('learning requires host approval');
+    const handoffRevision = recipeRevision;
     captured.pending = true;
     captured.result = Promise.resolve().then(async () => {
       const callScope:Scope & {pendingRecipe?:{id:string; text:string; versionId:string}} = {...entry!.scope, beforeLearn:approval};
@@ -132,7 +134,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       let result: any;
       try { result = await dispatch(captured.name,args,callScope,entry!.key,undefined,responseId,callId); }
       finally { invalidateMutation(captured.name, identity); }
-      if (captured.name === 'cosens_recipe_get' && callScope.pendingRecipe) {
+      if (handoffRevision === recipeRevision && captured.name === 'cosens_recipe_get' && callScope.pendingRecipe) {
         const identity = createHash('sha256').update([callScope.region,callScope.virtualUserId ?? '',entry!.key].join('\0')).digest('hex');
         const recipeEntry = {recipe:callScope.pendingRecipe, expires:Date.now()+300_000};
         for (const id of [responseId,callId]) {
@@ -201,7 +203,8 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       const priorRecipe = recipeMatches[0];
       if (priorRecipe && priorRecipe.expires > Date.now() && recipeMatches.every(value => value === priorRecipe)) toolScope.readRecipe = priorRecipe.recipe;
       if (toolScope.readRecipe) toolScope.readRecipeExpires = priorRecipe!.expires;
-      const generation = savedState.revision;
+      const initialRecipeRevision = recipeRevision;
+      let generation = savedState.revision;
       const ids = requestIds(request);
       let previous: Saved | null | undefined;
       if (turn.continuation) {
@@ -275,6 +278,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (result.diagnostics.recipes === 'authentication_failed') {
           defs = defs.filter(d => d.name !== 'cosens_recipe_get' && !d.name.startsWith('cosens_execution_'));
           learningToolAvailable = false;
+          recipeRevision++;
           delete toolScope.readRecipe;
           delete toolScope.readRecipeExpires;
           for (const k of recipeSaved.keys()) if (k.startsWith(identity + '\0')) recipeSaved.delete(k);
@@ -282,6 +286,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         const stale = generation !== savedState.revision;
         if (Object.values(result.diagnostics).includes('authentication_failed')) {
           savedState.revision++;
+          generation++; // Only account for this request’s invalidation.
           for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
           if (result.diagnostics.recall === 'authentication_failed') {
             return {native: create(request, ...args.slice(1)), context: undefined};
@@ -351,7 +356,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
             const entry = toolScope.recipeCallId && toolScope.readRecipe
               ? {recipe:toolScope.readRecipe, expires:toolScope.readRecipeExpires!}
               : priorRecipe && toolScope.readRecipe === priorRecipe.recipe ? priorRecipe : undefined;
-            if (entry && entry.expires > Date.now()) {
+            if (initialRecipeRevision === recipeRevision && entry && entry.expires > Date.now()) {
               for (const id of [...(toolScope.recipeCallId ? [toolScope.recipeCallId] : []), ...responseIds(data)]) {
                 const k = identity + '\0' + id;
                 recipeSaved.set(k, recipeSaved.has(k) ? null : entry);
@@ -391,7 +396,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         const entry = toolScope.recipeCallId && toolScope.readRecipe
           ? {recipe:toolScope.readRecipe, expires:toolScope.readRecipeExpires!}
           : priorRecipe && toolScope.readRecipe === priorRecipe.recipe ? priorRecipe : undefined;
-        if (entry && entry.expires > Date.now()) {
+        if (initialRecipeRevision === recipeRevision && entry && entry.expires > Date.now()) {
           const ids = [...(toolScope.recipeCallId ? [toolScope.recipeCallId] : []), ...responseIds(data)];
           for (const id of ids) {
             const k = identity + '\0' + id;

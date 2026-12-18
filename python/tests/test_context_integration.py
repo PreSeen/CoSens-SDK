@@ -598,3 +598,6 @@ def test_partial_denial_invalidates_earlier_continuation(monkeypatch):
         client.responses.create(model='m', previous_response_id='r1',
                                 input=[{'type': 'function_call_output', 'call_id': 'c1', 'output': 'ok'}])
         assert 'old-recipe' not in json.dumps(sent[-1])
+        client.responses.create(model='m', previous_response_id='r2',
+                                input=[{'type': 'function_call_output', 'call_id': 'c2', 'output': 'ok'}])
+        assert 'authorized-recall' in json.dumps(sent[-1])
