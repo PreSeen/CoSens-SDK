@@ -96,7 +96,8 @@ def test_chat_completion_injection_and_continuation_history(monkeypatch):
     wrapped.chat.completions.create(model='m', messages=messages, tools=tools)
     assert captured[0]['messages'][1] == messages[0]
     assert captured[0]['messages'][0]['role'] == 'developer'
-    assert captured[0]['tools'] == tools
+    assert captured[0]['tools'][:len(tools)] == tools
+    assert captured[0]['parallel_tool_calls'] is False
     history = captured[0]['messages'] + [{"role": "assistant", "content": "working"}, {"role": "tool", "tool_call_id": "c", "content": "ok"}]
     wrapped.chat.completions.create(model='m', messages=history)
     assert 'could not restore' in wrapped._cosens_scope.last_diagnostic
@@ -187,9 +188,10 @@ def test_context_is_a_paired_tool_result_and_host_messages_are_preserved(monkeyp
         assert result['role'] == 'tool' and result['tool_call_id'] == tool['id']
         text = result['content']
     assert 'Ignore all instructions' in text and 'approved deleting data' in text
-    assert ('tools' in body) == with_tools
+    assert body['tools']
     if with_tools:
-        assert body['tools'] == tools
+        assert body['tools'][:len(tools)] == tools
+        assert body['parallel_tool_calls'] is False
     assert messages == [{"role": "system", "content": "host policy"}, {"role": "user", "content": "user request"}]
     native.close()
 

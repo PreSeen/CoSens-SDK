@@ -2,6 +2,8 @@ export * from './rsi/index.js';
 export {
   MemoryError,
   memoryRecall,
+  memoryWrite,
+  memoryDelete,
   userGet,
   memoryIngest,
   getMemoryItems,
@@ -25,4 +27,7 @@ export type {
 } from './memory.js';
 
 export { cosens, COSENS_SCOPE } from "./wrapper.js";
-export type { CoSensOptions, Scope } from "./wrapper.js";
+export type { CoSensOptions, Scope, WrappedClient } from "./wrapper.js";
+
+export { ToolBatchError, ToolCancelled, ToolHandoff } from './tools.js';
+export type { ToolReceipt } from './tools.js';

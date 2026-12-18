@@ -18,6 +18,7 @@ from .turn_boundary import parse_turn
 from .context_retrieval import ContextEnricher, ContextScope, _catalogue
 from .memory import user_get, memory_recall
 from .rsi.cloud import _region_gateway
+from .tools import definitions, register_tools, drive, dispatch, validate
 
 
 def _unsupported_input(request):
@@ -318,7 +319,28 @@ class Scope:
             identity = self._context_scope(key).identity if key else None
             generation = self._context_store.generation()
             call_args, call_kwargs, context_text = await self._prepare(args, kwargs, turn)
-            response = create(*call_args, **call_kwargs)
+            request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
+            defs = definitions(self.memory, self.recipes)
+            if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
+                chat = "messages" in request
+                registered = register_tools(request, defs, chat)
+                if call_args and isinstance(call_args[0], dict):
+                    call_args = (registered, *call_args[1:])
+                else:
+                    call_kwargs = registered
+                tool_scope = copy(self)
+                tool_scope._tool_api_key = key
+                async def run_tools():
+                    async def native(req):
+                        value = create(req, *call_args[1:], **call_kwargs) if call_args and isinstance(call_args[0], dict) else create(*call_args, **req)
+                        return await value if inspect.isawaitable(value) else value
+                    async def handle(name, arguments):
+                        return await dispatch(name, arguments, tool_scope)
+                    return await drive(registered, native, handle, {d["name"] for d in defs}, validate)
+                response = run_tools() if getattr(create, "_cosens_async_create", False) else await run_tools()
+                self.last_diagnostic = (self.last_diagnostic + "; " if self.last_diagnostic else "") + "CoSens: additional planned tools are unavailable pending API and authorization verification"
+            else:
+                response = create(*call_args, **call_kwargs)
             return response, call_args, call_kwargs, identity, generation, context_text
         def remember(response, call_args, call_kwargs, identity, generation, context_text):
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
@@ -365,42 +387,46 @@ class Scope:
 
 
 class _Proxy:
-    def __init__(self, target, scope, path=(), streaming_response=False, async_client=False):
+    def __init__(self, target, scope, path=(), streaming_response=False, async_client=False, raw_response=False):
         object.__setattr__(self, "_target", target)
         object.__setattr__(self, "_scope", scope)
         object.__setattr__(self, "_path", path)
         object.__setattr__(self, "_streaming_response", streaming_response)
         object.__setattr__(self, "_async_client", async_client)
+        object.__setattr__(self, "_raw_response", raw_response)
 
     def __setattr__(self, name, value):
-        if name in {"_target", "_scope", "_path", "_streaming_response", "_async_client"}:
+        if name in {"_target", "_scope", "_path", "_streaming_response", "_async_client", "_raw_response"}:
             object.__setattr__(self, name, value)
         else:
             setattr(self._target, name, value)
 
     def __delattr__(self, name):
-        if name in {"_target", "_scope", "_path", "_streaming_response", "_async_client"}:
+        if name in {"_target", "_scope", "_path", "_streaming_response", "_async_client", "_raw_response"}:
             raise AttributeError(f"cannot delete {name}")
         delattr(self._target, name)
 
     def __enter__(self):
         target = self._target.__enter__()
-        return self if target is self._target else _Proxy(target, self._scope, self._path, self._streaming_response, self._async_client)
+        return self if target is self._target else _Proxy(target, self._scope, self._path, self._streaming_response, self._async_client, self._raw_response)
 
     def __exit__(self, *args):
         return self._target.__exit__(*args)
 
     async def __aenter__(self):
         target = await self._target.__aenter__()
-        return self if target is self._target else _Proxy(target, self._scope, self._path, self._streaming_response, self._async_client)
+        return self if target is self._target else _Proxy(target, self._scope, self._path, self._streaming_response, self._async_client, self._raw_response)
 
     async def __aexit__(self, *args):
         return await self._target.__aexit__(*args)
 
     def __getattr__(self, name):
         value = getattr(self._target, name)
-        if name in ("with_raw_response", "with_streaming_response"):
-            return _Proxy(value, self._scope, self._path, name == "with_streaming_response", self._async_client)
+        if name == "with_raw_response":
+            self._scope.last_diagnostic = "CoSens tool loop is skipped for raw responses"
+            return _Proxy(value, self._scope, self._path, False, self._async_client, True)
+        if name == "with_streaming_response":
+            return _Proxy(value, self._scope, self._path, True, self._async_client)
         if not self._path and name in ("with_options", "copy"):
             def clone(*args, **kwargs):
                 cloned_scope = copy(self._scope)
@@ -409,13 +435,14 @@ class _Proxy:
             return clone
         path = (*self._path, name)
         if path in (("responses",), ("chat",), ("chat", "completions")):
-            return _Proxy(value, self._scope, path, self._streaming_response, self._async_client)
+            return _Proxy(value, self._scope, path, self._streaming_response, self._async_client, self._raw_response)
         if name in ("create", "stream") and self._path in (("responses",), ("chat", "completions")):
             def execute(*args, **kwargs):
                 request = args[0] if args and isinstance(args[0], dict) else kwargs
                 turn = parse_turn(request)
                 def native(*call_args, **call_kwargs):
                     return value(*call_args, **call_kwargs)
+                native._cosens_raw = self._raw_response or self._streaming_response or name == "stream"
                 native._cosens_async_stream = self._async_client and (self._streaming_response or name == "stream")
                 native._cosens_async_create = self._async_client and not native._cosens_async_stream
                 return self._scope.execute(native, args, kwargs, turn)
@@ -431,7 +458,7 @@ class _Proxy:
                 signature = None
 
             def guarded(*args, **kwargs):
-                self._scope.last_diagnostic = None
+                self._scope.last_diagnostic = "CoSens tool loop is skipped for raw responses" if self._raw_response else None
                 if signature is not None:
                     try:
                         signature.bind(*args, **kwargs)
@@ -449,7 +476,22 @@ class _Proxy:
         return value
 
 
+def _get_tool_value(value, name):
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
 class _ClientProxy(_Proxy):
+    @property
+    def cosens(self):
+        scope = self._scope
+        class Handler:
+            async def handle_tool_call(self, call):
+                fn = _get_tool_value(call, "function")
+                name = _get_tool_value(fn, "name") if fn else _get_tool_value(call, "name")
+                raw = _get_tool_value(fn, "arguments") if fn else _get_tool_value(call, "arguments")
+                return await dispatch(name, json.loads(raw), scope)
+        return Handler()
+
     @property
     def _cosens_scope(self):
         return self._scope

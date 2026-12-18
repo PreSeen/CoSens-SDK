@@ -5,7 +5,7 @@ import { rejectVirtualUser, selectedVirtualUser, type VirtualUserSelection } fro
 const SERVICE_URL = 'https://rsi.cosens.ai/api/memory';
 const FILE_SERVICE_URL = 'https://api.cosens.ai';
 
-export interface MemoryEndpointOptions { baseUrl?: string; apiKey?: string }
+export interface MemoryEndpointOptions { baseUrl?: string; apiKey?: string; signal?: AbortSignal }
 
 export interface MemoryIngest extends MemoryEndpointOptions, VirtualUserSelection {
   content: string;
@@ -102,11 +102,21 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
   query: string;
   tokenBudget?: number;
 }) {
-  const { query, tokenBudget = 1000, baseUrl, apiKey } = options;
+  const { query, tokenBudget = 1000, baseUrl, apiKey, signal } = options;
   return request<MemoryRecallResult>('POST', '/recall', {
     query,
     token_budget: boundedInteger(tokenBudget, 'tokenBudget', 1, 8000),
-  }, options, { baseUrl, apiKey });
+  }, options, { baseUrl, apiKey, signal });
+}
+
+export function memoryWrite(options: MemoryEndpointOptions & VirtualUserSelection & {data: string; createdAt?: string}) {
+  if (typeof options.data !== 'string' || !options.data.trim() || Buffer.byteLength(options.data, 'utf8') > 30000) throw new TypeError('data must be nonempty and at most 30000 UTF-8 bytes');
+  return request('POST', '/write', {data:options.data, ...(options.createdAt === undefined ? {} : {created_at:options.createdAt})}, options, options);
+}
+export function memoryDelete(options: MemoryEndpointOptions & VirtualUserSelection & {uuid: string; targetType: 'episode' | 'entity' | 'edge' | 'document'}) {
+  if (typeof options.uuid !== 'string' || !options.uuid.trim()) throw new TypeError('uuid must be a nonempty string');
+  if (!['episode','entity','edge','document'].includes(options.targetType)) throw new TypeError('invalid targetType');
+  return request('POST', '/delete', {uuid:options.uuid, target_type:options.targetType}, options, options);
 }
 
 /** Reads the selected user's profile; private memories are excluded by default. */
@@ -340,9 +350,10 @@ async function request<T = Record<string, unknown>>(
       headers,
       body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
   } catch {
+    if (options.signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     throw new MemoryError('CoSens Memory request failed');
   }
   const header = response.headers.get('x-request-id');

@@ -1,0 +1,148 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { drive, registerTools } from '../src/tools.js';
+const reply = (...calls: [string, string][]) => ({status:'completed',output: calls.map(([call_id, name]) => ({type:'function_call', call_id, name, arguments:'{}'}))});
+test('pure calls continue without mutating input', async () => {
+ const request = {input:'hello'}; const seen: any[] = [];
+ await drive(request, async r => { seen.push(r); return seen.length === 1 ? reply(['a','cosens_recipe_get']) : reply(); }, async () => ({value:1}), new Set(['cosens_recipe_get']));
+ assert.equal(seen.length, 2); assert.deepEqual(seen[1].input.at(-1), {type:'function_call_output', call_id:'a', output:'{"value":1}'}); assert.deepEqual(request, {input:'hello'});
+});
+test('mixed batch handed back untouched and limit enforced', async () => {
+ const response = reply(['a','business'], ['b','cosens_recipe_get']);
+ assert.equal(await drive({input:'hello'}, async () => response, async () => { throw Error('must not execute'); }, new Set(['cosens_recipe_get'])), response);
+ let counter = 0;
+ await assert.rejects(drive({input:'hello'}, async () => reply([String(counter++),'cosens_recipe_get']), async () => ({}), new Set(['cosens_recipe_get'])), (e: any) => /4/.test(String(e.cause)));
+ assert.throws(() => registerTools({tools:[{type:'function',name:'cosens_recipe_get'}]}, [{name:'cosens_recipe_get'}], false), /collision/);
+});
+
+test('wrapper executes registered recipe call', async () => {
+ const {cosens} = await import('../src/wrapper.js');
+ const oldFetch = globalThis.fetch; const oldKey = process.env.COSENS_API_KEY;
+ process.env.COSENS_API_KEY = 'test-key';
+ globalThis.fetch = (async (url: any) => {
+   const u = String(url);
+   const body = u.includes('/recipes/') ? {id:'r'} : u.endsWith('/recipes') ? [] : {};
+   return new Response(JSON.stringify(body), {status:200, headers:{'Content-Type':'application/json'}});
+ }) as typeof fetch;
+ try {
+   const calls: any[] = [];
+   const native = {responses:{create: async (req: any) => { calls.push(req); return calls.length === 1 ? {status:'completed',output:[{type:'function_call',call_id:'id1',name:'cosens_recipe_get',arguments:'{"recipe_id":"r"}'}]} : {status:'completed',output:[]}; }}};
+   await cosens(native, {region:'US'}).responses.create({input:'hello'});
+   assert.equal(calls.length, 2); assert.equal(calls[1].input.at(-1).call_id, 'id1');
+ } finally {globalThis.fetch = oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey;}
+});
+
+test('write and delete use gateway contract', async () => {
+ const {dispatch} = await import('../src/tools.js'); const oldFetch = globalThis.fetch; const oldKey = process.env.COSENS_API_KEY;
+ process.env.COSENS_API_KEY = 'test-key'; const calls: any[] = [];
+ globalThis.fetch = (async (url: any, init: any) => { calls.push([String(url), JSON.parse(init.body), new Headers(init.headers).get('X-Virtual-User-Id')]); return new Response('{}', {status:200}); }) as typeof fetch;
+ try {
+   const scope = {region:'US', virtualUserId:'vu', memory:true, recipes:true};
+   await dispatch('cosens_memory_write', {data:'hello'}, scope);
+   await dispatch('cosens_memory_delete', {uuid:'id',target_type:'episode'}, scope);
+   assert.deepEqual(calls.map(x => [new URL(x[0]).pathname,x[1],x[2]]), [['/api/memory/write',{data:'hello'},'vu'],['/api/memory/delete',{uuid:'id',target_type:'episode'},'vu']]);
+   await assert.rejects(dispatch('cosens_memory_delete', {uuid:'id',target_type:'bad'}, scope));
+ } finally {globalThis.fetch = oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey;}
+});
+
+test('chat parallel calls return results under their original IDs', async () => {
+ const chat = (...pairs: [string,string][]) => ({choices:[{finish_reason:pairs.length ? 'tool_calls' : 'stop',message:{role:'assistant',content:null,tool_calls:pairs.map(([id,name]) => ({id,type:'function',function:{name,arguments:'{}'}}))}}]});
+ const calls: any[] = [];
+ await drive({messages:[{role:'user',content:'hi'}]}, async req => {calls.push(req); return calls.length === 1 ? chat(['a','cosens_recipe_get'],['b','cosens_memory_recall']) : chat();}, async name => ({name}), new Set(['cosens_recipe_get','cosens_memory_recall']));
+ assert.deepEqual(calls[1].messages.slice(-2).map((x: any) => x.tool_call_id), ['a','b']);
+});
+
+
+test('preflights whole batch and rejects repeated IDs', async () => {
+ const {validate} = await import('../src/tools.js'); const executed: string[] = [];
+ const invalid = {status:'completed',output:[{type:'function_call',call_id:'1',name:'cosens_memory_write',arguments:'{"data":"ok"}'},{type:'function_call',call_id:'2',name:'cosens_memory_delete',arguments:'{"uuid":"id","target_type":"bad"}'}]};
+ const dispatch = async (name: string) => {executed.push(name); return {};};
+ await assert.rejects(drive({input:'hi'}, async () => invalid, dispatch, new Set(['cosens_memory_write','cosens_memory_delete']), validate)); assert.deepEqual(executed, []);
+ await assert.rejects(drive({input:'hi'}, async () => reply(['same','cosens_recipe_get']), dispatch, new Set(['cosens_recipe_get'])), (e: any) => /across turns/.test(String(e.cause))); assert.deepEqual(executed,['cosens_recipe_get']);
+});
+test('unknown native calls and forced choice return to host', async () => {
+ const response = {status:'completed',output:[...reply(['1','cosens_recipe_get']).output,{type:'custom_tool_call',call_id:'2'}]};
+ const dispatch = async () => {throw Error('unexpected execution');};
+ assert.equal(await drive({input:'hi'}, async () => response, dispatch, new Set(['cosens_recipe_get'])), response);
+ const only = reply(['1','cosens_recipe_get']); assert.equal(await drive({input:'hi',tool_choice:{type:'function',name:'cosens_recipe_get'}}, async () => only, dispatch, new Set(['cosens_recipe_get'])), only);
+});
+
+
+test('wrapper binds credentials before model round', async () => {
+ const {cosens} = await import('../src/wrapper.js'); const oldFetch = globalThis.fetch; const oldKey = process.env.COSENS_API_KEY;
+ process.env.COSENS_API_KEY = 'original'; let toolAuth: string | null = null;
+ globalThis.fetch = (async (url: any, init: any) => {const u = String(url); if (u.includes('/recipes/')) toolAuth = new Headers(init.headers).get('Authorization'); return new Response(JSON.stringify(u.endsWith('/recipes') ? [] : {}), {status:200});}) as typeof fetch;
+ try {
+  let count = 0;
+  const native = {responses:{create: async () => {process.env.COSENS_API_KEY = 'changed'; return count++ === 0 ? {status:'completed',output:[{type:'function_call',call_id:'id',name:'cosens_recipe_get',arguments:'{"recipe_id":"r"}'}]} : {status:'completed',output:[]};}}};
+  await cosens(native, {region:'US'}).responses.create({input:'hi'}); assert.equal(toolAuth,'Bearer original');
+ } finally {globalThis.fetch = oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey;}
+});
+
+test('partial batch failure exposes completed receipts', async () => {
+ const {ToolBatchError} = await import('../src/tools.js');
+ await assert.rejects(drive({input:'hi'}, async () => reply(['1','cosens_memory_write'],['2','cosens_memory_delete']), async name => {if (name === 'cosens_memory_delete') throw Error('failed'); return {episode_id:'saved'};}, new Set(['cosens_memory_write','cosens_memory_delete'])), (e: any) => {assert.ok(e instanceof ToolBatchError); assert.deepEqual(e.completed,[{call_id:'1',output:'{"episode_id":"saved"}'}]); return true;});
+});
+
+test('later failures retain receipts and timeout outcome is unknown', async () => {
+ const {ToolBatchError} = await import('../src/tools.js');
+ for (const mode of ['create','duplicate','limit','serialize']) {
+  let count = 0;
+  const create = async () => {count++; if (mode === 'create' && count === 2) throw Error('model failed'); return reply([mode === 'duplicate' ? 'same' : String(count),'cosens_recipe_get']);};
+  const dispatch = async () => mode === 'serialize' ? 1n : {ok:true};
+  await assert.rejects(drive({input:'hi'}, create, dispatch, new Set(['cosens_recipe_get'])), (e: any) => {assert.ok(e instanceof ToolBatchError); assert.equal(e.completed[0].call_id,mode === 'duplicate' ? 'same' : '1'); if (mode === 'serialize') assert.equal(e.completed[0].result,1n); assert.equal(e.unknownCallId,undefined); return true;});
+ }
+ let calls = 0;
+ await assert.rejects(drive({input:'hi'}, async () => reply(['timeout','cosens_memory_write']), async () => {calls++; throw Error('timeout');}, new Set(['cosens_memory_write'])), (e: any) => {assert.ok(e instanceof ToolBatchError); assert.deepEqual(e.completed,[]); assert.equal(e.unknownCallId,'timeout'); return true;});
+ assert.equal(calls,1);
+});
+test('later mixed handoff exposes response, history and receipts', async () => {
+ const {ToolHandoff} = await import('../src/tools.js'); let count = 0; const mixed = reply(['b','business'],['c','cosens_recipe_get']);
+ await assert.rejects(drive({input:'hi'}, async () => count++ ? mixed : reply(['a','cosens_recipe_get']), async () => ({ok:true}), new Set(['cosens_recipe_get'])), (e: any) => {assert.ok(e instanceof ToolHandoff); assert.equal(e.response,mixed); assert.equal(e.request.input.at(-1).call_id,'a'); assert.equal(e.completed[0].call_id,'a'); return true;});
+});
+test('incomplete model calls never execute', async () => {
+ const response = {...reply(['a','cosens_recipe_get']),status:'incomplete'};
+ assert.equal(await drive({input:'hi'}, async () => response, async () => {throw Error('unexpected');}, new Set(['cosens_recipe_get'])), response);
+});
+
+test('aborted call retains unknown outcome and is not retried', async () => {
+ const {ToolCancelled} = await import('../src/index.js'); let calls = 0;
+ await assert.rejects(drive({input:'hi'}, async () => reply(['id','cosens_memory_write']), async () => {calls++; throw new DOMException('cancelled','AbortError');}, new Set(['cosens_memory_write'])), (e: any) => {assert.ok(e instanceof ToolCancelled); assert.equal(e.name,'AbortError'); assert.equal(e.unknownCallId,'id'); assert.equal(e.cause.name,'AbortError'); return true;});
+ assert.equal(calls,1);
+});
+
+test('incomplete final response after tool is handed off with receipts', async () => {
+ const {ToolHandoff} = await import('../src/index.js'); let count = 0; const incomplete = {status:'incomplete', output:[]};
+ await assert.rejects(drive({input:'hi'}, async () => count++ ? incomplete : reply(['id','cosens_recipe_get']), async () => ({ok:true}), new Set(['cosens_recipe_get'])), (e: any) => {assert.ok(e instanceof ToolHandoff); assert.equal(e.response,incomplete); assert.equal(e.request.input.at(-1).call_id,'id'); assert.equal(e.completed[0].call_id,'id'); return true;});
+});
+
+test('caller abort reaches real fetch and prevents following write batch call', async () => {
+ const {createServer} = await import('node:http');
+ const {once} = await import('node:events');
+ const {cosens} = await import('../src/wrapper.js');
+ const {ToolCancelled} = await import('../src/index.js');
+ const oldFetch = globalThis.fetch, oldKey = process.env.COSENS_API_KEY;
+ const controller = new AbortController(); const paths: string[] = [];
+ const server = createServer((req, res) => {
+   paths.push(req.url!);
+   if (req.url === '/api/memory/write') { req.on('data', () => {}); req.on('end', () => controller.abort()); return; }
+   res.writeHead(200, {'Content-Type':'application/json'}); res.end('{}');
+ });
+ server.listen(0,'127.0.0.1'); await once(server,'listening');
+ const address = server.address(); if (!address || typeof address === 'string') throw Error('no address');
+ const base = `http://127.0.0.1:${address.port}`;
+ process.env.COSENS_API_KEY = 'test-key';
+ globalThis.fetch = ((url: any, init: any) => {
+   const path = new URL(String(url)).pathname;
+   if (path === '/api/memory/write' || path === '/api/memory/delete') return oldFetch(base + path, init);
+   return Promise.resolve(new Response(path.endsWith('/recipes') ? '[]' : '{}', {status:200}));
+ }) as typeof fetch;
+ try {
+   const native = {responses:{create: async () => ({status:'completed',output:[{type:'function_call',call_id:'w',name:'cosens_memory_write',arguments:'{"data":"hi"}'},{type:'function_call',call_id:'d',name:'cosens_memory_delete',arguments:'{"uuid":"id","target_type":"episode"}'}]})}};
+   await assert.rejects((cosens(native,{region:'US'}).responses.create as any)({input:'hi'}, {signal:controller.signal}), (e: any) => {assert.ok(e instanceof ToolCancelled); assert.equal(e.unknownCallId,'w'); return true;});
+   assert.deepEqual(paths, ['/api/memory/write']);
+ } finally {
+   globalThis.fetch = oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey;
+   server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+ }
+});

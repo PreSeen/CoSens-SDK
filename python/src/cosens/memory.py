@@ -48,6 +48,23 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
     )
 
 
+async def memory_write(*, data, created_at=None, virtual_user_id=None, base_url=None, api_key=None):
+    if not isinstance(data, str) or not data.strip() or len(data.encode("utf-8")) > 30000:
+        raise ValueError("data must be nonempty and at most 30000 UTF-8 bytes")
+    body = {"data": data}
+    if created_at is not None:
+        body["created_at"] = created_at
+    return await _request("POST", "/write", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def memory_delete(*, uuid, target_type, virtual_user_id=None, base_url=None, api_key=None):
+    if not isinstance(uuid, str) or not uuid.strip():
+        raise ValueError("uuid must be a nonempty string")
+    if target_type not in ("episode", "entity", "edge", "document"):
+        raise ValueError("invalid target_type")
+    return await _request("POST", "/delete", {"uuid": uuid, "target_type": target_type}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
 async def user_get(*, query=None, include_private=False, virtual_user_id=None, base_url=None, api_key=None):
     """Read the selected user's profile; private memories are excluded by default."""
     if not isinstance(include_private, bool):

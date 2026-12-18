@@ -1,0 +1,135 @@
+export type ToolReceipt = {call_id: string; output?: string; result?: unknown};
+export class ToolBatchError extends Error {
+  constructor(readonly completed: ToolReceipt[], readonly unknownCallId: string | undefined, cause: unknown) {
+    super('CoSens tool processing failed; inspect completed and unknownCallId before retry', {cause});
+  }
+}
+export class ToolCancelled extends Error {
+  constructor(readonly completed: ToolReceipt[], readonly unknownCallId: string | undefined, cause: unknown) {
+    super('CoSens tool processing cancelled; inspect completed and unknownCallId', {cause});
+    this.name = 'AbortError';
+  }
+}
+export class ToolHandoff extends Error {
+  constructor(readonly response: any, readonly request: any, readonly completed: ToolReceipt[]) {
+    super('CoSens tool processing requires host handoff');
+  }
+}
+/** Native function calling helpers. Only explicitly enabled names may execute. */
+export function registerTools(request: any, definitions: any[], chat: boolean): any {
+  const existing = request.tools ?? [];
+  const names = new Set(existing.map((x: any) => chat ? x.function?.name : x.name));
+  if (definitions.some(item => names.has(item.name))) throw new Error('CoSens tool name collision');
+  const additions = definitions.map(item => chat ? {type:'function', function:item} : {type:'function', ...item});
+  return {...request, tools:[...existing, ...additions], ...(existing.length && additions.length ? {parallel_tool_calls:false} : {})};
+}
+export async function drive(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any) => PromiseLike<any>, enabled: Set<string>, validate?: (name: string, args: any) => void, signal?: AbortSignal): Promise<any> {
+  const completed: ToolReceipt[] = [];
+  const state: {unknownCallId?: string} = {};
+  try { return await driveInner(request, create, dispatch, enabled, validate, completed, state, signal); }
+  catch (error) {
+    if (error instanceof ToolHandoff) throw error;
+    if ((completed.length || state.unknownCallId !== undefined) && error instanceof Error && error.name === 'AbortError') throw new ToolCancelled(completed, state.unknownCallId, error);
+    if (completed.length || state.unknownCallId !== undefined) throw new ToolBatchError(completed, state.unknownCallId, error);
+    throw error;
+  }
+}
+async function driveInner(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any) => PromiseLike<any>, enabled: Set<string>, validate: ((name: string, args: any) => void) | undefined, completed: ToolReceipt[], state: {unknownCallId?: string}, signal?: AbortSignal): Promise<any> {
+  let current = {...request};
+  const handoff = (response: any): any => { if (completed.length) throw new ToolHandoff(response, current, [...completed]); return response; };
+  const chat = 'messages' in current;
+  const usedIds = new Set<string>();
+  const checkAbort = () => { if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError'); };
+  for (let turn = 0; turn <= 4; turn++) {
+    checkAbort();
+    const response = await create(current);
+    const choices = response.choices ?? [];
+    if (chat && choices.length !== 1) return handoff(response);
+    const message = chat ? choices[0].message : undefined;
+    const output = response.output ?? [];
+    if (!chat && output.some((x: any) => !['function_call','reasoning','message'].includes(x.type))) return handoff(response);
+    const calls = chat ? (message?.tool_calls ?? []) : output.filter((x: any) => x.type === 'function_call');
+    if (chat && calls.some((x: any) => x.type !== 'function')) return handoff(response);
+    const parsed = calls.map((x: any) => chat ? [x.id, x.function?.name, x.function?.arguments] : [x.call_id, x.name, x.arguments]);
+    if (!parsed.length) {
+      if (completed.length && ((chat && choices[0].finish_reason !== 'stop') || (!chat && response.status !== 'completed'))) return handoff(response);
+      return response;
+    }
+    if ((current.tool_choice != null && current.tool_choice !== 'auto') || parsed.some((x: any[]) => !enabled.has(x[1]))) return handoff(response);
+    if ((chat && choices[0].finish_reason !== 'tool_calls') || (!chat && response.status !== 'completed')) return handoff(response);
+    if (turn === 4) throw new Error('CoSens tool limit exceeded: 4 turns');
+    const ids = parsed.map((x: any[]) => x[0]);
+    if (ids.some((x: any) => typeof x !== 'string' || !x) || new Set(ids).size !== ids.length) throw new Error('invalid or duplicate tool call ID');
+    if (ids.some((id: string) => usedIds.has(id))) throw new Error('duplicate tool call ID across turns');
+    const args = parsed.map((x: any[]) => JSON.parse(x[2]));
+    if (args.some((x: any) => !x || typeof x !== 'object' || Array.isArray(x))) throw new Error('tool arguments must be JSON objects');
+    if (validate) parsed.forEach((x: any[], i: number) => validate(x[1], args[i]));
+    ids.forEach((id: string) => usedIds.add(id));
+    const results: string[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      checkAbort();
+      state.unknownCallId = parsed[i][0];
+      const result = await dispatch(parsed[i][1], args[i]);
+      state.unknownCallId = undefined;
+      const receipt: ToolReceipt = {call_id:parsed[i][0], result};
+      completed.push(receipt);
+      const encoded = JSON.stringify(result);
+      if (encoded === undefined) throw new Error('tool result is not JSON serializable');
+      delete receipt.result; receipt.output = encoded; results.push(encoded);
+    }
+    if (chat) current = {...current, messages:[...current.messages, message, ...parsed.map((x: any[], i: number) => ({role:'tool', tool_call_id:x[0], content:results[i]}))]};
+    else {
+      const prior = typeof current.input === 'string' ? [{role:'user',content:current.input}] : (current.input ?? []);
+      current = {...current, input:[...prior, ...output, ...parsed.map((x: any[], i: number) => ({type:'function_call_output', call_id:x[0], output:results[i]}))]};
+    }
+  }
+  throw new Error('unreachable');
+}
+
+export function definitions(memory: boolean, recipes: boolean): any[] {
+  const result: any[] = [];
+  if (memory) result.push({name:'cosens_memory_recall', description:'Search memories relevant to a focused query.', parameters:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false}});
+  if (memory) result.push(
+    {name:'cosens_memory_write', description:'Save durable memory when appropriate.', parameters:{type:'object',properties:{data:{type:'string'},created_at:{type:'string'}},required:['data'],additionalProperties:false}},
+    {name:'cosens_memory_delete', description:'Only on explicit user request, delete the known UUID. Episode deletes the memory source; document deletes the file but derived memories remain. Entity and edge repair the graph and do not forget their source.', parameters:{type:'object',properties:{uuid:{type:'string'},target_type:{type:'string',enum:['episode','entity','edge','document']}},required:['uuid','target_type'],additionalProperties:false}},
+  );
+  if (recipes) result.push({name:'cosens_recipe_get', description:'Read the active version of a recipe by ID.', parameters:{type:'object',properties:{recipe_id:{type:'string'}},required:['recipe_id'],additionalProperties:false}});
+  return result;
+}
+export async function dispatch(name: string, args: any, scope: {region: string; virtualUserId?: string; memory: boolean; recipes: boolean}, boundKey?: string, signal?: AbortSignal): Promise<any> {
+  const {regionBaseUrl} = await import('./rsi/cloud.js');
+  const key = boundKey ?? process.env.COSENS_API_KEY;
+  if (!key || /[\s\x00-\x1f\x7f]/.test(key)) throw new Error('Set COSENS_API_KEY to the bare CoSens API key');
+  if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+  const common = {baseUrl:regionBaseUrl.parse(scope.region) + '/api/memory', apiKey:key, virtualUserId:scope.virtualUserId, signal};
+  if (name === 'cosens_memory_recall' && scope.memory) {
+    if (Object.keys(args).length !== 1 || typeof args.query !== 'string' || !args.query.trim()) throw new Error('query must be a nonempty string');
+    const {memoryRecall} = await import('./memory.js');
+    return memoryRecall({...common, query:args.query});
+  }
+  if ((name === 'cosens_memory_write' || name === 'cosens_memory_delete') && scope.memory) {
+    const allowed = name === 'cosens_memory_write' ? ['data','created_at'] : ['uuid','target_type'];
+    if (Object.keys(args).some(k => !allowed.includes(k))) throw new Error('unknown tool argument');
+    const {memoryWrite, memoryDelete} = await import('./memory.js');
+    return name === 'cosens_memory_write' ? memoryWrite({...common, data:args.data, createdAt:args.created_at}) : memoryDelete({...common, uuid:args.uuid, targetType:args.target_type});
+  }
+  if (name === 'cosens_recipe_get' && scope.recipes) {
+    if (Object.keys(args).length !== 1 || typeof args.recipe_id !== 'string' || !args.recipe_id || ['.','..'].includes(args.recipe_id)) throw new Error('recipe_id must be a valid ID');
+    const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
+    if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
+    const response = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+    if (!response.ok) throw new Error(`CoSens recipe request failed (${response.status})`);
+    return response.json();
+  }
+  throw new Error('unknown or disabled CoSens tool');
+}
+
+export function validate(name: string, args: any): void {
+  const allowed: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data','created_at'],cosens_memory_delete:['uuid','target_type']};
+  const required: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data'],cosens_memory_delete:['uuid','target_type']};
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !allowed[name] || Object.keys(args).some(k => !allowed[name].includes(k)) || required[name].some(k => !(k in args))) throw new Error('invalid tool arguments');
+  if (Object.values(args).some(v => typeof v !== 'string' || !v.trim())) throw new Error('tool arguments must be nonempty strings');
+  if (name === 'cosens_memory_delete' && !['episode','document','entity','edge'].includes(args.target_type)) throw new Error('invalid target_type');
+  if (name === 'cosens_memory_write' && Buffer.byteLength(args.data, 'utf8') > 30000) throw new Error('data exceeds 30000 UTF-8 bytes');
+  if (name === 'cosens_recipe_get' && ['.','..'].includes(args.recipe_id)) throw new Error('invalid recipe ID');
+}

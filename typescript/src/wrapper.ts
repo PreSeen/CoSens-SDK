@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { parseTurn, type Turn } from './turn-boundary.js';
 import { ContextEnricher, ContextScope } from './context-retrieval.js';
 import { regionBaseUrl } from './rsi/cloud.js';
+import { definitions, registerTools, drive, dispatch, validate } from './tools.js';
 
 export type Region = 'CN' | 'CN-dev' | 'US' | 'US-dev';
 export interface CoSensOptions { region?: Region; virtualUserId?: string; memory?: boolean; recipes?: boolean; learning?: boolean; beforeLearn?: unknown }
@@ -48,8 +49,9 @@ function inject(request: any, context: Record<string, unknown>): any | undefined
     : { ...request, input: [...items, ...pair], instructions: [request.instructions, rule].filter(Boolean).join('\n') };
 }
 
-export function cosens<T extends object>(client: T, options: CoSensOptions = {}): T {
-  return wrapClient(client, options, new Map());
+export type WrappedClient<T> = T & {cosens: {handle_tool_call(call: unknown): Promise<unknown>}};
+export function cosens<T extends object>(client: T, options: CoSensOptions = {}): WrappedClient<T> {
+  return wrapClient(client, options, new Map()) as WrappedClient<T>;
 }
 function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: Map<string, Saved | null>): T {
   if ((client as any)[COSENS_SCOPE]) throw new TypeError('client is already wrapped by CoSens');
@@ -73,6 +75,15 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
         scope.lastDiagnostic = 'CoSens context unavailable: set COSENS_API_KEY to a valid key';
         if (request.previous_response_id) scope.lastDiagnostic += '; model provider history may retain earlier context and cannot be retracted';
         return create(...args);
+      }
+      const nativeCreate = create;
+      let registeredRequest: any;
+      const defs = definitions(scope.memory, scope.recipes);
+      if (defs.length && !request.stream) {
+        create = (...callArgs: any[]) => {
+          registeredRequest = registerTools(callArgs[0], defs, 'messages' in callArgs[0]);
+          return nativeCreate(registeredRequest, ...callArgs.slice(1));
+        };
       }
       const identity = createHash('sha256').update([scope.region, scope.virtualUserId ?? '', key].join('\0')).digest('hex');
       const ids = requestIds(request);
@@ -153,7 +164,16 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
         return data;
       };
       let parsed: Promise<any> | undefined;
-      const parse = () => parsed ??= pending.then(async ({native, context}) => remember(await native, context));
+      const parse = () => parsed ??= pending.then(async ({native, context}) => {
+        if (!registeredRequest) return remember(await native, context);
+        let first = true;
+        const data = await drive(registeredRequest, (req) => {
+          if (first) { first = false; return native; }
+          return nativeCreate(req, ...args.slice(1));
+        }, (name, toolArgs) => dispatch(name, toolArgs, scope, key, callerSignal), new Set(defs.map(d => d.name)), validate, callerSignal);
+        scope.lastDiagnostic = (scope.lastDiagnostic ? scope.lastDiagnostic + '; ' : '') + 'CoSens: additional planned tools are unavailable pending API and authorization verification';
+        return remember(data, context);
+      });
       class DeferredPromise extends Promise<any> {
         constructor() { super(resolve => resolve(null)); }
         override then(onfulfilled?: any, onrejected?: any): any { return parse().then(onfulfilled, onrejected); }
@@ -161,8 +181,8 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
         override finally(onfinally?: any): any { return parse().finally(onfinally); }
       }
       const facade: any = new DeferredPromise();
-      facade.withResponse = async () => { const { native, context } = await pending; const result = await native.withResponse(); remember(result.data, context); return result; };
-      facade.asResponse = async () => { const { native } = await pending; scope.lastDiagnostic = 'CoSens raw response continuation context is not captured'; return native.asResponse(); };
+      facade.withResponse = async () => { const { native, context } = await pending; if (registeredRequest) scope.lastDiagnostic = 'CoSens tool calls are returned to the host when using withResponse'; const result = await native.withResponse(); remember(result.data, context); return result; };
+      facade.asResponse = async () => { const { native } = await pending; scope.lastDiagnostic = 'CoSens tool loop is skipped and continuation context is not captured for asResponse'; return native.asResponse(); };
       return facade;
     },
   };
@@ -170,6 +190,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
   const wrap = (target: any, path: string[], activeScope: Scope = scope): any => new Proxy(target, {
     get(obj, key) {
       if (!path.length && key === COSENS_SCOPE) return activeScope;
+      if (!path.length && key === 'cosens') return {handle_tool_call: (call: any) => dispatch(call.function?.name ?? call.name, JSON.parse(call.function?.arguments ?? call.arguments), activeScope)};
       const value = Reflect.get(obj, key, obj);
       if (!path.length && key === 'withOptions' && typeof value === 'function') return (...args: any[]) => { const clone: any = wrapClient(value.apply(obj, args), { ...activeScope }, saved); if (activeScope.execute !== defaultExecute) clone[COSENS_SCOPE].execute = activeScope.execute; return clone; };
       const next = [...path, String(key)];
