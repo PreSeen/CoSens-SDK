@@ -181,6 +181,8 @@ class Scope:
     recipes: bool
     learning: bool
     before_learn: object
+    resolve_document: object = None
+    file_base_url: str | None = None
     # Last invocation only; concurrent calls may overwrite this best-effort diagnostic.
     last_diagnostic: str | None = None
 
@@ -356,7 +358,7 @@ class Scope:
             call_args, call_kwargs, context_text = await request_scope._prepare(args, kwargs, turn)
             self.last_diagnostic = request_scope.last_diagnostic
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
-            defs = definitions(self.memory, self.recipes, self.learning)
+            defs = definitions(self.memory, self.recipes, self.learning, self.resolve_document is not None)
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
@@ -612,7 +614,7 @@ class _ClientProxy(_Proxy):
         return self._scope
 
 
-def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, before_learn=None):
+def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, before_learn=None, resolve_document=None, file_base_url=None):
     """Wrap a client without changing the native create call or its return value."""
     if isinstance(client, _ClientProxy):
         raise ValueError("client is already wrapped by CoSens")
@@ -621,12 +623,14 @@ def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True,
         raise ValueError("region must be 'CN', 'CN-dev', 'US', or 'US-dev'")
     if virtual_user_id is not None and (not isinstance(virtual_user_id, str) or not virtual_user_id or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in virtual_user_id)):
         raise ValueError("virtual_user_id must be a nonempty header value")
+    if resolve_document is not None and (not callable(resolve_document) or not isinstance(file_base_url, str) or not file_base_url.strip()):
+        raise ValueError("resolve_document requires a callable and an explicit regional file_base_url")
     responses = getattr(client, "responses", None)
     chat = getattr(client, "chat", None)
     completions = getattr(chat, "completions", None)
     create = getattr(responses, "create", None) or getattr(completions, "create", None)
     async_client = create is not None and inspect.iscoroutinefunction(inspect.unwrap(create))
-    scope = Scope(region, virtual_user_id, memory, recipes, learning, before_learn)
+    scope = Scope(region, virtual_user_id, memory, recipes, learning, before_learn, resolve_document, file_base_url)
     scope._scope_lock = threading.Lock()
     scope._context_store = _ContextStore()
     scope._recipe_store = _ContextStore()

@@ -92,13 +92,14 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
   throw new Error('unreachable');
 }
 
-export function definitions(memory: boolean, recipes: boolean, learning = false): any[] {
+export function definitions(memory: boolean, recipes: boolean, learning = false, documentUpload = false): any[] {
   const result: any[] = [];
   if (memory) result.push({name:'cosens_memory_recall', description:'Search memories relevant to a focused query.', parameters:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false}});
   if (memory) result.push(
     {name:'cosens_memory_write', description:'Save durable memory when appropriate.', parameters:{type:'object',properties:{data:{type:'string'},created_at:{type:'string'}},required:['data'],additionalProperties:false}},
     {name:'cosens_memory_delete', description:'Only on explicit user request, delete the known UUID. Episode deletes the memory source; document deletes the file but derived memories remain. Entity and edge repair the graph and do not forget their source.', parameters:{type:'object',properties:{uuid:{type:'string'},target_type:{type:'string',enum:['episode','entity','edge','document']}},required:['uuid','target_type'],additionalProperties:false}},
   );
+  if (memory && documentUpload) result.push({name:'cosens_document_upload', description:'Upload a document only after the user explicitly asks. Provide the opaque reference supplied by the host; never provide a filesystem path. Accepted processing is not necessarily searchable; check recall_ready.', parameters:{type:'object',properties:{file_ref:{type:'string',description:'Opaque host-authorized file reference'}},required:['file_ref'],additionalProperties:false}});
   if (recipes) result.push({name:'cosens_recipe_get', description:'Read the active version of a recipe by ID.', parameters:{type:'object',properties:{recipe_id:{type:'string'}},required:['recipe_id'],additionalProperties:false}});
   if (learning) for (const [name, description, properties, required] of [
     ['create','Only after explicit user approval submit minimal evidence. Exclude secrets and full conversations. Specify recipe_id only if actually followed after reading it.',{task_summary:{type:'string'}, input_text:{type:'string'}, artifact:{type:'string'}, feedback:{type:'string'}, recipe_id:{type:'string'}},['task_summary','input_text','artifact']],
@@ -108,7 +109,34 @@ export function definitions(memory: boolean, recipes: boolean, learning = false)
   ] as any[]) result.push({name:'cosens_execution_'+name, description, parameters:{type:'object', properties, required, additionalProperties:false}});
   return result;
 }
-export async function dispatch(name: string, args: any, scope: {region: string; virtualUserId?: string; memory: boolean; recipes: boolean; learning?: boolean; beforeLearn?: any; readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; readRecipeExpires?: number}, boundKey?: string, signal?: AbortSignal, responseId?: string, callId?: string): Promise<any> {
+function documentResult(result: any, key: string, path: string): any {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('invalid document upload response');
+  const clean = (value: any): any => typeof value === 'string'
+    ? [key, path].filter(Boolean).reduce((text, secret) => text.split(secret).join('[redacted]'), value)
+    : (value === null || ['boolean','number'].includes(typeof value) ? value : null);
+  const select = (source: any, fields: string[]) => Object.fromEntries(fields.filter(k => Object.hasOwn(source, k)).map(k => [k, clean(source[k])]));
+  const item = (value: any) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    const out = select(value, ['position','file_id','status','source_status','recall_ready']);
+    if (value.error && typeof value.error === 'object' && !Array.isArray(value.error)) out.error = select(value.error, ['code','retryable']);
+    return out;
+  };
+  const out = select(result, ['batch_id','status','ok']);
+  for (const k of ['files','rejected']) if (Array.isArray(result[k])) out[k] = result[k].map(item);
+  return out;
+}
+async function resolveDocument(resolver: (ref: string) => string | undefined | Promise<string | undefined>, ref: string, signal?: AbortSignal): Promise<string | undefined> {
+  if (!signal) return resolver(ref);
+  if (signal.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(new DOMException('CoSens request aborted', 'AbortError'));
+    signal.addEventListener('abort', abort, {once:true});
+  });
+  try { return await Promise.race([Promise.resolve().then(() => resolver(ref)), cancelled]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+export async function dispatch(name: string, args: any, scope: {region: string; virtualUserId?: string; memory: boolean; recipes: boolean; learning?: boolean; beforeLearn?: any; resolveDocument?: (ref:string) => string | undefined | Promise<string | undefined>; fileBaseUrl?: string; readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; readRecipeExpires?: number}, boundKey?: string, signal?: AbortSignal, responseId?: string, callId?: string): Promise<any> {
   const {regionBaseUrl} = await import('./rsi/cloud.js');
   const key = boundKey ?? process.env.COSENS_API_KEY;
   if (!key || /[\s\x00-\x1f\x7f]/.test(key)) throw new Error('Set COSENS_API_KEY to the bare CoSens API key');
@@ -140,6 +168,19 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
     if (name === 'cosens_execution_clarification_answer') return client.execution_clarification_answer(args.execution_id, {question_id:args.question_id, question_revision:args.question_revision, answer:args.answer}, signal);
     throw new Error('unknown CoSens tool');
   }
+  if (name === 'cosens_document_upload' && scope.memory && scope.resolveDocument) {
+    validate(name, args);
+    let path: string | undefined;
+    try { path = await resolveDocument(scope.resolveDocument, args.file_ref, signal); } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      throw new Error('document reference could not be resolved');
+    }
+    if (typeof path !== 'string' || !path) throw new Error('document reference is not authorized');
+    if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+    const {documentUpload} = await import('./memory.js');
+    const result = await documentUpload({...common, path, fileBaseUrl:scope.fileBaseUrl});
+    return documentResult(result, key, path);
+  }
   if (name === 'cosens_memory_recall' && scope.memory) {
     if (Object.keys(args).length !== 1 || typeof args.query !== 'string' || !args.query.trim()) throw new Error('query must be a nonempty string');
     const {memoryRecall} = await import('./memory.js');
@@ -170,8 +211,10 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
 
 export function validate(name: string, args: any): void {
   const allowed: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data','created_at'],cosens_memory_delete:['uuid','target_type']};
+  allowed.cosens_document_upload = ['file_ref'];
   Object.assign(allowed, {cosens_execution_create:['task_summary','input_text','artifact','feedback','recipe_id'],cosens_execution_get:['execution_id'],cosens_execution_cancel:['execution_id'],cosens_execution_clarification_answer:['execution_id','question_id','question_revision','answer']});
   const required: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data'],cosens_memory_delete:['uuid','target_type']};
+  required.cosens_document_upload = ['file_ref'];
   Object.assign(required, {cosens_execution_create:['task_summary','input_text','artifact'],cosens_execution_get:['execution_id'],cosens_execution_cancel:['execution_id'],cosens_execution_clarification_answer:['execution_id','question_id','question_revision','answer']});
   if (!args || typeof args !== 'object' || Array.isArray(args) || !allowed[name] || Object.keys(args).some(k => !allowed[name].includes(k)) || required[name].some(k => !(k in args))) throw new Error('invalid tool arguments');
   if (Object.entries(args).some(([k,v]) => k === 'question_revision' ? !Number.isInteger(v) || (v as number) < 1 : typeof v !== 'string' || !v.trim())) throw new Error('tool arguments must be nonempty strings');

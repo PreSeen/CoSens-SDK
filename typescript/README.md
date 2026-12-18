@@ -112,3 +112,8 @@ To ingest a document in one call, use `await documentUpload({path: "report.pdf"}
 If submission fails after uploading a path, the original error carries `fileId` and `submissionStatus: "unknown"`; check the service before retrying. Abort remains an `AbortError`, and the file is not deleted automatically.
 
 If the file upload response is lost or the upload is aborted, the original error has `uploadStatus: "unknown"` and no file ID can be supplied. Do not assume the file was not stored. The SDK does not retry or delete it.
+
+
+Configure `cosens(client, {resolveDocument: resolver, fileBaseUrl: "https://your-region-file-service"})` to enable the Agent document tool. The resolver receives an opaque reference and returns a host-authorized local path (or `undefined` to deny); it may be async. Never resolve arbitrary model-provided paths. Supply the file service endpoint for the same configured region. The model must obtain the reference from the host and the user must ask to upload. Accepted processing is not necessarily searchable; check `recall_ready`.
+
+The host must verify authorization for the file upload in the current request before resolving the reference. An opaque reference alone does not prove user consent. Use a request-scoped resolver or closure when authorization depends on request context.

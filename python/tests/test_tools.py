@@ -246,3 +246,39 @@ async def test_incomplete_final_response_after_tool_returns_handoff():
     assert error.value.response is incomplete
     assert error.value.request['input'][-1]['call_id'] == 'id'
     assert error.value.completed[0]['call_id'] == 'id'
+
+
+def test_document_tool_host_authorization(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import pytest
+    import cosens.memory as memory
+    from cosens.tools import definitions, dispatch, validate
+    calls = []
+    async def upload(**kwargs):
+        calls.append(kwargs)
+        return {"batch_id": "b", "authorization": "key-a", "files": [{"file_id":"file-key-a", "status":"created", "recall_ready":False, "filename":"/secret/report", "metadata":{"token":"key-a"}}], "rejected":[{"error":{"code":"code-key-a", "message":"/secret/report", "details":{"token":"key-a"}}}]}
+    monkeypatch.setattr(memory, "document_upload", upload)
+    scope = SimpleNamespace(region="US", virtual_user_id="vu-a", memory=True, recipes=False, learning=False, resolve_document=lambda ref: "/secret/report" if ref == "ref-1" else None, file_base_url="https://us-files.example", _tool_api_key="key-a")
+    async def run():
+        result = await dispatch("cosens_document_upload", {"file_ref":"ref-1"}, scope)
+        assert result == {"batch_id":"b", "files":[{"file_id":"file-[redacted]", "status":"created", "recall_ready":False}], "rejected":[{"error":{"code":"code-[redacted]"}}]}
+        assert "/secret/report" not in str(result) and "key-a" not in str(result)
+        scope.region, scope.file_base_url, scope.virtual_user_id, scope._tool_api_key = "CN", "https://cn-files.example", "vu-b", "key-b"
+        await dispatch("cosens_document_upload", {"file_ref":"ref-1"}, scope)
+        with pytest.raises(ValueError, match="not authorized"):
+            await dispatch("cosens_document_upload", {"file_ref":"/etc/passwd"}, scope)
+        with pytest.raises(ValueError):
+            validate("cosens_document_upload", {"path":"/etc/passwd"})
+        async def fail(ref): raise RuntimeError("/secret and key-a")
+        scope.resolve_document = fail
+        with pytest.raises(ValueError, match="could not be resolved") as exc:
+            await dispatch("cosens_document_upload", {"file_ref":"ref-1"}, scope)
+        assert "secret" not in str(exc.value)
+    asyncio.run(run())
+    assert calls[0] == dict(path="/secret/report", file_base_url="https://us-files.example", virtual_user_id="vu-a", base_url="https://rsi.cosens.ai/api/memory", api_key="key-a")
+    from cosens.rsi.cloud import _region_gateway
+    assert calls[1] == dict(path="/secret/report", file_base_url="https://cn-files.example", virtual_user_id="vu-b", base_url=_region_gateway("CN") + "/api/memory", api_key="key-b")
+    assert not any(x["name"] == "cosens_document_upload" for x in definitions(True,False))
+    assert any(x["name"] == "cosens_document_upload" for x in definitions(True,False,False,True))
+    assert not any(x["name"] == "cosens_document_upload" for x in definitions(False,False,False,True))

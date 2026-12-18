@@ -143,7 +143,7 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
     raise AssertionError('unreachable')
 
 
-def definitions(memory, recipes, learning=False):
+def definitions(memory, recipes, learning=False, document_upload=False):
     result = []
     if memory:
         result.append({'name': 'cosens_memory_recall', 'description': 'Search memories relevant to a focused query.', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query'], 'additionalProperties': False}})
@@ -151,6 +151,8 @@ def definitions(memory, recipes, learning=False):
             {'name': 'cosens_memory_write', 'description': 'Save durable memory when appropriate.', 'parameters': {'type':'object','properties':{'data':{'type':'string'},'created_at':{'type':'string'}},'required':['data'],'additionalProperties':False}},
             {'name': 'cosens_memory_delete', 'description': 'Only on explicit user request, delete the known UUID. Episode deletes the memory source; document deletes the file but derived memories remain. Entity and edge repair the graph and do not forget their source.', 'parameters': {'type':'object','properties':{'uuid':{'type':'string'},'target_type':{'type':'string','enum':['episode','entity','edge','document']}},'required':['uuid','target_type'],'additionalProperties':False}},
         ])
+    if memory and document_upload:
+        result.append({'name':'cosens_document_upload','description':'Upload a document only after the user explicitly asks. Provide the opaque reference supplied by the host; never provide a filesystem path. Accepted processing is not necessarily searchable; check recall_ready.', 'parameters':{'type':'object','properties':{'file_ref':{'type':'string','description':'Opaque host-authorized file reference'}},'required':['file_ref'],'additionalProperties':False}})
     if recipes:
         result.append({'name': 'cosens_recipe_get', 'description': 'Read the active version of a recipe by ID.', 'parameters': {'type': 'object', 'properties': {'recipe_id': {'type': 'string'}}, 'required': ['recipe_id'], 'additionalProperties': False}})
     if learning:
@@ -162,6 +164,33 @@ def definitions(memory, recipes, learning=False):
         ]:
             result.append({'name': 'cosens_execution_' + name, 'description': description, 'parameters': {'type':'object', 'properties':properties, 'required':required, 'additionalProperties':False}})
     return result
+
+
+def _document_result(result, key, path):
+    # The service response is untrusted: expose only documented processing fields.
+    def clean(value):
+        if isinstance(value, str):
+            for secret in (key, str(path)):
+                if secret:
+                    value = value.replace(secret, '[redacted]')
+            return value
+        if isinstance(value, (bool, int, float)) or value is None:
+            return value
+        return None
+    def item(value):
+        if not isinstance(value, dict):
+            return {}
+        out = {k: clean(value[k]) for k in ('position', 'file_id', 'status', 'source_status', 'recall_ready') if k in value}
+        if isinstance(value.get('error'), dict):
+            out['error'] = {k: clean(value['error'][k]) for k in ('code', 'retryable') if k in value['error']}
+        return out
+    if not isinstance(result, dict):
+        raise ValueError('invalid document upload response')
+    out = {k: clean(result[k]) for k in ('batch_id', 'status', 'ok') if k in result}
+    for k in ('files', 'rejected'):
+        if isinstance(result.get(k), list):
+            out[k] = [item(v) for v in result[k]]
+    return out
 
 
 async def dispatch(name, args, scope, response_id=None, call_id=None):
@@ -209,6 +238,20 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
             return await run_blocking(partial(operation, execution_id, **params))
         finally:
             client.close()
+    if name == 'cosens_document_upload' and scope.memory and scope.resolve_document is not None:
+        import inspect
+        from .memory import document_upload
+        validate(name, args)
+        try:
+            path = scope.resolve_document(args['file_ref'])
+            if inspect.isawaitable(path):
+                path = await path
+        except Exception:
+            raise ValueError('document reference could not be resolved') from None
+        if not isinstance(path, (str, os.PathLike)) or not path:
+            raise ValueError('document reference is not authorized')
+        result = await document_upload(path=path, file_base_url=scope.file_base_url, virtual_user_id=scope.virtual_user_id, base_url=gateway + '/api/memory', api_key=key)
+        return _document_result(result, key, path)
     if name == 'cosens_memory_recall' and scope.memory:
         if set(args) != {'query'} or not isinstance(args['query'], str) or not args['query'].strip():
             raise ValueError('query must be a nonempty string')
@@ -246,8 +289,10 @@ def validate(name, args):
     if not isinstance(args, dict):
         raise ValueError('tool arguments must be objects')
     allowed = {'cosens_memory_recall': {'query'}, 'cosens_recipe_get': {'recipe_id'}, 'cosens_memory_write': {'data', 'created_at'}, 'cosens_memory_delete': {'uuid', 'target_type'}}
+    allowed['cosens_document_upload'] = {'file_ref'}
     allowed.update({'cosens_execution_create': {'task_summary','input_text','artifact','feedback','recipe_id'}, 'cosens_execution_get': {'execution_id'}, 'cosens_execution_cancel': {'execution_id'}, 'cosens_execution_clarification_answer': {'execution_id','question_id','question_revision','answer'}})
     required = {'cosens_memory_recall': {'query'}, 'cosens_recipe_get': {'recipe_id'}, 'cosens_memory_write': {'data'}, 'cosens_memory_delete': {'uuid', 'target_type'}}
+    required['cosens_document_upload'] = {'file_ref'}
     required.update({'cosens_execution_create': {'task_summary','input_text','artifact'}, 'cosens_execution_get': {'execution_id'}, 'cosens_execution_cancel': {'execution_id'}, 'cosens_execution_clarification_answer': {'execution_id','question_id','question_revision','answer'}})
     if name not in allowed or not set(args) <= allowed[name] or not required[name] <= set(args):
         raise ValueError('invalid tool arguments')
