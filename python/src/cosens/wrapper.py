@@ -359,6 +359,50 @@ class Scope:
             defs = definitions(self.memory, self.recipes, self.learning)
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
+            if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
+                    and request.get("stream") and not getattr(create, "_cosens_async_create", False)
+                    and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):
+                from .stream import Stream
+                registered = register_tools(request, defs, "messages" in request)
+                learning_available = self.learning and request.get("tool_choice") in (None, "auto") and any(d["name"] == "cosens_execution_create" for d in defs)
+                registered = remind(registered, turn, self, learning_tool_available=learning_available)
+                tool_scope = copy(self)
+                tool_scope._tool_api_key = key
+                tool_scope._pending_recipe = None
+                tool_scope._pending_recipe_call_id = None
+                recipe_generation = self._recipe_store.generation()
+                recipe_ids = _recipe_request_ids(request)
+                prior_recipe = self._recipe_store.get_entry(identity, recipe_ids) if identity and recipe_ids else None
+                if prior_recipe:
+                    tool_scope._read_recipe, tool_scope._read_recipe_expires = prior_recipe
+                def native(req):
+                    req = remind(req, parse_turn(req), self, learning_tool_available=learning_available)
+                    result = create(req, *call_args[1:], **call_kwargs) if call_args and isinstance(call_args[0], dict) else create(*call_args, **req)
+                    if tool_scope._pending_recipe:
+                        tool_scope._read_recipe = tool_scope._pending_recipe
+                        tool_scope._read_recipe_expires = self._recipe_store.clock() + 300
+                        tool_scope._recipe_call_id = tool_scope._pending_recipe_call_id
+                        tool_scope._pending_recipe = None
+                        tool_scope._pending_recipe_call_id = None
+                    return result
+                async def handle(name, arguments, response_id, call_id):
+                    tool_scope._response_id, tool_scope._call_id = response_id, call_id
+                    result = await dispatch(name, arguments, tool_scope)
+                    if name == 'cosens_recipe_get' and tool_scope._pending_recipe:
+                        tool_scope._pending_recipe_call_id = call_id
+                    return result
+                def remember_stream(result):
+                    ids = _response_ids(result)
+                    if context_text and ids and identity:
+                        text, query = context_text
+                        self._context_store.put(identity, ids, (text, _CONTEXT_RULE, query), generation)
+                    recipe = getattr(tool_scope, '_read_recipe', None)
+                    if identity and recipe and getattr(tool_scope, '_recipe_call_id', None):
+                        self._recipe_store.put(identity, [tool_scope._recipe_call_id, *ids], recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
+                    elif identity and prior_recipe and recipe is prior_recipe[0]:
+                        self._recipe_store.put(identity, ids, recipe, recipe_generation, expires=prior_recipe[1])
+                response = Stream(native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream)
+                return response, call_args, call_kwargs, identity, generation, context_text
             if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request
                 registered = register_tools(request, defs, chat)
