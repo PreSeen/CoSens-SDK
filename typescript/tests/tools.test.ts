@@ -146,3 +146,9 @@ test('caller abort reaches real fetch and prevents following write batch call', 
    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
  }
 });
+
+test('abort between calls preserves completed receipt and skips the next operation', async () => {
+ const {ToolCancelled} = await import('../src/index.js'); const controller = new AbortController(); const calls: string[] = [];
+ await assert.rejects(drive({input:'hi'}, async () => reply(['w','cosens_memory_write'],['d','cosens_memory_delete']), async name => {calls.push(name); controller.abort(); return {stored:true};}, new Set(['cosens_memory_write','cosens_memory_delete']), undefined, controller.signal), (e: any) => {assert.ok(e instanceof ToolCancelled); assert.equal(e.completed[0].call_id,'w'); assert.equal(e.unknownCallId,undefined); return true;});
+ assert.deepEqual(calls,['cosens_memory_write']);
+});
