@@ -3,8 +3,55 @@ import { ToolBatchError, ToolCancelled, ToolHandoff, type ToolReceipt } from './
 type Call = {id?: string; itemId?: string; name: string; arguments: string; type?: string};
 type NativeStream = AsyncIterable<any> & {controller?: AbortController};
 
+class HandoffObserver {
+  private id?: string;
+  private response: any;
+  private terminalType?: string;
+  private finish?: string;
+  private invalid = false;
+  private calls = new Map<number, {id?:string; type?:string; name:string; arguments:string}>();
+  constructor(private chat:boolean, private register: (response:any) => void, private used:Set<string>) {}
+  observe(event:any) {
+    if (!this.chat) {
+      if (event.type === 'response.created') { if (this.id && this.id !== event.response?.id) this.invalid = true; this.id = event.response?.id; }
+      if (['response.completed','response.failed','response.incomplete'].includes(event.type)) {
+        this.terminalType = event.type;
+        this.response = event.response;
+        if (this.id && this.id !== event.response?.id) this.invalid = true;
+        this.id = event.response?.id;
+      }
+      return;
+    }
+    if (this.id && event.id && this.id !== event.id) this.invalid = true;
+    this.id = event.id || this.id;
+    if ((event.choices?.length ?? 0) > 1) this.invalid = true;
+    for (const choice of event.choices ?? []) {
+      if (choice.index !== 0) this.invalid = true;
+      if (choice.finish_reason) {
+        if (this.finish && this.finish !== choice.finish_reason) this.invalid = true;
+        this.finish = choice.finish_reason;
+      }
+      for (const call of choice.delta?.tool_calls ?? []) {
+        if (!Number.isInteger(call.index) || call.index < 0) { this.invalid = true; continue; }
+        const entry = this.calls.get(call.index) ?? {name:'', arguments:''};
+        if ((entry.id && call.id && entry.id !== call.id) || (entry.type && call.type && entry.type !== call.type)) this.invalid = true;
+        entry.id = call.id || entry.id; entry.type = call.type || entry.type;
+        entry.name += call.function?.name || ''; entry.arguments += call.function?.arguments || '';
+        this.calls.set(call.index, entry);
+      }
+    }
+  }
+  complete() {
+    if (this.invalid || !this.id) return;
+    if (!this.chat) { if (this.terminalType === 'response.completed' && this.response?.status === 'completed' && !(this.response.output ?? []).some((c:any) => c.type === 'function_call' && ((c.status != null && c.status !== 'completed') || this.used.has(c.call_id)))) this.register(this.response); return; }
+    const calls = [...this.calls.entries()].sort((a,b) => a[0]-b[0]).map(([,c]) => c);
+    if (this.finish !== 'tool_calls' || !calls.length || calls.some(c => c.type !== 'function' || (c.id && this.used.has(c.id)))) return;
+    this.register({id:this.id, choices:[{finish_reason:'tool_calls',message:{tool_calls:calls.map(c => ({id:c.id,function:{name:c.name,arguments:c.arguments}}))}}]});
+  }
+}
+
 /** Preserve native events while consuming only complete, exclusively CoSens tool rounds. */
-export function wrapStream(first: NativeStream, request: any, create: (request: any) => PromiseLike<NativeStream>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: (name: string, args: any) => void, remember: (response: any) => void, signal?: AbortSignal): NativeStream {
+export function wrapStream(first: NativeStream, request: any, create: (request: any) => PromiseLike<NativeStream>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: (name: string, args: any) => void, remember: (response: any) => void, signal?: AbortSignal, registerHandoff?: (response:any) => void): NativeStream {
   let currentStream = first;
   let transferred = false;
   const run = async function* () {
@@ -12,6 +59,7 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
     const chat = 'messages' in current;
     const completed: ToolReceipt[] = [];
     const used = new Set<string>();
+    const handoff = registerHandoff ? new HandoffObserver(chat, registerHandoff, used) : undefined;
     let unknownCallId: string | undefined;
     try {
       for (let turn = 0; turn <= 4; turn++) {
@@ -49,10 +97,10 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
           async *[Symbol.asyncIterator]() {
             let complete = false;
             try {
-              for (const event of buffer) { observeHandoff(event); yield event; }
-              while (true) { const next = await iterator.next(); if (next.done) { complete = true; break; } observeHandoff(next.value); yield next.value; }
+              for (const event of buffer) { observeHandoff(event); handoff?.observe(event); yield event; }
+              while (true) { const next = await iterator.next(); if (next.done) { complete = true; break; } observeHandoff(next.value); handoff?.observe(next.value); yield next.value; }
             } finally {
-              if (complete && validTerminal()) remember(snapshot());
+              if (complete && validTerminal()) { remember(snapshot()); handoff?.complete(); }
               await iterator.return?.();
             }
           },
@@ -74,6 +122,7 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
             } else if (['response.completed','response.failed','response.incomplete'].includes(event.type)) { response = event.response; responseId = response?.id || responseId; finish = response?.status; }
             const hasTool = chat ? (event.choices ?? []).some((c: any) => c.delta?.tool_calls?.length) : event.type === 'response.output_item.added' && event.item?.type === 'function_call';
             if (completed.length && hasTool) { transferred = true; throw new ToolHandoff(chain([event]), current, [...completed]); }
+            handoff?.observe(event);
             yield event;
             continue;
           }
@@ -120,12 +169,12 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
           if (host) {
             const hasTool = chat ? (event.choices ?? []).some((c: any) => c.delta?.tool_calls?.length) : event.type === 'response.output_item.added' && event.item?.type === 'function_call';
             if (completed.length && hasTool) { transferred = true; throw new ToolHandoff(chain(events), current, [...completed]); }
-            yield* events; events.length = 0;
+            for (const buffered of events) { handoff?.observe(buffered); yield buffered; } events.length = 0;
           }
         }
         if (host) {
           if (completed.length && finish !== (chat ? 'stop' : 'completed')) { transferred = true; throw new ToolHandoff(chain([]), current, [...completed]); }
-          if (validTerminal()) remember(snapshot()); return;
+          if (validTerminal()) { remember(snapshot()); handoff?.complete(); } return;
         }
         const ordered = [...calls.entries()].sort((a,b) => a[0]-b[0]);
         let internal = ordered.length > 0 && ordered.every(([,c]) => c.id && enabled.has(c.name) && (!chat || c.type === 'function'));
@@ -135,7 +184,10 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         }
         if (!internal || finish !== (chat ? 'tool_calls' : 'completed') || (current.tool_choice != null && current.tool_choice !== 'auto')) {
           if (completed.length && (ordered.length || finish !== (chat ? 'stop' : 'completed'))) { transferred = true; throw new ToolHandoff(chain(events), current, [...completed]); }
-          if (validTerminal()) remember(snapshot()); yield* events; return;
+          if (validTerminal()) remember(snapshot());
+          for (const buffered of events) { handoff?.observe(buffered); yield buffered; }
+          if (validTerminal()) handoff?.complete();
+          return;
         }
         if (turn === 4) throw new Error('CoSens tool limit exceeded: 4 turns');
         const ids = ordered.map(([,c]) => c.id!);

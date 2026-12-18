@@ -309,7 +309,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
               while (recipeSaved.size > 512) recipeSaved.delete(recipeSaved.keys().next().value!);
             }
             remember(data, context);
-          }, streamSignal);
+          }, streamSignal, data => {
+            if (rememberHandoff(data, toolScope, key, new Set(defs.map(d => d.name)), 'messages' in registeredRequest) === false)
+              scope.lastDiagnostic = 'CoSens tool handoff capacity full; this response was not registered';
+          });
         }
         let first = true;
         let data:any; let handoff:ToolHandoff | undefined;

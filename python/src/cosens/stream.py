@@ -76,8 +76,106 @@ class _sync_chain:
                 self._stream.close()
 
 
+
+class _HandoffObserver:
+    def __init__(self, chat, register, used):
+        self.chat, self.register, self.used = chat, register, used
+        self.response_id, self.response, self.finish, self.terminal_type = None, None, None, None
+        self.calls, self.invalid = {}, False
+
+    def observe(self, event):
+        if not self.chat:
+            if _get(event, 'type') == 'response.created':
+                identifier = _get(_get(event, 'response'), 'id')
+                if self.response_id and identifier != self.response_id:
+                    self.invalid = True
+                self.response_id = identifier
+            if _get(event, 'type') in ('response.completed', 'response.failed', 'response.incomplete'):
+                self.terminal_type = _get(event, 'type')
+                self.response = _get(event, 'response')
+                identifier = _get(self.response, 'id')
+                if self.response_id and identifier != self.response_id:
+                    self.invalid = True
+                self.response_id = identifier
+            return
+        identifier = _get(event, 'id')
+        if self.response_id and identifier and identifier != self.response_id:
+            self.invalid = True
+        self.response_id = identifier or self.response_id
+        choices = _get(event, 'choices', []) or []
+        if len(choices) > 1:
+            self.invalid = True
+        for choice in choices:
+            if _get(choice, 'index') != 0:
+                self.invalid = True
+            finish = _get(choice, 'finish_reason')
+            if finish:
+                if self.finish and self.finish != finish:
+                    self.invalid = True
+                self.finish = finish
+            for call in _get(_get(choice, 'delta'), 'tool_calls', []) or []:
+                index = _get(call, 'index')
+                if not isinstance(index, int) or index < 0:
+                    self.invalid = True
+                    continue
+                entry = self.calls.setdefault(index, {'id': None, 'type': None, 'name': '', 'arguments': ''})
+                for key in ('id', 'type'):
+                    value = _get(call, key)
+                    if value and entry[key] and value != entry[key]:
+                        self.invalid = True
+                    entry[key] = value or entry[key]
+                fn = _get(call, 'function')
+                entry['name'] += _get(fn, 'name') or ''
+                entry['arguments'] += _get(fn, 'arguments') or ''
+
+    def complete(self):
+        if self.invalid or not self.response_id:
+            return
+        if not self.chat:
+            calls = [item for item in (_get(self.response, 'output', []) or []) if _get(item, 'type') == 'function_call']
+            if self.terminal_type == 'response.completed' and _get(self.response, 'status') == 'completed' and not any(_get(call, 'status') not in (None, 'completed') or _get(call, 'call_id') in self.used for call in calls):
+                self.register(self.response)
+            return
+        if self.finish != 'tool_calls' or not self.calls or any(c['type'] != 'function' or c['id'] in self.used for c in self.calls.values()):
+            return
+        calls = [{'id': c['id'], 'function': {'name': c['name'], 'arguments': c['arguments']}} for _, c in sorted(self.calls.items())]
+        self.register({'id': self.response_id, 'choices': [{'finish_reason': 'tool_calls', 'message': {'tool_calls': calls}}]})
+
+
+class _ObservedSync:
+    def __init__(self, stream, observer):
+        self.stream, self.observer = iter(stream), observer
+        self.done = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.done:
+            raise StopIteration
+        try:
+            event = next(self.stream)
+        except StopIteration:
+            self.done = True
+            self.observer.complete()
+            raise
+        except BaseException:
+            self.done = True
+            raise
+        self.observer.observe(event)
+        return event
+
+    def close(self):
+        self.done = True
+        close = getattr(self.stream, 'close', None)
+        if close:
+            close()
+
+
 class Stream:
-    def __init__(self, first, request, create, dispatch, enabled, validate, remember):
+    def __init__(self, first, request, create, dispatch, enabled, validate, remember, register_handoff=None):
+        self._used = set()
+        self._observer = _HandoffObserver('messages' in request, register_handoff, self._used) if register_handoff else None
         self._current = first
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
@@ -87,11 +185,29 @@ class Stream:
         return self
 
     def __next__(self):
-        return next(self._iterator)
+        try:
+            event = next(self._iterator)
+        except StopIteration:
+            if self._observer:
+                self._observer.complete()
+                self._observer = None
+            raise
+        except ToolHandoff as exc:
+            if self._observer:
+                exc.response = _ObservedSync(exc.response, self._observer)
+                self._observer = None
+            raise
+        except BaseException:
+            self._observer = None
+            raise
+        if self._observer:
+            self._observer.observe(event)
+        return event
 
     def close(self):
         if not self._closed:
             self._closed = True
+            self._observer = None
             self._iterator.close()
             if not self._transferred:
                 self._current.close()
@@ -109,7 +225,7 @@ class Stream:
         current = dict(request)
         chat = 'messages' in current
         completed = []
-        used = set()
+        used = self._used
         for turn in range(5):
             events, calls = [], {}
             response, response_id, finish, host = None, None, None, False
@@ -323,8 +439,37 @@ class _async_chain:
             self._closed = True
 
 
+class _ObservedAsync:
+    def __init__(self, stream, observer):
+        self.stream, self.observer, self.done = stream, observer, False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self.done:
+            raise StopAsyncIteration
+        try:
+            event = await self.stream.__anext__()
+        except StopAsyncIteration:
+            self.done = True
+            self.observer.complete()
+            raise
+        except BaseException:
+            self.done = True
+            raise
+        self.observer.observe(event)
+        return event
+
+    async def aclose(self):
+        self.done = True
+        await self.stream.aclose()
+
+
 class AsyncStream:
-    def __init__(self, first, request, create, dispatch, enabled, validate, remember):
+    def __init__(self, first, request, create, dispatch, enabled, validate, remember, register_handoff=None):
+        self._used = set()
+        self._observer = _HandoffObserver('messages' in request, register_handoff, self._used) if register_handoff else None
         self._current = first
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
@@ -334,10 +479,28 @@ class AsyncStream:
         return self
 
     async def __anext__(self):
-        return await self._iterator.__anext__()
+        try:
+            event = await self._iterator.__anext__()
+        except StopAsyncIteration:
+            if self._observer:
+                self._observer.complete()
+                self._observer = None
+            raise
+        except ToolHandoff as exc:
+            if self._observer:
+                exc.response = _ObservedAsync(exc.response, self._observer)
+                self._observer = None
+            raise
+        except BaseException:
+            self._observer = None
+            raise
+        if self._observer:
+            self._observer.observe(event)
+        return event
 
     async def close(self):
         if not self._closed:
+            self._observer = None
             await self._iterator.aclose()
             if not self._transferred:
                 await self._current.close()
@@ -356,7 +519,7 @@ class AsyncStream:
         current = dict(request)
         chat = 'messages' in current
         completed = []
-        used = set()
+        used = self._used
         for turn in range(5):
             events, calls = [], {}
             response, response_id, finish, host = None, None, None, False

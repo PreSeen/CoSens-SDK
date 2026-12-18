@@ -436,12 +436,15 @@ class Scope:
                         self._recipe_store.put(identity, [tool_scope._recipe_call_id, *ids], recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
                     elif identity and prior_recipe and recipe is prior_recipe[0]:
                         self._recipe_store.put(identity, ids, recipe, recipe_generation, expires=prior_recipe[1])
+                def register_stream_handoff(result):
+                    if self._handoff_store.remember(result, tool_scope, key, {d['name'] for d in defs}, 'messages' in registered) is False:
+                        self.last_diagnostic = 'CoSens tool handoff capacity full; this response was not registered'
                 if getattr(create, "_cosens_async_create", False):
                     async def start_stream():
-                        return AsyncStream(await native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream)
+                        return AsyncStream(await native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream, register_stream_handoff)
                     response = start_stream()
                 else:
-                    response = Stream(native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream)
+                    response = Stream(native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream, register_stream_handoff)
                 return response, call_args, call_kwargs, identity, generation, context_text
             if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request

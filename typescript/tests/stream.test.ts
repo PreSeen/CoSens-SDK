@@ -161,3 +161,61 @@ for (const mode of ['abort','eof'] as const) test(`real OpenAI Responses host ${
   try { while (!(await iterator.next()).done) {} } catch (error) { if (mode !== 'abort') throw error; }
   assert.equal(remembered,undefined);
 });
+
+for (const [chat,terminal] of [[true,'response.completed'],[false,'response.completed'],[false,'response.failed'],[false,'response.incomplete'],[false,'changed_id'],[false,'pending_call'],[false,'missing_status']] as const) test(`real OpenAI ${chat ? 'Chat' : 'Responses'} ${terminal} mixed stream binds host dispatch`, async () => {
+  const oldFetch=globalThis.fetch, oldKey=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='test-key';
+  let calls=0;
+  globalThis.fetch=(async (url:any) => {if (String(url).endsWith('/api/rsi/recipes')) return Response.json([]); calls++; return Response.json({id:'r1'});}) as typeof fetch;
+  const raw='{"recipe_id":"r1"}', item={type:'function_call',id:'item1',call_id:'call1',name:'cosens_recipe_get',arguments:raw,status:'completed'};
+  const host={type:'function_call',id:'item2',call_id:'host1',name:'host',arguments:'{}',status:'completed'};
+  const events=chat ? [
+    {id:'res1',choices:[{index:0,delta:{tool_calls:[{index:0,id:'host1',type:'function',function:{name:'host',arguments:'{}'}},{index:1,id:'call1',type:'function',function:{name:'cosens_recipe_get',arguments:'{"recipe_'}}]},finish_reason:null}]},
+    {id:'res1',choices:[{index:0,delta:{tool_calls:[{index:1,function:{arguments:'id":"r1"}'}}]},finish_reason:null}]},
+    {id:'res1',choices:[{index:0,delta:{},finish_reason:'tool_calls'}]},
+  ] : [
+    {type:'response.created',response:{id:'res1'}},
+    {type:'response.output_item.added',output_index:0,item:{...item,arguments:''}},
+    {type:'response.function_call_arguments.delta',output_index:0,item_id:'item1',delta:raw},
+    {type:'response.output_item.done',output_index:0,item},
+    {type:'response.output_item.added',output_index:1,item:host},
+    {type:terminal.startsWith('response.') ? terminal : 'response.completed',response:{id:'res1',status:'completed',output:[item,host]}},
+  ];
+  if (terminal === 'changed_id') events.splice(1,0,{type:'response.created',response:{id:'foreign'}},{type:'response.created',response:{id:'res1'}});
+  if (terminal === 'pending_call') (events.at(-1) as any).response.output[0].status='in_progress';
+  if (terminal === 'missing_status') delete (events.at(-1) as any).response.output[0].status;
+  try {
+    const client=cosens(new OpenAI({apiKey:'test',fetch:async()=>sse(events)}),{region:'US',memory:false,recipes:true,learning:false});
+    const stream=chat ? await client.chat.completions.create({model:'m',messages:[{role:'user',content:'hi'}],stream:true,tools:[{type:'function',function:{name:'host',parameters:{type:'object',properties:{}}}}]}) : await client.responses.create({model:'m',input:'hi',stream:true,tools:[{type:'function',name:'host',parameters:{type:'object',properties:{}},strict:false}]});
+    await Array.fromAsync(stream as AsyncIterable<any>);
+    const call=chat ? {id:'call1',function:{name:'cosens_recipe_get',arguments:raw}} : item;
+    if (terminal !== 'response.completed' && terminal !== 'missing_status') { await assert.rejects(client.cosens.handle_tool_call('res1',call)); assert.equal(calls,0); return; }
+    const [a,b]=await Promise.all([client.cosens.handle_tool_call('res1',call),client.cosens.handle_tool_call('res1',call)]);
+    assert.deepEqual(a,b); assert.equal(calls,1);
+    await assert.rejects(client.cosens.handle_tool_call('forged',call));
+    const other=cosens(new OpenAI({apiKey:'test',fetch:async()=>sse(events)}),{region:'CN',virtualUserId:'other',memory:false,recipes:true,learning:false});
+    await assert.rejects(other.cosens.handle_tool_call('res1',call));
+    const clock=Date.now, now=clock();
+    try { Date.now=()=>now+300_001; await assert.rejects(client.cosens.handle_tool_call('res1',call)); }
+    finally { Date.now=clock; }
+  } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
+});
+
+for (const reused of [false,true]) test(`real OpenAI stream after internal round ${reused ? 'rejects a reused ID' : 'binds only after handoff consumption'}`, async () => {
+  const oldFetch=globalThis.fetch, oldKey=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='test-key'; let calls=0, requests=0;
+  globalThis.fetch=(async (url:any) => {if (String(url).endsWith('/api/rsi/recipes')) return Response.json([]); calls++; return Response.json({id:'r1'});}) as typeof fetch;
+  const chunk=(id:string,delta:any,finish_reason:any=null)=>({id,choices:[{index:0,delta,finish_reason}]});
+  const call=(index:number,id:string,name:string,args:string)=>({index,id,type:'function',function:{name,arguments:args}});
+  const first=[chunk('r1',{tool_calls:[call(0,'first','cosens_recipe_get','{"recipe_id":"r1"}')]}),chunk('r1',{},'tool_calls')];
+  const second=[chunk('r2',{content:'hello'}),chunk('r2',{tool_calls:[call(0,'host','host','{}'),call(1,reused ? 'first' : 'next','cosens_recipe_get','{"recipe_id":"r1"}')] }),chunk('r2',{},'tool_calls')];
+  try {
+    const client=cosens(new OpenAI({apiKey:'test',fetch:async()=>sse(++requests===1 ? first : second)}),{region:'US',memory:false,recipes:true,learning:false});
+    const stream=await client.chat.completions.create({model:'m',messages:[{role:'user',content:'hi'}],stream:true,tools:[{type:'function',function:{name:'host',parameters:{type:'object',properties:{}}}}]});
+    let error:any; try { await Array.fromAsync(stream); } catch (e) { error=e; }
+    assert.equal(error.completed[0].call_id,'first');
+    const handoff={id:reused ? 'first' : 'next',function:{name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}'}};
+    await assert.rejects(client.cosens.handle_tool_call('r2',handoff));
+    await Array.fromAsync(error.response);
+    if (reused) { await assert.rejects(client.cosens.handle_tool_call('r2',handoff)); assert.equal(calls,1); }
+    else { await client.cosens.handle_tool_call('r2',handoff); assert.equal(calls,2); }
+  } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
+});
