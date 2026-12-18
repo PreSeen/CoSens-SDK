@@ -18,6 +18,8 @@
 - Agent 决定询问与理解同意。在学习决策上 SDK 只提醒，不做语义判断、不控制询问频率、不在输出结束后自发推理。学习不写 Memory。
 - T1–T6 从 SDK 根执行。下文给出 Python 接口，TS 导出同名 camelCase，工具线上名称保持 snake_case。异步结果用 Awaitable 或 Promise。每项双端各写同名场景，使用模拟模型和服务记录请求，禁止真实用户数据。
 
+工具注册以 Spec 的目标矩阵为准。T2 负责自动流程，T3 负责 Memory 和 Recipe 工具，T5 负责学习工具。MCP 工具清单和插件说明在对应仓库单独迁移，不能从 SDK 函数自动生成。
+
 ## Review Focus
 
 1. 全历史重传、工具续轮与并发虚拟用户不得重复召回或串用结果（T1、T2）。
@@ -61,7 +63,7 @@ def test_native():
 
 **Files**
 - Create: python/src/cosens/context.py typescript/src/context.ts
-- Modify: python/src/cosens/wrapper.py typescript/src/wrapper.ts
+- Modify: python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/memory.py typescript/src/memory.ts python/src/cosens/__init__.py typescript/src/index.ts
 - Test: python/tests/test_context.py typescript/tests/context.test.ts
 
 **Interfaces**
@@ -79,15 +81,15 @@ def test_context():
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_context.py -v) && (cd typescript && node --import tsx --test tests/context.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 context 模块实现上述接口并接入代理。新输入并发查询原文及生效目录，续轮沿用上下文。空结果不注入。固定规则加入 Responses instructions 或 Chat developer，外部数据使用独立带来源的低权限文本块，保留用户消息。以完整条目截断目录至 4000 字符，注明可用 recipe_list 继续查。仅对超时与服务故障记录脱敏诊断，验证一侧失败保留另一侧，检查区域和用户请求头。
+- [ ] 3. 在 context 模块实现上述接口并接入代理。在两端 Memory 模块补齐 user_get 并导出。首次请求并行读取基础画像，按区域及用户隔离。新输入并发查询原文及生效目录，续轮沿用上下文。空结果不注入。固定规则加入 Responses instructions 或 Chat developer，外部数据使用独立带来源的低权限文本块，保留用户消息。以完整条目截断目录至 4000 字符，标注目录不完整，不引导调用未注册的工具。仅对超时与服务故障记录脱敏诊断，验证一侧失败保留另一侧，检查区域和用户请求头。
 - [ ] 4. 重跑第 2 步，双端全部通过。
-- [ ] 5. 提交 `git add python/src/cosens/context.py typescript/src/context.ts python/tests/test_context.py typescript/tests/context.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 自动召回及方法目录"`。
+- [ ] 5. 提交 `git add python/src/cosens/context.py typescript/src/context.ts python/tests/test_context.py typescript/tests/context.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/memory.py typescript/src/memory.ts python/src/cosens/__init__.py typescript/src/index.ts && git commit -m "feat: 自动召回及方法目录"`。
 
 ### Task 3. 原生工具循环
 
 **Files**
 - Create: python/src/cosens/tools.py typescript/src/tools.ts
-- Modify: python/src/cosens/wrapper.py typescript/src/wrapper.ts
+- Modify: python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/memory.py typescript/src/memory.ts python/src/cosens/__init__.py typescript/src/index.ts
 - Test: python/tests/test_tools.py typescript/tests/tools.test.ts
 
 **Interfaces**
@@ -104,9 +106,9 @@ def test_tools():
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_tools.py -v) && (cd typescript && node --import tsx --test tests/tools.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 tools 模块实现上述接口并接入代理。注册 cosens_ 前缀的 memory_recall、memory_write、recipe_list、recipe_get。分别映射原子召回、memory_ingest、目录与 active 正文。Memory、Recipe 各自关闭时移除对应工具和自动查询，学习工具独立开关，按开关裁剪，名称冲突提前报错。只接管纯 CoSens 批次，按调用 ID 回填结果后续推，最多 4 轮，超限报错。宿主已有业务工具时关闭并行工具调用，宿主强制指定工具或禁用工具时保留原选择；仍混批则原样交回并提供 client.cosens.handle_tool_call(call) 处理自有项，业务项绝不执行。验证拒绝、未知工具和工具异常。
+- [ ] 3. 在 tools 模块实现上述接口并接入代理。按 Spec 注册 cosens_ 前缀的 memory_recall、memory_get、memory_write、memory_delete、timeline_get、recall_feedback、document_upload、recipe_get。补齐两端 memory.py 与 memory.ts 的对应函数并从包入口导出。文档工具只接收授权引用，SDK 将上传和入库合成一次调用，验证上传失败时不入库。Memory、Recipe 各自关闭时移除对应工具和自动查询，学习工具独立开关，按开关裁剪，名称冲突提前报错。只接管纯 CoSens 批次，按调用 ID 回填结果后续推，最多 4 轮，超限报错。宿主已有业务工具时关闭并行工具调用，宿主强制指定工具或禁用工具时保留原选择；仍混批则原样交回并提供 client.cosens.handle_tool_call(call) 处理自有项，业务项绝不执行。验证拒绝、未知工具和工具异常。
 - [ ] 4. 重跑第 2 步，双端全部通过。
-- [ ] 5. 提交 `git add python/src/cosens/tools.py typescript/src/tools.ts python/tests/test_tools.py typescript/tests/tools.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 原生工具循环"`。
+- [ ] 5. 提交 `git add python/src/cosens/tools.py typescript/src/tools.ts python/tests/test_tools.py typescript/tests/tools.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/memory.py typescript/src/memory.ts python/src/cosens/__init__.py typescript/src/index.ts && git commit -m "feat: 原生工具循环"`。
 
 ### Task 4. 动态学习提醒
 
@@ -152,13 +154,14 @@ def test_reminder():
 def test_learning():
     assert run(delivery_only=True).submissions == 0
     assert run(learn_call=True, before_learn=lambda e: False).submissions == 0
+    assert run(all_enabled=True).registered_tools == expected_sdk_tools  # 按 Spec 手列 12 项
     assert run(learn_call=True, retry=True).unique_keys == 1
     assert run(learn_call=True).memory_writes == 0
     assert run(learn_path="/etc/passwd").submissions == 0
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_learning.py -v) && (cd typescript && node --import tsx --test tests/learning.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 learning 模块实现上述接口并接入代理。注册 cosens_execution_create 和 cosens_execution_get。创建参数限定为任务摘要、输入文本、交付正文、可选反馈和实际采用的 recipe_id。拒绝未知字段。仅允许刚读过的生效版本作为基线。用临时目录生成 context、artifact、feedback 和 recipe 文件，提交后清理。以身份范围、原始响应及工具调用 ID 派生稳定键，重试复用。宿主授权回调拒绝或异常时停止。默认依赖 Agent 的确认判断，不宣称有独立授权校验。返回真实 ID、状态及澄清信息。
+- [ ] 3. 在 learning 模块实现上述接口并接入代理。注册 cosens_execution_create、cosens_execution_get、cosens_execution_cancel、cosens_execution_clarification_answer，取消与澄清分别转交明确请求和用户答复。创建参数限定为任务摘要、输入文本、交付正文、可选反馈和实际采用的 recipe_id。拒绝未知字段。仅允许刚读过的生效版本作为基线。用临时目录生成 context、artifact、feedback 和 recipe 文件，提交后清理。以身份范围、原始响应及工具调用 ID 派生稳定键，重试复用。宿主授权回调拒绝或异常时停止。默认依赖 Agent 的确认判断，不宣称有独立授权校验。返回真实 ID、状态及澄清信息。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/learning.py typescript/src/learning.ts python/tests/test_learning.py typescript/tests/learning.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/tools.py typescript/src/tools.ts && git commit -m "feat: 学习工具与回执"`。
 

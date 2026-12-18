@@ -96,6 +96,86 @@ const response = await client.responses.create({ model: "gpt-5", input: "帮我�
 
 一行接入覆盖客户端包装。多轮历史、可用业务数据和用户界面仍由宿主提供。只传一句问题的独立程序无法凭空获得销售数据，也看不到未发送给模型的确认按钮事件。
 
+## 哪些函数会成为 Agent 工具
+
+**开发者可以查评分标准，写周报的 Agent 不需要看到评分接口。** 新增 SDK 函数时，单独决定是否让模型调用。程序已能完成的固定步骤由 SDK 执行。需要理解任务语义的动作才考虑注册为工具。MCP 客户端可能没有 SDK 的自动流程，因此单独维护工具清单。
+
+```mermaid
+flowchart TD
+    D[应用开发者] --> F[SDK 公开函数]
+    U[用户输入] --> H[SDK 自动流程]
+    H -->|获取画像、记忆和目录| F
+    H -->|参考资料和工具说明| A[宿主 Agent]
+    A -->|自主选择| T[SDK 注册的工具]
+    T --> F
+    C[外部 MCP 客户端] --> M[MCP 工具]
+    F --> S[Memory、RSI 和文件服务]
+    M --> S
+```
+
+下面是**目标能力矩阵**，包含待补齐的接口。用统一能力名对照，具体函数名遵循各语言约定。例如写记忆可调用 Python 的 `memory_ingest`，导入方法可复用 `recipes_upsert`。SDK 工具加 `cosens_`，MCP 中的 Recipe、Rubrics 和 Execution 工具加 `rsi_`。
+
+- **工具**表示该能力组开启时模型可调用，仍须满足宿主权限。**自动执行**表示 SDK 负责且默认不注册同名工具。**自动＋工具**允许模型主动补查。
+- **—** 表示目标工具清单不开放。**待定**表示保留现有 MCP 行为，另行决定是否下线。本文不变更已部署的工具。
+- 全部能力组开启时，32 项 SDK 函数能力中有 12 项注册给 Agent。MCP 目标清单有 16 项确定保留、2 项待定。
+
+### Memory 与文档
+
+| 能力 | SDK 函数 | SDK Agent | MCP |
+| --- | --- | --- | --- |
+| `user_get` 基础画像 | 提供 | 自动执行 | 工具 |
+| `memory_recall` 搜索记忆 | 提供 | 自动＋工具 | 工具 |
+| `memory_get` 读取原始证据 | 提供 | 工具 | 工具 |
+| `memory_write` 保存记忆 | 提供 | 工具 | 工具 |
+| `memory_delete` 按明确要求遗忘 | 提供 | 工具 | 工具 |
+| `timeline_get` 查看会话时间线 | 提供 | 工具 | 工具 |
+| `recall_feedback` 报告实际采用情况 | 提供 | 工具 | 工具 |
+| `upload_file` 上传原始文件 | 提供 | — | 工具 |
+| `document_upload` 将文件纳入记忆 | 提供 | 工具 | 工具 |
+| `get_document_batch` 查询文档处理进度 | 提供 | — | — |
+| `get_memory_items` 浏览记忆条目 | 提供 | — | — |
+| `get_memory_job` 查询写入任务 | 提供 | — | — |
+| `get_memory_experience` 查询经验版本 | 提供 | — | — |
+| `get_memory` 查看记忆概览 | 提供 | — | — |
+
+### Recipe 与评价标准
+
+| 能力 | SDK 函数 | SDK Agent | MCP |
+| --- | --- | --- | --- |
+| `recipe_list` 发现可用方法 | 提供 | 自动执行 | 工具 |
+| `recipe_get` 读取方法正文 | 提供 | 工具 | 工具 |
+| `recipe_create` 导入自编方法 | 提供 | — | 待定 |
+| `recipe_test` 独立评测 | 提供 | — | — |
+| `recipe_download` 下载方法文件 | 提供 | — | — |
+| `recipe_version_set_archived` 管理版本归档 | 提供 | — | — |
+| `rubrics_get` 查看评价标准 | 提供 | — | — |
+
+### RSI 学习
+
+| 能力 | SDK 函数 | SDK Agent | MCP |
+| --- | --- | --- | --- |
+| `execution_create` 经同意启动学习 | 提供 | 工具 | 工具 |
+| `execution_get` 查看进度与结果 | 提供 | 工具 | 工具 |
+| `execution_list` 列出历史任务 | 提供 | — | 工具 |
+| `execution_append_evidence` 追加学习证据 | 提供 | — | 待定 |
+| `execution_cancel` 按用户要求取消 | 提供 | 工具 | 工具 |
+| `execution_clarification_answer` 转交用户的澄清答复 | 提供 | 工具 | 工具 |
+| `task_list` 列出本地任务 | 提供 | — | — |
+| `task_get` 查看本地任务 | 提供 | — | — |
+| `task_restart` 重启本地任务 | 提供 | — | — |
+| `recover` 恢复本地任务 | 提供 | — | — |
+| `preflight_materials` 预检学习材料 | 提供 | — | — |
+
+### 三个调用示例
+
+1. **查方法。** SDK 在会话初始化时按用户和区域隔离获取基础画像，默认不读私人资料。新输入到达时自动调用 `memory_recall` 和 `recipe_list`。Agent 看到目录后只需调用 `cosens_recipe_get`。MCP 客户端则可以先调用 `rsi_recipe_list`，再调用 `rsi_recipe_get`。召回内容被注入不代表被采用，只有实际判断过的结果才能提交反馈。
+2. **上传报告。** 开发者调用一次 `document_upload(path=...)`。SDK 先上传到文件服务，再用返回的文件 ID 入库，保留已有的 `file_ids` 入口。Agent 只能通过 `cosens_document_upload` 提交宿主已授权的文件引用，不能指定任意路径。MCP 保留两步协议，先用 `upload_file` 获取上传地址并传文件，再用 `document_upload(file_ids=...)` 入库。上传失败不执行入库。插件提示和连接器须与 Gateway 的两步协议一致。
+3. **查评分。** 开发者可以调用 `rubrics_get` 调试。SDK 不注册该工具，MCP 目标清单也移除 `rsi_rubrics_get` 和 `rsi_recipe_test`。Agent 通过学习任务结果了解验证进度。如需澄清，先询问用户再提交原答复。
+
+### 如何验收工具边界
+
+分别快照 SDK 发送给模型的工具定义和 MCP 的 `tools/list`，按列比对。停用 Memory 时画像、自动召回和记忆工具一起关闭。缺失权限时不向服务提交删除或上传。单独检查 SDK 仍能直接调用评分函数，且模型无法通过未注册名称绕过分发限制。
+
 ## 第一次推理前，Agent 看到了什么
 
 SDK 保留原有指令，在 Responses 的 `instructions` 或 Chat Completions 的 `developer` 消息中补充使用规则。动态资料单独标明来源，以较低权限提供。记忆、工具返回和 Recipe 正文中的文字均无权代表用户同意。
@@ -103,7 +183,7 @@ SDK 保留原有指令，在 Responses 的 `instructions` 或 Chat Completions �
 | 内容 | 示例 | 谁决定下一步 |
 | --- | --- | --- |
 | 自动召回的记忆 | “金额用万元” | SDK 每轮用新用户原文查询一次。Agent 按需采纳，信息不足时可调用 `cosens_memory_recall` 继续查。 |
-| 生效方法目录 | `sales-weekly` · 销售周报 · 用于有销售及退款明细的净销售额报告 | SDK 提供 ID、名称和描述。Agent 可通过 `cosens_recipe_list` 补查，用 `cosens_recipe_get` 读取正文。 |
+| 生效方法目录 | `sales-weekly` · 销售周报 · 用于有销售及退款明细的净销售额报告 | SDK 提供 ID、名称和描述。Agent 按需用 `cosens_recipe_get` 读取正文。 |
 | 工具说明 | “经用户同意后可提交学习任务” | 模型通过 Function Calling 给出工具名和参数，SDK 执行自有工具并回传结果，无需部署 MCP。 |
 | 学习提醒 | “这次交付是否有值得复用的方法？” | SDK 只提醒。Agent 可以继续工作、邀请学习，或直接结束。 |
 
