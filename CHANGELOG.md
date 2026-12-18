@@ -1,6 +1,6 @@
 # Changelog
 
-Python (`cosens-sdk` on PyPI) and TypeScript (`cosens` on npm) are versioned separately.
+Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
 ## Unreleased
 
@@ -14,7 +14,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens` on npm) are versioned sep
 
 ## TypeScript 0.10.7
 
-- Publish the TypeScript SDK as `cosens`. Update imports to `cosens/rsi` and `cosens/memory`.
+- Set the TypeScript package name to `cosens`. Update imports to `cosens/rsi` and `cosens/memory`.
 
 ## Python 0.11.5 and TypeScript 0.10.6
 

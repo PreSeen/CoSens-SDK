@@ -12,8 +12,8 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 
 | Host | Install | Import | Guide |
 | --- | --- | --- | --- |
-| Node.js 22.12+ / TypeScript | [Build the official npm package locally](typescript/README.md) | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
-| Python 3.10+ | `python3 -m pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python](python/README.md) |
+| Node.js 22.12+ / TypeScript | `cd typescript && npm ci && npm pack` | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
+| Python 3.10+ | `python3 -m pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python quickstart](python/README.md) · [API and Hooks](python/docs/local-rsi.md) |
 
 The host confirms the deliverable and selects the task trajectory. It submits the context and file paths to `execution_create`, then uses the returned ID to read status or answer clarification questions. The worker continues after the Hook returns.
 

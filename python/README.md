@@ -7,8 +7,10 @@ Install the official [cosens-sdk distribution](https://pypi.org/project/cosens-s
 Set a key from the CoSens Console for this terminal session. Keep it out of source files and shell history.
 
 ```bash
-# macOS or Linux, in Bash
-read -r -s -p "CoSens API key: " COSENS_API_KEY
+# Bash or Zsh on macOS or Linux
+printf 'CoSens API key: '
+read -r -s COSENS_API_KEY
+printf '\n'
 export COSENS_API_KEY
 ```
 
