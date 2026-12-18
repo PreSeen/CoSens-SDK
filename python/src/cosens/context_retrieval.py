@@ -8,6 +8,8 @@ from typing import Any, Awaitable, Callable
 
 from .turn_boundary import Turn
 
+_RETRIEVAL_TIMEOUT_SECONDS = 0.6
+
 Service = Callable[..., Awaitable[Any]]
 
 @dataclass(eq=False, init=False)
@@ -143,7 +145,7 @@ class ContextEnricher:
         if not tasks:
             return ContextResult({}, {})
         try:
-            _, pending = await asyncio.wait(tasks.values(), timeout=0.6)
+            _, pending = await asyncio.wait(tasks.values(), timeout=_RETRIEVAL_TIMEOUT_SECONDS)
             values, diagnostics, partial = {}, {}, False
             for name, task in tasks.items():
                 if task in pending or task.cancelled():
