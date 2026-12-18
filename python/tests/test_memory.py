@@ -322,3 +322,54 @@ def test_an_uploaded_file_is_read_outside_the_event_loop(monkeypatch):
     monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: Recording(b"x" * 200_000))
     assert asyncio.run(upload_file(path="report.pdf")) == {"file_id": "file_1"}
     assert readers and threading.get_ident() not in readers
+
+
+def test_user_get_selects_virtual_user_and_excludes_private(monkeypatch):
+    from cosens import user_get
+    def mock(request):
+        assert request.url.path == '/api/memory/user/get'
+        assert request.headers['x-virtual-user-id'] == 'vu-test'
+        assert json.loads(request.content) == {'include_private': False}
+        return httpx.Response(200, json={'profile': []})
+    monkeypatch.setenv('COSENS_API_KEY', 'fixture-key')
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    assert asyncio.run(user_get(virtual_user_id='vu-test')) == {'profile': []}
+
+
+def test_user_get_contract_identity_and_endpoint_are_per_call(monkeypatch):
+    from cosens import user_get
+    seen = []
+    def mock(request):
+        seen.append((str(request.url), request.headers['authorization'],
+                     request.headers.get('x-virtual-user-id'), json.loads(request.content)))
+        return httpx.Response(200, json={'profile': []})
+    monkeypatch.setenv('COSENS_API_KEY', 'ambient')
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    async def run():
+        await user_get(query='work', include_private=True, virtual_user_id='vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                       base_url='https://region.example/api/memory', api_key='regional-key')
+        await user_get()
+    asyncio.run(run())
+    assert seen == [
+        ('https://region.example/api/memory/user/get', 'Bearer regional-key',
+         'vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {'query': 'work', 'include_private': True}),
+        ('https://rsi.cosens.ai/api/memory/user/get', 'Bearer ambient', None, {'include_private': False}),
+    ]
+    with pytest.raises(ValueError):
+        asyncio.run(user_get(base_url='https://region.example/api/memory'))
+    with pytest.raises(ValueError):
+        asyncio.run(user_get(query=' '))
+    with pytest.raises(ValueError):
+        asyncio.run(user_get(include_private='false'))
+    assert len(seen) == 2
+
+
+def test_user_get_propagates_gateway_failure(monkeypatch):
+    from cosens import user_get
+    monkeypatch.setenv('COSENS_API_KEY', 'fixture-key')
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(
+        lambda request: httpx.Response(403, json={'error': {'code': 'DENIED', 'message': 'access denied'}}))))
+    with pytest.raises(MemoryError) as exc:
+        asyncio.run(user_get())
+    assert exc.value.status == 403
+    assert exc.value.code == 'DENIED'

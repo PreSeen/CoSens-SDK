@@ -48,6 +48,18 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
     )
 
 
+async def user_get(*, query=None, include_private=False, virtual_user_id=None, base_url=None, api_key=None):
+    """Read the selected user's profile; private memories are excluded by default."""
+    if not isinstance(include_private, bool):
+        raise ValueError("include_private must be a boolean")
+    if query is not None and (not isinstance(query, str) or not query.strip()):
+        raise ValueError("query must be a nonempty string")
+    body = {"include_private": include_private}
+    if query is not None:
+        body["query"] = query
+    return await _request("POST", "/user/get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
 async def memory_ingest(
     *,
     content,

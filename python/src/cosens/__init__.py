@@ -11,6 +11,7 @@ from .memory import (
     memory_ingest,
     memory_recall,
     upload_file,
+    user_get,
 )
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "memory_ingest",
     "memory_recall",
     "upload_file",
+    "user_get",
 ]
 
 from .wrapper import cosens

@@ -109,6 +109,21 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
   }, options, { baseUrl, apiKey });
 }
 
+/** Reads the selected user's profile; private memories are excluded by default. */
+export function userGet(options: MemoryEndpointOptions & VirtualUserSelection & {
+  query?: string;
+  includePrivate?: boolean;
+} = {}) {
+  const { query, includePrivate = false, baseUrl, apiKey } = options;
+  if (typeof includePrivate !== 'boolean') throw new TypeError('includePrivate must be a boolean');
+  if (query !== undefined && (typeof query !== 'string' || !query.trim()))
+    throw new TypeError('query must be a nonempty string');
+  return request('POST', '/user/get', {
+    include_private: includePrivate,
+    ...(query === undefined ? {} : { query }),
+  }, options, { baseUrl, apiKey });
+}
+
 export function memoryIngest(options: MemoryIngest) {
   const {
     content,

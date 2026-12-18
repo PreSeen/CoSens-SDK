@@ -2,6 +2,7 @@ export * from './rsi/index.js';
 export {
   MemoryError,
   memoryRecall,
+  userGet,
   memoryIngest,
   getMemoryItems,
   getMemoryJob,

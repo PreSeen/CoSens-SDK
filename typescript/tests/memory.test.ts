@@ -350,3 +350,44 @@ test('a batch is read by its id and invalid fields are kept', async (t) => {
     return true;
   });
 });
+
+test('userGet selects Virtual User and excludes private memories by default', async (t) => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, '/api/memory/user/get');
+    assert.equal(new Headers(init?.headers).get('X-Virtual-User-Id'), 'vu-test');
+    assert.deepEqual(JSON.parse(String(init?.body)), { include_private: false });
+    return Response.json({ profile: [] });
+  });
+  assert.deepEqual(await userGet({ virtualUserId: 'vu-test' }), { profile: [] });
+});
+
+test('userGet contract keeps identity and explicit service scoped to each call', async (t) => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  const seen: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const headers = new Headers(init?.headers);
+    seen.push([String(url), headers.get('authorization'), headers.get('x-virtual-user-id'), JSON.parse(String(init?.body))]);
+    return Response.json({ profile: [] });
+  });
+  await userGet({ query: 'work', includePrivate: true, virtualUserId: 'vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    baseUrl: 'https://region.example/api/memory', apiKey: 'regional-key' });
+  await userGet();
+  assert.deepEqual(seen, [
+    ['https://region.example/api/memory/user/get', 'Bearer regional-key', 'vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', { query: 'work', include_private: true }],
+    ['https://rsi.cosens.ai/api/memory/user/get', 'Bearer fixture-key', null, { include_private: false }],
+  ]);
+  await assert.rejects(userGet({ baseUrl: 'https://region.example/api/memory' }));
+  assert.throws(() => userGet({ query: ' ' }));
+  assert.throws(() => userGet({ includePrivate: 'false' as any }));
+  assert.equal(seen.length, 2);
+});
+
+test('userGet propagates gateway failures', async (t) => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { code: 'DENIED', message: 'access denied' } }, { status: 403 }));
+  await assert.rejects(userGet(), (error: unknown) => error instanceof MemoryError && error.status === 403 && error.code === 'DENIED');
+});
