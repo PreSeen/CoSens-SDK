@@ -1,5 +1,7 @@
 import type { Turn } from './turn-boundary.js';
 
+const RETRIEVAL_TIMEOUT_MS = 600;
+
 type Outcome = { value: unknown } | { error: 'error' | 'authentication_failed' };
 type Entry = { promise: Promise<Outcome>; controller: AbortController; waiters: number; done: boolean };
 /** Create one scope per authenticated identity, including each virtual user. */
@@ -76,7 +78,7 @@ export class ContextEnricher {
     let cancel: (() => void) | undefined;
     const deadline = new Promise<{ error: 'timeout' }>(resolve => {
       cancel = () => { controller.abort(); resolve({ error: 'timeout' }); };
-      timer = setTimeout(cancel, 600);
+      timer = setTimeout(cancel, RETRIEVAL_TIMEOUT_MS);
       if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, {once:true});
     });
     const entries = await Promise.all(Object.entries(jobs).map(async ([name, job]) => [name, await Promise.race([job, deadline])] as const));
