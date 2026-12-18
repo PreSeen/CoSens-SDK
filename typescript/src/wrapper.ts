@@ -76,6 +76,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
   if (virtualUserId !== undefined && (typeof virtualUserId !== 'string' || !virtualUserId || /[\s\x00-\x1f\x7f]/.test(virtualUserId))) throw new TypeError('virtualUserId must be a nonempty header value');
   if (options.resolveDocument !== undefined && (typeof options.resolveDocument !== 'function' || typeof options.fileBaseUrl !== 'string' || !options.fileBaseUrl.trim())) throw new TypeError('resolveDocument requires a callback and an explicit regional fileBaseUrl');
   let profileScope: ContextScope | undefined;
+  let profileRevision = savedState.revision;
   const recipeSaved = new Map<string, {recipe: {id:string; text:string; versionId:string}; expires:number} | null>();
   type Handoff = {expires:number; scope:Scope; key:string; ambiguous:boolean; calls:Map<string, {name:string; raw:string; result?:Promise<any>; pending?:boolean}>};
   const handoffs = new Map<string,Handoff>();
@@ -180,6 +181,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       let learningToolAvailable = scope.learning && (request.tool_choice == null || request.tool_choice === 'auto') && defs.some(d => d.name === 'cosens_execution_create');
       const toolScope: Scope & {readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; pendingRecipeCallId?: string; recipeCallId?: string; readRecipeExpires?: number} = {...scope};
       const identity = createHash('sha256').update([scope.region, scope.virtualUserId ?? '', key].join('\0')).digest('hex');
+      if (profileRevision !== savedState.revision) { profileScope?.invalidate(); profileRevision = savedState.revision; }
       if (profileScope?.identity !== identity) { profileScope?.invalidate(); profileScope = new ContextScope(identity); }
       const currentProfileScope = profileScope;
       const recipeIds = recipeRequestIds(request);
@@ -266,6 +268,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
           savedState.revision++;
           for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
           return {native: create(request, ...args.slice(1)), context: undefined};
+        }
+        if (generation !== savedState.revision) {
+          currentProfileScope.invalidate();
+          delete result.externalContext.profile;
         }
         let context = result.externalContext;
         if (result.cataloguePartial && 'recipes' in context) context.catalogue_partial = true;

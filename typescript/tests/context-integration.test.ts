@@ -353,3 +353,61 @@ test('in-flight response cannot restore stale profile after a memory write', asy
     assert.doesNotMatch(JSON.stringify(requests.at(-1)),/old-profile|cosens_retrieved_context/);
   } finally {release(); globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
+
+for (const mutation of ['write','delete'] as const) test(`memory ${mutation} in withOptions clone invalidates original profile`, async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let profiles=0, emitted=false, version='old';
+  const bodies:any[]=[];
+  globalThis.fetch=async input => {
+    const url=String(input);
+    if(url.endsWith('/user/get')) { profiles++; return Response.json({profile:version}); }
+    if(url.endsWith('/'+mutation)) {version='new'; return Response.json({ok:true});}
+    return Response.json({items:[]});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async (_url,init) => {
+    const body=JSON.parse(String(init?.body)); bodies.push(body);
+    if(JSON.stringify(body.input).includes('mutate') && !emitted) {
+      emitted=true;
+      const args=mutation==='write' ? {data:'saved'} : {uuid:'known',target_type:'episode'};
+      return Response.json({id:'mutation',object:'response',status:'completed',output:[{id:'f',type:'function_call',call_id:'c',name:'cosens_memory_'+mutation,arguments:JSON.stringify(args),status:'completed'}]});
+    }
+    return Response.json({id:'r'+bodies.length,object:'response',status:'completed',output:[]});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false});
+    const clone=wrapped.withOptions({});
+    await wrapped.responses.create({model:'m',input:'initial'});
+    await clone.responses.create({model:'m',input:'mutate'});
+    await wrapped.responses.create({model:'m',input:'after'});
+    const context=JSON.parse(bodies.at(-1).input.at(-1).output.split('\n',2)[1]);
+    assert.equal(context.profile.profile,'new'); assert.equal(profiles,3);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('clone write prevents a concurrent original request injecting old profile', async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let enter!:()=>void, release!:()=>void, wrote=false;
+  const entered=new Promise<void>(r=>enter=r), wait=new Promise<void>(r=>release=r);
+  const bodies:any[]=[];
+  globalThis.fetch=async (input,init) => {
+    const url=String(input);
+    if(url.endsWith('/user/get')) return Response.json({profile:'old'});
+    if(url.endsWith('/recall') && JSON.parse(String(init?.body)).query==='slow') {enter(); await wait;}
+    return Response.json({items:[]});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async (_url,init) => {
+    const body=JSON.parse(String(init?.body)); bodies.push(body);
+    if(JSON.stringify(body.input).includes('mutate') && !wrote) {wrote=true; return Response.json({id:'write',object:'response',status:'completed',output:[{id:'f',type:'function_call',call_id:'c',name:'cosens_memory_write',arguments:'{"data":"saved"}',status:'completed'}]});}
+    return Response.json({id:'r'+bodies.length,object:'response',status:'completed',output:[]});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false}), clone=wrapped.withOptions({});
+    await wrapped.responses.create({model:'m',input:'warm'});
+    const slow=Promise.resolve(wrapped.responses.create({model:'m',input:'slow'}));
+    await entered;
+    await clone.responses.create({model:'m',input:'mutate'});
+    release(); await slow;
+    const slowBody=bodies.find(b=>JSON.stringify(b.input).includes('slow'));
+    assert.doesNotMatch(JSON.stringify(slowBody.input),/old/);
+  } finally {release(); globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
