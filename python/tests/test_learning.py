@@ -72,7 +72,7 @@ async def test_cancel_and_clarification_forward_exactly(monkeypatch):
     await dispatch('cosens_execution_clarification_answer', {'execution_id':'e', 'question_id':'q', 'question_revision':2, 'answer':'yes'}, scope)
     assert calls == [('cancel','e'), ('answer','e',{'question_id':'q','question_revision':2,'answer':'yes'})]
 
-@pytest.mark.parametrize('mode', ['valid', 'expired', 'identity_changed'])
+@pytest.mark.parametrize('mode', ['valid', 'expired', 'identity_changed', 'revoked', 'during_approval'])
 def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
     from types import SimpleNamespace as NS
     import cosens.wrapper as wrapper_module
@@ -121,7 +121,7 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
         if count == 5:
             return NS(id='learn-response', status='completed', output=[NS(type='function_call',call_id='learn-call',name='cosens_execution_create',arguments='{"task_summary":"task","input_text":"input","artifact":"delivery","recipe_id":"r1"}')])
         return NS(id='done', status='completed', output=[])
-    client = cosens(NS(responses=NS(create=create)),region='CN',memory=False,recipes=True,before_learn=lambda _: True)
+    client = cosens(NS(responses=NS(create=create)),region='CN',memory=False,recipes=True,before_learn=None if mode in ('revoked', 'during_approval') else lambda _: True)
     clock = [1000.0]
     client._cosens_scope._recipe_store.clock = lambda: clock[0]
     client.responses.create(input='prepare')
@@ -131,6 +131,24 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
     clock[0] = 1301.0 if mode == 'expired' else 1250.0
     if mode == 'identity_changed':
         monkeypatch.setenv('COSENS_API_KEY', 'different-key')
+    if mode in ('revoked', 'during_approval'):
+        import asyncio
+        pending = client.responses.create(previous_response_id='scope-answer',input='yes learn')
+        scope = client._cosens_scope
+        def revoke():
+            scope._recipe_store.clear(scope._context_scope('test-key').identity)
+        if mode == 'revoked':
+            revoke()
+        approvals = []
+        def approve(_):
+            approvals.append(True)
+            revoke()
+            return True
+        with pytest.raises(PermissionError, match='read it again'):
+            asyncio.run(client.cosens.handle_tool_call(pending.id, pending.output[0],
+                        before_learn=approve))
+        assert len(approvals) == int(mode == "during_approval") and not submissions
+        return
     if mode != 'valid':
         from cosens.tools import ToolBatchError
         with pytest.raises(ToolBatchError):

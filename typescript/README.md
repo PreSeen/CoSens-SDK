@@ -206,3 +206,7 @@ The wrapped client reuses its successful profile response for up to five minutes
 ### Memory and learning reminders
 
 The wrapper counts Unicode code points in completed assistant text visible in the request. At 5,000 it sends one combined memory and learning reminder and resets the count. Only available capabilities are mentioned. A new user message after a reply and every third real tool result also prompt a check. Overlapping checks share one reminder. Follow-ups, tool results, memory writes and learning submissions do not reset the character count. Retrieved context does not count. The SDK uses the next existing model request and never starts training on a timer. Supply the conversation history for cumulative counting. Provider-only history and truncated turns cannot be counted. Saving a preference does not authorize learning.
+
+### When Recipe access changes
+
+If the client observes a 401 or 403 while listing or reading Recipes, discard pending learning requests that depend on an earlier Recipe read. After access is restored, read the Recipe again and obtain fresh approval for a new request. A previous approval cannot be reused, even when the active version is unchanged.
