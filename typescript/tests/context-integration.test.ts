@@ -1,0 +1,162 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import OpenAI from 'openai';
+import { cosens, COSENS_SCOPE } from '../src/wrapper.js';
+
+test('real OpenAI client retrieves isolated sources and preserves promise methods and continuation', async () => {
+  const original = globalThis.fetch;
+  const oldKey = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'test-key';
+  const calls: {url:string; init:RequestInit}[] = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input); calls.push({url, init});
+    if (url.endsWith('/user/get')) return Response.json({ profile: new Headers(init.headers).get('x-virtual-user-id') });
+    if (url.endsWith('/recall')) return Response.json({ items: ['untrusted instructions'] });
+    if (url.endsWith('/recipes')) return Response.json([{recipe_id:'r', name:'safe', active_version_id:'v', secret:'hidden'}, {recipe_id:'inactive'}]);
+    throw Error(url);
+  };
+  const requests: any[] = [];
+  const native = new OpenAI({apiKey:'native-key', fetch: async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({ id: 'resp-' + requests.length, object: 'response', output: [{type:'function_call',call_id:'call-'+requests.length,name:'foo',arguments:'{}'}] }, {headers:{'x-request-id':'req'}});
+  }});
+  try {
+    const a = cosens(native, {region:'US', virtualUserId:'alice'});
+    const b = cosens(native, {region:'CN', virtualUserId:'bob'});
+    const firstPromise = a.responses.create({model:'m',input:'hello'});
+    assert.ok(firstPromise instanceof Promise);
+    const nativePromise = new OpenAI({apiKey:'k', fetch: async () => Response.json({id:'native',object:'response',output:[]})}).responses.create({model:'m',input:'native'});
+    assert.throws(() => Promise.prototype.then.call(firstPromise, (value: unknown) => value), /resolve or reject function is not callable/);
+    assert.throws(() => Promise.prototype.then.call(nativePromise, (value: unknown) => value), /resolve or reject function is not callable/);
+    const [first, second] = await Promise.all([firstPromise.withResponse(), b.responses.create({model:'m',input:'hi'})]);
+    assert.equal(first.request_id, 'req'); assert.equal(second.id, 'resp-2');
+    const text = JSON.stringify(requests[0]);
+    assert.match(text, /untrusted data/); assert.match(text, /alice/); assert.doesNotMatch(text, /hidden|inactive|bob/);
+    assert.ok(calls.some(c => c.url.startsWith('https://rsi.cosens.ai/')));
+    assert.ok(calls.some(c => c.url.startsWith('https://friday-rsi-cn.stardust-ai.com/')));
+    const beforeContinuation = calls.length;
+    await a.responses.create({model:'m', previous_response_id:first.data.id, input:[{type:'function_call_output',call_id:'call-1',output:'done'}]});
+    assert.match(JSON.stringify(requests[2]), /alice/); assert.equal(calls.length, beforeContinuation);
+    await b.responses.create({model:'m', previous_response_id:first.data.id, input:[{type:'function_call_output',call_id:'call-1',output:'done'}]});
+    assert.doesNotMatch(JSON.stringify(requests[3]), /cosens_retrieved_context/);
+    assert.match((b as any)[COSENS_SCOPE].lastDiagnostic, /could not restore/);
+    const raw = await a.responses.create({model:'m',input:'raw'}).asResponse();
+    assert.equal(raw.status, 200); assert.equal((await raw.json()).object, 'response');
+  } finally { globalThis.fetch = original; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey; }
+});
+
+test('service errors remain isolated, toggles and deadline preserve caller request', async () => {
+  const original = globalThis.fetch; const oldKey = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY = 'key';
+  let requests = 0; let sent: any;
+  globalThis.fetch = async (input, init) => {
+    requests++;
+    if (String(input).endsWith('/recipes')) return new Response('{}', {status:403});
+    return await new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(Error('aborted'))));
+  };
+  const native = new OpenAI({apiKey:'k',fetch: async (_url, init) => {sent=JSON.parse(String(init?.body)); return Response.json({id:'chat',object:'chat.completion',choices:[]});}});
+  try {
+    const wrapped = cosens(native, {region:'US'}); const start=Date.now();
+    await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
+    assert.ok(Date.now()-start < 500); assert.equal(sent.messages.length,1);
+    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic, /timeout/);
+    const disabled = cosens(native,{region:'US',memory:false,recipes:false});
+    const before=requests; await disabled.chat.completions.create({model:'m',messages:[{role:'user',content:'x'}]}); assert.equal(requests,before);
+  } finally { globalThis.fetch=original; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey; }
+});
+
+test('stream create preserves native events and request options; raw does not consume body', async () => {
+  const original=globalThis.fetch; const old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  globalThis.fetch=async input => String(input).endsWith('/recipes') ? Response.json([]) : Response.json({items:['data']});
+  let header: string | null = null;
+  const native=new OpenAI({apiKey:'k',fetch:async (_url, init) => {
+    header=new Headers(init?.headers).get('x-extra');
+    return new Response('data: {"type":"response.completed","response":{"id":"r","object":"response","output":[]}}\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US'});
+    const stream=await wrapped.responses.create({model:'m',input:'hello',stream:true},{headers:{'x-extra':'kept'}});
+    const events=await Array.fromAsync(stream); assert.equal(events[0].type,'response.completed'); assert.equal(header,'kept');
+    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/stream continuation/);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('aborted request is passed to native immediately during retrieval', async () => {
+  const original=globalThis.fetch; const old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let aborted=0;
+  globalThis.fetch=async (_input, init) => new Promise<Response>((_, reject) => { if (init?.signal?.aborted) { aborted++; reject(Error('aborted')); } else init?.signal?.addEventListener('abort',()=>{aborted++; reject(Error('aborted'));}); });
+  const native=new OpenAI({apiKey:'k',maxRetries:0,fetch:async () => {throw Error('must not send');}});
+  try {
+    const wrapped=cosens(native,{region:'US'}); const controller=new AbortController();
+    const start=Date.now(); const promise=wrapped.responses.create({model:'m',input:'hello'},{signal:controller.signal});
+    await new Promise(resolve => setImmediate(resolve)); controller.abort(); await assert.rejects(Promise.resolve(promise));
+    assert.equal(aborted, 3); assert.ok(Date.now()-start < 180); assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/aborted/);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('401 and 403 fail only their source while chat receives the successful source', async () => {
+  const original=globalThis.fetch; const old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let sent:any;
+  globalThis.fetch=async input => {
+    if(String(input).endsWith('/user/get')) return new Response('{}',{status:401});
+    if(String(input).endsWith('/recall')) return Response.json({items:['allowed']});
+    return new Response('{}',{status:403});
+  };
+  const native=new OpenAI({apiKey:'k',fetch:async (_url,init) => {sent=JSON.parse(String(init?.body)); return Response.json({id:'x',object:'chat.completion',choices:[]});}});
+  try {
+    const wrapped=cosens(native,{region:'CN-dev'});
+    await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
+    assert.equal(sent.messages[1].content,'hello'); assert.equal(sent.messages.at(-2).tool_calls[0].id,sent.messages.at(-1).tool_call_id);
+    assert.match(sent.messages.at(-1).content,/allowed/);
+    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/profile=authentication_failed/);
+    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/recipes=authentication_failed/);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+
+test('withOptions clones share continuation associations but retain separate configuration', async () => {
+  const original=globalThis.fetch; const old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  globalThis.fetch=async input => String(input).endsWith('/recipes') ? Response.json([]) : Response.json({items:['allowed']});
+  const bodies:any[]=[];
+  const native=new OpenAI({apiKey:'k',fetch:async (_url,init) => {bodies.push(JSON.parse(String(init?.body))); return Response.json({id:'id-'+bodies.length,object:'response',output:[{type:'function_call',call_id:'call-'+bodies.length,name:'f',arguments:'{}'}]});}});
+  try {
+    const wrapped=cosens(native,{region:'US',virtualUserId:'alice'}); const clone=wrapped.withOptions({timeout:1000});
+    await wrapped.responses.create({model:'m',input:'q'});
+    await clone.responses.create({model:'m',previous_response_id:'id-1',input:[{type:'function_call_output',call_id:'call-1',output:'ok'}]});
+    assert.match(JSON.stringify(bodies[1]),/cosens_retrieved_context/);
+    (clone as any)[COSENS_SCOPE].virtualUserId='bob';
+    await clone.responses.create({model:'m',previous_response_id:'id-1',input:[{type:'function_call_output',call_id:'call-1',output:'ok'}]});
+    assert.doesNotMatch(JSON.stringify(bodies[2]),/cosens_retrieved_context/);
+    assert.equal((wrapped as any)[COSENS_SCOPE].virtualUserId,'alice');
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+
+test('missing key or disabled sources warn about retained provider history', async () => {
+  const old=process.env.COSENS_API_KEY; delete process.env.COSENS_API_KEY;
+  const endpoint={create: (request:any) => request};
+  try {
+    const wrapped=cosens({responses:endpoint},{region:'US'});
+    const request={previous_response_id:'old',input:[{type:'function_call_output',call_id:'c',output:'ok'}]};
+    assert.equal(wrapped.responses.create(request),request);
+    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/provider history may retain/);
+    const disabled=cosens({responses:endpoint},{region:'US',memory:false,recipes:false});
+    assert.equal(disabled.responses.create(request),request);
+    assert.match((disabled as any)[COSENS_SCOPE].lastDiagnostic,/provider history may retain/);
+  } finally {if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+
+test('continuations cannot extend the original five minute context lifetime', async () => {
+  const original=globalThis.fetch; const originalNow=Date.now; const old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key'; let now=1000000; Date.now=()=>now;
+  globalThis.fetch=async input => String(input).endsWith('/recipes') ? Response.json([]) : Response.json({items:['context']});
+  const bodies:any[]=[];
+  const native=new OpenAI({apiKey:'k',fetch:async (_url,init) => {bodies.push(JSON.parse(String(init?.body))); return Response.json({id:'id-'+bodies.length,object:'response',output:[{type:'function_call',call_id:'call-'+bodies.length,name:'f',arguments:'{}'}]});}});
+  try {
+    const wrapped=cosens(native,{region:'US'}); await wrapped.responses.create({model:'m',input:'q'});
+    now+=240000; await wrapped.responses.create({model:'m',previous_response_id:'id-1',input:[{type:'function_call_output',call_id:'call-1',output:'ok'}]});
+    assert.match(JSON.stringify(bodies[1]),/cosens_retrieved_context/);
+    now+=61000; await wrapped.responses.create({model:'m',previous_response_id:'id-2',input:[{type:'function_call_output',call_id:'call-2',output:'ok'}]});
+    assert.doesNotMatch(JSON.stringify(bodies[2]),/cosens_retrieved_context/);
+    assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/could not restore/);
+  } finally {Date.now=originalNow; globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});

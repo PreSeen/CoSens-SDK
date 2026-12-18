@@ -1,6 +1,6 @@
 import type { Turn } from './turn-boundary.js';
 
-type Outcome = { value: unknown } | { error: 'error' };
+type Outcome = { value: unknown } | { error: 'error' | 'authentication_failed' };
 type Entry = { promise: Promise<Outcome>; controller: AbortController; waiters: number; done: boolean };
 /** Create one scope per authenticated identity, including each virtual user. */
 export class ContextScope {
@@ -20,11 +20,11 @@ export type RecipeService = (scope: ContextScope, query: string, signal: AbortSi
 export interface ContextResult {
   /** Untrusted data. The caller must keep it separate from instructions. */
   externalContext: Record<string, unknown>;
-  diagnostics: Record<string, 'error' | 'timeout' | 'invalid_result'>;
+  diagnostics: Record<string, 'error' | 'authentication_failed' | 'timeout' | 'invalid_result'>;
   cataloguePartial: boolean;
 }
 const run = (fn: () => Promise<unknown>): Promise<Outcome> =>
-  Promise.resolve().then(fn).then(value => ({ value }), () => ({ error: 'error' }));
+  Promise.resolve().then(fn).then(value => ({ value }), error => ({ error: [401, 403].includes(error?.status) ? 'authentication_failed' : 'error' }));
 
 export class ContextEnricher {
   constructor(private services: { profile: ProfileService; recall: RecallService; recipes: RecipeService },
