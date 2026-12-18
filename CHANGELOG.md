@@ -1,8 +1,13 @@
 # Changelog
 
-Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
+Python (`cosens-sdk` on PyPI) and TypeScript (`cosens` on npm) are versioned separately.
 
 ## Unreleased
+
+## Python 0.12.0 and TypeScript 0.11.0
+
+- Wrap OpenAI clients to retrieve relevant Memory and Recipe context, expose CoSens tools and remind the Agent to seek explicit user consent before learning. The host can enforce an independent learning authorization check.
+- Add Memory detail and feedback operations, one-call document ingestion and native streaming tool handling. Agent Memory detail operations require a compatible Gateway deployment.
 
 - Learning tool descriptions instruct the Agent to report the returned execution status accurately, distinguish queue acceptance, running, completion and publication, avoid promising proactive notifications or automatic tracking, and query status when needed for the current task or when asked. Later use remains the Agent's decision. These instructions do not guarantee model behavior.
 
