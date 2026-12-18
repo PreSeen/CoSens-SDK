@@ -14,6 +14,7 @@ from copy import copy
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .reminder import remind
 from .turn_boundary import parse_turn
 from .context_retrieval import ContextEnricher, ContextScope, _catalogue
 from .memory import user_get, memory_recall
@@ -324,6 +325,8 @@ class Scope:
             if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request
                 registered = register_tools(request, defs, chat)
+                learning_available = self.learning and any(d["name"] == "cosens_execution_create" for d in defs)
+                registered = remind(registered, turn, self, learning_tool_available=learning_available)
                 if call_args and isinstance(call_args[0], dict):
                     call_args = (registered, *call_args[1:])
                 else:
@@ -332,6 +335,7 @@ class Scope:
                 tool_scope._tool_api_key = key
                 async def run_tools():
                     async def native(req):
+                        req = remind(req, parse_turn(req), self, learning_tool_available=learning_available)
                         value = create(req, *call_args[1:], **call_kwargs) if call_args and isinstance(call_args[0], dict) else create(*call_args, **req)
                         return await value if inspect.isawaitable(value) else value
                     async def handle(name, arguments):

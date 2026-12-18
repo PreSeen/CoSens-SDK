@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { remind } from './reminder.js';
 import { parseTurn, type Turn } from './turn-boundary.js';
 import { ContextEnricher, ContextScope } from './context-retrieval.js';
 import { regionBaseUrl } from './rsi/cloud.js';
@@ -79,9 +80,12 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       const nativeCreate = create;
       let registeredRequest: any;
       const defs = definitions(scope.memory, scope.recipes);
+      // Task 5 must enable this only after distinguishing parsed requests from raw access.
+      const learningToolAvailable = false;
       if (defs.length && !request.stream) {
         create = (...callArgs: any[]) => {
           registeredRequest = registerTools(callArgs[0], defs, 'messages' in callArgs[0]);
+          registeredRequest = remind(registeredRequest, turn, scope, learningToolAvailable);
           return nativeCreate(registeredRequest, ...callArgs.slice(1));
         };
       }
@@ -169,7 +173,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
         let first = true;
         const data = await drive(registeredRequest, (req) => {
           if (first) { first = false; return native; }
-          return nativeCreate(req, ...args.slice(1));
+          return nativeCreate(remind(req, parseTurn(req), scope, learningToolAvailable), ...args.slice(1));
         }, (name, toolArgs) => dispatch(name, toolArgs, scope, key, callerSignal), new Set(defs.map(d => d.name)), validate, callerSignal);
         scope.lastDiagnostic = (scope.lastDiagnostic ? scope.lastDiagnostic + '; ' : '') + 'CoSens: additional planned tools are unavailable pending API and authorization verification';
         return remember(data, context);

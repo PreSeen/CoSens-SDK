@@ -133,7 +133,7 @@ def test_reminder():
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_reminder.py -v) && (cd typescript && node --import tsx --test tests/reminder.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的最近完整回复，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。固定内容为“先判断是否已交付且值得复用。合适时说明学习内容和提交范围，询问是否开始学习。只有用户明确同意学习才调用 cosens_execution_create。认可交付不等于同意学习。” 不解析同意语义，不记录邀请计数。learning=False 同时关闭提示与学习工具。
+- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的最近完整回复，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。固定内容为“先判断是否已交付且值得复用。合适时说明学习内容和提交范围，询问是否开始学习。只有用户明确同意学习才调用 cosens_execution_create。认可交付不等于同意学习。” 不解析同意语义，不记录邀请计数。learning=False 同时关闭提示与学习工具。仅当本次请求实际注册并允许调用学习创建工具时注入提示。工具结果数量按请求中全部可见历史近似统计，可能跨任务；不据此自动学习。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/reminder.py typescript/src/reminder.ts python/tests/test_reminder.py typescript/tests/reminder.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 动态学习提醒"`。
 

@@ -43,7 +43,7 @@ def test_async_passthrough():
     async def create(**kwargs):
         return kwargs
     native = SimpleNamespace(responses=SimpleNamespace(create=create))
-    wrapped = cosens(native, region='US-dev')
+    wrapped = cosens(native, region='US-dev', learning=False)
     assert asyncio.run(wrapped.responses.create(input='hi')) == {'input': 'hi'}
 
 

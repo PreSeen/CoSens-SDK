@@ -76,7 +76,7 @@ test('withOptions preserves the scope on cloned clients', () => {
 test('forwards the native request options argument unchanged', () => {
   const argsSeen: unknown[][] = [];
   const endpoint = { create: (...args: unknown[]) => { argsSeen.push(args); return 'result'; } };
-  const wrapped = cosens({ responses: endpoint }, { region: 'CN' });
+  const wrapped = cosens({ responses: endpoint }, { region: 'CN', learning: false });
   const request = { input: 'hello' };
   const options = { timeout: 123, headers: { 'x-test': 'value' } };
   assert.equal(wrapped.responses.create(request, options), 'result');
