@@ -51,9 +51,11 @@ class HandoffObserver {
 }
 
 /** Preserve native events while consuming only complete, exclusively CoSens tool rounds. */
-export function wrapStream(first: NativeStream, request: any, create: (request: any) => PromiseLike<NativeStream>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: (name: string, args: any) => void, remember: (response: any) => void, signal?: AbortSignal, registerHandoff?: (response:any) => void): NativeStream {
+export function wrapStream(first: NativeStream, request: any, create: (request: any) => PromiseLike<NativeStream>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: (name: string, args: any) => void, remember: (response: any) => void, signal?: AbortSignal, registerHandoff?: (response:any) => void, onError?: (error:ToolHandoff | ToolBatchError | ToolCancelled) => void): NativeStream {
   let currentStream = first;
   let transferred = false;
+  let finished = false;
+  let reportedError = false;
   const run = async function* () {
     let current = {...request};
     const chat = 'messages' in current;
@@ -174,7 +176,7 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         }
         if (host) {
           if (completed.length && finish !== (chat ? 'stop' : 'completed')) { transferred = true; throw new ToolHandoff(chain([]), current, [...completed]); }
-          if (validTerminal()) { remember(snapshot()); handoff?.complete(); } return;
+          if (validTerminal()) { remember(snapshot()); handoff?.complete(); } finished = true; return;
         }
         const ordered = [...calls.entries()].sort((a,b) => a[0]-b[0]);
         let internal = ordered.length > 0 && ordered.every(([,c]) => c.id && enabled.has(c.name) && (!chat || c.type === 'function'));
@@ -187,7 +189,7 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
           if (validTerminal()) remember(snapshot());
           for (const buffered of events) { handoff?.observe(buffered); yield buffered; }
           if (validTerminal()) handoff?.complete();
-          return;
+          finished = true; return;
         }
         if (turn === 4) throw new Error('CoSens tool limit exceeded: 4 turns');
         const ids = ordered.map(([,c]) => c.id!);
@@ -218,11 +220,15 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         currentStream = await create(current);
       }
     } catch (error) {
-      if (error instanceof ToolHandoff) throw error;
-      if ((completed.length || unknownCallId !== undefined) && error instanceof Error && (error.name === 'AbortError' || signal?.aborted)) throw new ToolCancelled([...completed],unknownCallId,error);
-      if (completed.length || unknownCallId !== undefined) throw new ToolBatchError([...completed],unknownCallId,error);
-      throw error;
-    } finally { if (!transferred) currentStream.controller?.abort(); }
+      const reported = error instanceof ToolHandoff ? error : (completed.length || unknownCallId !== undefined) && error instanceof Error && (error.name === 'AbortError' || signal?.aborted) ? new ToolCancelled([...completed],unknownCallId,error) : (completed.length || unknownCallId !== undefined) ? new ToolBatchError([...completed],unknownCallId,error) : error;
+      if (reported instanceof ToolHandoff || reported instanceof ToolBatchError || reported instanceof ToolCancelled) { reportedError = true; onError?.(reported); }
+      throw reported;
+    } finally {
+      if (!transferred && !finished) {
+        if (!reportedError && completed.length) onError?.(new ToolBatchError([...completed], unknownCallId, new Error('stream consumer stopped before completion')));
+        currentStream.controller?.abort();
+      }
+    }
   };
   // Construct the same native Stream class so tee() and toReadableStream() operate
   // on the wrapped iterator. Its controller follows whichever round is active.

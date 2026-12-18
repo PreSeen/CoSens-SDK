@@ -136,4 +136,28 @@ The Agent decides whether to invite learning and should submit only after explic
 
 Mixed host and CoSens tool batches return to the host. For a non-streaming response, pass its original ID and native CoSens call to `await client.cosens.handle_tool_call(response.id, call)`. Responses calls are in `response.output`; Chat calls are in `response.choices[0].message.tool_calls`. The handler verifies the call against the returned response and uses the credentials and Recipe context bound to that invocation. Calls are retained in process for up to five minutes; duplicate IDs are rejected as ambiguous. Up to 512 handoffs are retained; when full, the response is still returned but is not registered, and the scope diagnostic reports that capacity is full. In-flight calls remain protected until they settle, even beyond five minutes. Within this process and registration, retries share the original result, including an error when the outcome is unknown. A new response ID is a new submission, not an idempotent retry: verify the original outcome before submitting again. This in-process association does not provide cross-process deduplication. If processing has already completed calls before the handoff, `ToolHandoff` supplies `response`, `request`, and `completed` receipts; inspect them before continuing. For streaming handoffs, fully consume the native event stream (or `ToolHandoff.response`) before passing the original response ID and reconstructed native call to the handler. Interrupted, failed, or partially consumed streams are not registered. Raw-response handoffs are not supported by this handler.
 
-Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native `.stream()` helpers bypass enhancement; `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
+Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native OpenAI `.stream()` helpers use an isolated client and preserve the native runner. Helpers without an independent `withOptions()` client fall back to the native helper without enhancement and set a scope diagnostic; their runner may not have a `cosens` property. `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
+
+
+For a native `.stream()` helper, inspect `runner.cosens.error` when the runner fails or is cancelled. OpenAI may wrap the error or replace cancellation errors, so when enhancement is active this property retains the CoSens receipt while native events and final methods keep their usual behavior:
+
+```ts
+import { ToolHandoff, ToolBatchError, ToolCancelled, type CoSensStreamRunner } from 'cosens';
+
+const runner = client.chat.completions.stream({ model, messages });
+try {
+  const completion = await runner.finalChatCompletion();
+} catch (error) {
+  const receipt = (runner as typeof runner & CoSensStreamRunner).cosens?.error;
+  if (receipt instanceof ToolHandoff) {
+    // Inspect receipt.completed and receipt.request before continuing.
+    // Consume receipt.response fully, or close its iterator when done.
+  } else if (receipt instanceof ToolBatchError || receipt instanceof ToolCancelled) {
+    // Inspect receipt.completed and receipt.unknownCallId before any retry.
+    // An unknown call may have completed remotely; verify its outcome first.
+  }
+  throw error;
+}
+```
+
+A handed-off stream belongs to the host: consume it to completion for tool-call registration, or explicitly close its iterator if abandoning it. An incomplete stream cannot be registered.

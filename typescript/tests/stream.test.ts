@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import OpenAI from 'openai';
+import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod';
+import { z } from 'zod';
 import { cosens } from '../src/wrapper.js';
 import { wrapStream } from '../src/stream.js';
 import { ToolCancelled } from '../src/tools.js';
@@ -218,4 +220,112 @@ for (const reused of [false,true]) test(`real OpenAI stream after internal round
     if (reused) { await assert.rejects(client.cosens.handle_tool_call('r2',handoff)); assert.equal(calls,1); }
     else { await client.cosens.handle_tool_call('r2',handoff); assert.equal(calls,2); }
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('native Chat helper preserves handoff in cause', async () => {
+  const oldFetch=globalThis.fetch, oldKey=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='test-key';
+  let executed=0; globalThis.fetch=(async (url:any) => {if (String(url).endsWith('/api/rsi/recipes')) return Response.json([]); executed++; return Response.json({id:'r1'});}) as typeof fetch;
+  const requests:any[]=[];
+  const chunk=(id:string,delta:any,finish_reason:any=null) => ({id,object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta,finish_reason}]});
+  const events=(id:string,callId:string,name:string,args:string) => [chunk(id,{role:'assistant',tool_calls:[{index:0,id:callId,type:'function',function:{name,arguments:args}}]}),chunk(id,{},'tool_calls')];
+  try {
+    const wrapped=cosens(new OpenAI({apiKey:'test',maxRetries:0,fetch:async (_url,init)=>{requests.push(JSON.parse(String(init?.body))); return sse(requests.length===1 ? events('a','one','cosens_recipe_get','{"recipe_id":"r1"}') : events('b','two','business','{}'));}}),{region:'US',memory:false,recipes:true,learning:false});
+    const runner=wrapped.chat.completions.stream({model:'m',messages:[{role:'user',content:'hi'}],tools:[{type:'function',function:{name:'business',parameters:{type:'object',properties:{}}}}]});
+    let error:any; try { await runner.finalChatCompletion(); } catch(e) { error=e; }
+    assert.equal(error.cause.completed[0].call_id,'one');
+    assert.deepEqual(await Array.fromAsync(error.cause.response),events('b','two','business','{}'));
+    assert.equal(executed,1); assert.equal(requests.length,2);
+  } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
+});
+
+for (const chat of [true,false]) test(`native ${chat ? 'Chat' : 'Responses'} helper retains runner and context`, async () => {
+  const oldFetch=globalThis.fetch,oldKey=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='test-key';
+  globalThis.fetch=(async()=>Response.json([{recipe_id:'recipe-1',name:'test-recipe',active_version_id:'v1'}])) as typeof fetch;
+  const requests:any[]=[];
+  const response={id:'r',object:'response',created_at:1,status:'completed',output:[]};
+  const events=chat ? [{id:'r',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta:{role:'assistant',content:'hello'},finish_reason:null}]},{id:'r',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta:{},finish_reason:'stop'}]}] : [{type:'response.created',response:{...response,status:'in_progress'}},{type:'response.completed',response}];
+  try {
+    const native=new OpenAI({apiKey:'test',maxRetries:0,fetch:async (_url,init)=>{requests.push(JSON.parse(String(init?.body)));return sse(events);}});
+    const original=chat?native.chat.completions.create:native.responses.create;
+    const wrapped=cosens(native,{region:'US',memory:false,recipes:true,learning:false});
+    const runner=chat?wrapped.chat.completions.stream({model:'m',messages:[{role:'user',content:'hi'}]}):wrapped.responses.stream({model:'m',input:'hi'});
+    let emitted=0; runner.on(chat?'chunk' as never:'event' as never,()=>{emitted++;});
+    const iterated=Array.fromAsync(runner as AsyncIterable<any>);
+    if(chat) assert.equal((await (runner as any).finalChatCompletion()).choices[0].message.content,'hello');
+    else assert.equal((await (runner as any).finalResponse()).id,'r');
+    assert.equal((await iterated).length,2); assert.equal(emitted,2);
+    assert.equal(requests.length,1); assert.ok(requests[0].tools.some((t:any)=>JSON.stringify(t).includes('cosens_recipe_get')));
+    assert.ok(JSON.stringify(requests[0]).includes('test-recipe'));
+    assert.equal(chat?native.chat.completions.create:native.responses.create,original);
+  } finally {globalThis.fetch=oldFetch;if(oldKey===undefined) delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+for (const chat of [true,false]) test(`native ${chat?'Chat':'Responses'} helper structured output`, async () => {
+  const oldFetch=globalThis.fetch,oldKey=process.env.COSENS_API_KEY;process.env.COSENS_API_KEY='test-key'; globalThis.fetch=(async()=>Response.json([])) as typeof fetch;
+  const format=z.object({answer:z.string()}); const content='{"answer":"hello"}';
+  const message={id:'msg',type:'message',status:'completed',role:'assistant',content:[{type:'output_text',text:content,annotations:[]}]};
+  const response={id:'r',object:'response',created_at:1,status:'completed',output:[message]};
+  const events=chat?[{id:'r',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta:{role:'assistant',content},finish_reason:null}]},{id:'r',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta:{},finish_reason:'stop'}]}]:[{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item:{...message,status:'in_progress',content:[]}},{type:'response.content_part.added',output_index:0,content_index:0,item_id:'msg',part:{type:'output_text',text:'',annotations:[]}},{type:'response.output_text.delta',output_index:0,content_index:0,item_id:'msg',delta:content},{type:'response.output_item.done',output_index:0,item:message},{type:'response.completed',response}];
+  try {
+    const wrapped=cosens(new OpenAI({apiKey:'test',maxRetries:0,fetch:async()=>sse(events)}),{region:'US',memory:false,recipes:true,learning:false});
+    if(chat) {const runner=wrapped.chat.completions.stream({model:'m',messages:[{role:'user',content:'hi'}],response_format:zodResponseFormat(format,'result')});assert.deepEqual((await runner.finalChatCompletion()).choices[0].message.parsed,{answer:'hello'});}
+    else {const runner=wrapped.responses.stream({model:'m',input:'hi',text:{format:zodTextFormat(format,'result')}});assert.deepEqual((await runner.finalResponse()).output_parsed,{answer:'hello'});}
+  } finally {globalThis.fetch=oldFetch;if(oldKey===undefined) delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('native helper retains CoSens cancellation receipt while emitting abort', async () => {
+  const oldFetch=globalThis.fetch,oldKey=process.env.COSENS_API_KEY;process.env.COSENS_API_KEY='test-key';
+  let started!:()=>void;const entered=new Promise<void>(r=>{started=r;});
+  globalThis.fetch=(async(url:any,init:any)=>{if(String(url).endsWith('/api/rsi/recipes'))return Response.json([]);return new Promise<Response>((_r,reject)=>{started();init.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true});});}) as typeof fetch;
+  const events=[{id:'r',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'one',type:'function',function:{name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}'}}]},finish_reason:null}]},{id:'r',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta:{},finish_reason:'tool_calls'}]}];
+  try {
+    const client=cosens(new OpenAI({apiKey:'test',maxRetries:0,fetch:async()=>sse(events)}),{region:'US',memory:false,recipes:true,learning:false});
+    const runner=client.chat.completions.stream({model:'m',messages:[{role:'user',content:'hi'}]});let aborted=false;runner.on('abort',()=>{aborted=true;});
+    const result=runner.finalChatCompletion();await entered;runner.abort();await assert.rejects(result);
+    assert.equal(aborted,true);const receipt=(runner as any).cosens.error;assert.ok(receipt instanceof ToolCancelled);assert.equal(receipt.unknownCallId,'one');
+  } finally {globalThis.fetch=oldFetch;if(oldKey===undefined)delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('native Responses helper preserves internal and external tool handoff', async () => {
+  const oldFetch=globalThis.fetch,oldKey=process.env.COSENS_API_KEY;process.env.COSENS_API_KEY='test-key';let executed=0;
+  globalThis.fetch=(async(url:any)=>{if(String(url).endsWith('/api/rsi/recipes'))return Response.json([]);executed++;return Response.json({id:'r1'});}) as typeof fetch;
+  const requests:any[]=[];
+  const batch=(id:string,callId:string,name:string,args:string)=>{const item={id:`item-${id}`,type:'function_call',call_id:callId,name,arguments:args,status:'completed'};const response={id,object:'response',created_at:1,status:'completed',output:[item]};return [{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}},{type:'response.function_call_arguments.delta',output_index:0,item_id:item.id,delta:args},{type:'response.function_call_arguments.done',output_index:0,item_id:item.id,arguments:args},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}];};
+  try {
+    const client=cosens(new OpenAI({apiKey:'test',maxRetries:0,fetch:async(_url,init)=>{requests.push(JSON.parse(String(init?.body)));return sse(requests.length===1?batch('a','one','cosens_recipe_get','{"recipe_id":"r1"}'):batch('b','two','business','{}'));}}),{region:'US',memory:false,recipes:true,learning:false});
+    const runner=client.responses.stream({model:'m',input:'hi',tools:[{type:'function',name:'business',parameters:{type:'object',properties:{}},strict:false}]});
+    let error:any;try{await runner.finalResponse();}catch(e){error=e;}
+    assert.equal(error.cause.completed[0].call_id,'one');assert.deepEqual(await Array.fromAsync(error.cause.response),batch('b','two','business','{}'));
+    assert.equal(executed,1);assert.equal(requests.length,2);assert.ok(requests[0].tools.some((t:any)=>t.name==='business'));
+  } finally {globalThis.fetch=oldFetch;if(oldKey===undefined)delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('native Responses helper retains cancellation receipt and abort event', async () => {
+  const oldFetch=globalThis.fetch,oldKey=process.env.COSENS_API_KEY;process.env.COSENS_API_KEY='test-key';
+  let started!:()=>void;const entered=new Promise<void>(r=>{started=r;});
+  globalThis.fetch=(async(url:any,init:any)=>{if(String(url).endsWith('/api/rsi/recipes'))return Response.json([]);return new Promise<Response>((_r,reject)=>{started();init.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true});});}) as typeof fetch;
+  const item={type:'function_call',id:'item1',call_id:'one',name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}',status:'completed'};
+  const response={id:'r',object:'response',created_at:1,status:'completed',output:[item]};
+  const events=[{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}},{type:'response.function_call_arguments.delta',output_index:0,item_id:'item1',delta:item.arguments},{type:'response.function_call_arguments.done',output_index:0,item_id:'item1',arguments:item.arguments},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}];
+  try {
+    const client=cosens(new OpenAI({apiKey:'test',maxRetries:0,fetch:async()=>sse(events)}),{region:'US',memory:false,recipes:true,learning:false});
+    const runner=client.responses.stream({model:'m',input:'hi'});let aborted=false;runner.on('abort',()=>{aborted=true;});
+    const result=runner.finalResponse();await entered;runner.abort();await assert.rejects(result);
+    assert.equal(aborted,true);const receipt=(runner as typeof runner & import('../src/wrapper.js').CoSensStreamRunner).cosens?.error;assert.ok(receipt instanceof ToolCancelled);assert.equal(receipt.unknownCallId,'one');
+  } finally {globalThis.fetch=oldFetch;if(oldKey===undefined)delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('native runner preserves completed receipt if downstream structured parser fails', async () => {
+  const oldFetch=globalThis.fetch,oldKey=process.env.COSENS_API_KEY;process.env.COSENS_API_KEY='test-key';
+  globalThis.fetch=(async(url:any)=>String(url).endsWith('/api/rsi/recipes')?Response.json([]):Response.json({id:'r1'})) as typeof fetch;
+  let requests=0;let finalSignal:AbortSignal | undefined;const chunk=(id:string,delta:any,finish_reason:any=null)=>({id,object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta,finish_reason}]});
+  const first=[chunk('a',{role:'assistant',tool_calls:[{index:0,id:'one',type:'function',function:{name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}'}}]}),chunk('a',{},'tool_calls')];
+  const second=[chunk('b',{role:'assistant',content:'not json'}),chunk('b',{},'stop')];
+  try {
+    const client=cosens(new OpenAI({apiKey:'test',maxRetries:0,fetch:async(_url,init)=>{requests++;if(requests===2) finalSignal=init?.signal as AbortSignal;return sse(requests===1?first:second);}}),{region:'US',memory:false,recipes:true,learning:false});
+    const runner=client.chat.completions.stream({model:'m',messages:[{role:'user',content:'hi'}],response_format:zodResponseFormat(z.object({answer:z.string()}),'result')});
+    await assert.rejects(runner.finalChatCompletion());
+    const receipt=(runner as typeof runner & import('../src/wrapper.js').CoSensStreamRunner).cosens?.error;
+    assert.ok(receipt instanceof (await import('../src/tools.js')).ToolBatchError);assert.equal(receipt.completed[0].call_id,'one');assert.equal(requests,2);assert.equal(finalSignal?.aborted,true);
+  } finally {globalThis.fetch=oldFetch;if(oldKey===undefined)delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
 });

@@ -83,3 +83,13 @@ test('forwards the native request options argument unchanged', () => {
   assert.equal(argsSeen[0][0], request);
   assert.equal(argsSeen[0][1], options);
 });
+
+test('native helper fallback remains native without a receipt property', () => {
+  const runner = { on() {} };
+  const native = { responses: { stream: () => runner } };
+  const client = cosens(native, {region:'US'});
+  const result = client.responses.stream();
+  assert.equal(result,runner);
+  assert.equal((result as typeof result & import('../src/wrapper.js').CoSensStreamRunner).cosens?.error,undefined);
+  assert.match(((client as any)[COSENS_SCOPE] as Scope).lastDiagnostic!, /isolated client/);
+});
