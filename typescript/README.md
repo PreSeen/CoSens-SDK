@@ -1,10 +1,15 @@
 # CoSens TypeScript RSI SDK
 
-Use Node.js 22.12 or later. Install the SDK from npm in your Agent project.
+Use Node.js 22.12 or later. The package name is `cosens`. To use this checkout before a registry release, build a tarball from the official [CoSens-SDK repository](https://github.com/PreSeen/CoSens-SDK):
 
 ```sh
-npm install cosens
+# From the repository root
+cd typescript
+npm ci
+npm pack
 ```
+
+In your Agent project, run `npm install /absolute/path/to/cosens-VERSION.tgz`, replacing the path with the tarball printed by `npm pack`. Only use `npm install cosens` after verifying that the package on npm links to the official repository.
 
 The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
 
