@@ -348,7 +348,12 @@ export class ChatRuntime implements Runtime {
         + ' Record the language as a BCP 47 tag in task_presentation.language. Write each clarification question, option label and provisional assumption in that language using plain words. Preserve identifiers the user needs.'
         + ' In task_presentation supply short standalone explanations in the same language. missing_task says there was not enough information to repeat the task, no_output says the Recipe produced no files to check, and interrupted says the check could not be finished. Avoid guessing the cause.'
         + ' Submit Analysis in one tool call using native JSON types for nested values. Top-level task_presentation and attribution are siblings of rubrics. Cite sources in rubrics.criteria[].evidence and attribution.possible_causes[].evidence_refs. Use JSON null for an absent hypothesis. Keep criteria concise.',
-      generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + learningGuidance,
+      generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + learningGuidance
+        + (files.some((file) => file.verify_json_as)
+          ? ' For confirmed JSON deliverables, preserve the exact JSON field set required by the task. '
+            + 'Never add fields for supporting analysis. Put any required extra explanation in a separate file. '
+            + 'Keep input-dependent keys dynamic and do not copy example values.'
+          : ''),
       execution: ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
       assessment: ' When a criterion requires an operation to actually run, verify it from observed tool results and outputs in the executor trace. Credit a fallback method when its observed results meet the criterion. A skipped operation still applies if the requirement calls for it in this run. Score an observed failure of an applicable requirement as a failure and set verifiable=false when the required execution cannot be verified. A saved script or a model-authored claim does not establish execution.'
         + ' Write reason in context.task_language when present, otherwise in the language of the original task in the permitted inputs, or English if unclear. In one or two short, plain sentences, explain what the run produced and the most important requirement it missed or could not verify.'

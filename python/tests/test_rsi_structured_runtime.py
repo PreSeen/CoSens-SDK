@@ -15,7 +15,7 @@ from cosens.rsi.models import ModelConfig, ModelOutputError
 
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
-    def run(method, replies, *, text="write_output", context=None, limit=40):
+    def run(method, replies, *, text="write_output", context=None, limit=40, verified=False):
         trace, path = tmp_path / "trace.json", tmp_path / "source.txt"
         path.write_text(text)
         files = [{
@@ -23,6 +23,8 @@ def chat(tmp_path, monkeypatch):
             "snapshot": str(path), "path": str(path), "size": len(text.encode()),
             "sha256": runtime.digest(text.encode()),
         }]
+        if verified:
+            files[0].update(role="artifact", verify_json_as="result.json")
         requests = []
 
         def respond(self, request, timeout):
@@ -121,6 +123,9 @@ def test_feedback_and_recipe_expose_different_evidence_shapes(chat):
     for key, field in [("patterns", "evidence_locators"), ("rules", "source_pattern_ids")]:
         assert field in prompt and field in fields[key]["items"]["required"]
     assert "Never copy episode text" in prompt
+    assert "exact JSON field set" not in prompt
+    requests, _ = chat("generate", [[("RecipeContent", recipe)]], verified=True)
+    assert "exact JSON field set" in requests[0]["messages"][0]["content"]
 
 
 def test_evaluator_stops_equivalent_searches_and_preserves_unverifiable(chat):

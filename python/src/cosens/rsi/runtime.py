@@ -732,6 +732,12 @@ class ChatRuntime:
             "Return patterns and rules as top-level arrays of objects alongside name, description, instructions "
             "and the boolean no_action. Use arrays of strings for evidence_locators and source_pattern_ids."
         )
+        if any(file.get("verify_json_as") for file in files):
+            learning_instruction += (
+                " For confirmed JSON deliverables, preserve the exact JSON field set required by the task. "
+                "Never add fields for supporting analysis. Put any required extra explanation in a separate file. "
+                "Keep input-dependent keys dynamic and do not copy example values."
+            )
         return self._call(
             stage="recipe generation",
             context=context,

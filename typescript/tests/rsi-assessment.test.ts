@@ -51,6 +51,9 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
     read: (args: object = {}): [string, object] => ['read_evidence', { locator: files[0].locator, ...args }],
     assess: () => runtime.assess({}, files, trace, () => true),
     analyze: () => runtime.analyze({}, files, trace),
+    generate: (verified: boolean) => runtime.generate({}, verified
+      ? [{ ...files[0], role: 'artifact', verify_json_as: 'result.json' }]
+      : files, trace),
   };
 }
 
@@ -173,4 +176,17 @@ test('pages compacted before first delivery stay readable', async (t) => {
   await assess();
   assert.equal(JSON.parse(requests[1].messages.at(-3).content).text_omitted, true);
   assert.equal(JSON.parse(requests[2].messages.at(-1).content).text, 'first');
+});
+
+
+test('only a confirmed reference requires an exact JSON field set during generation', async (t) => {
+  const { generate, requests, model } = setup(t);
+  model(() => [['RecipeContent', {
+    name: 'Example', description: 'Describe it', instructions: 'Inspect the report.',
+    no_action: true, patterns: [], rules: [],
+  }]]);
+  await generate(false);
+  await generate(true);
+  assert.doesNotMatch(requests[0].messages[0].content, /exact JSON field set/);
+  assert.match(requests[1].messages[0].content, /exact JSON field set/);
 });
