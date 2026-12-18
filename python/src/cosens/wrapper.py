@@ -360,9 +360,9 @@ class Scope:
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
-                    and request.get("stream") and not getattr(create, "_cosens_async_create", False)
+                    and request.get("stream")
                     and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):
-                from .stream import Stream
+                from .stream import AsyncStream, Stream
                 registered = register_tools(request, defs, "messages" in request)
                 learning_available = self.learning and request.get("tool_choice") in (None, "auto") and any(d["name"] == "cosens_execution_create" for d in defs)
                 registered = remind(registered, turn, self, learning_tool_available=learning_available)
@@ -401,7 +401,12 @@ class Scope:
                         self._recipe_store.put(identity, [tool_scope._recipe_call_id, *ids], recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
                     elif identity and prior_recipe and recipe is prior_recipe[0]:
                         self._recipe_store.put(identity, ids, recipe, recipe_generation, expires=prior_recipe[1])
-                response = Stream(native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream)
+                if getattr(create, "_cosens_async_create", False):
+                    async def start_stream():
+                        return AsyncStream(await native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream)
+                    response = start_stream()
+                else:
+                    response = Stream(native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream)
                 return response, call_args, call_kwargs, identity, generation, context_text
             if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request

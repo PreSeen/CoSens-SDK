@@ -295,3 +295,277 @@ def test_incomplete_final_stream_after_emitted_text_hands_back_receipts(monkeypa
     with pytest.raises(ToolHandoff) as caught:
         next(stream)
     assert caught.value.completed[0]['call_id'] == 'call-1'
+
+@pytest.mark.parametrize('mode', ['responses', 'chat'])
+def test_async_native_stream_continues_and_preserves_scope(monkeypatch, mode):
+    import asyncio
+    from openai import AsyncOpenAI
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, ('context', 'hello')
+    calls, requests = [], []
+    async def dispatch(name, args, scope):
+        calls.append((name, args, scope._response_id, scope._call_id))
+        return {'ok': True}
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    def handler(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            events = response_events() if mode == 'responses' else [chat_chunk({'tool_calls': [{'index': 0, 'id': 'call-1', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_'}}]}), chat_chunk({'tool_calls': [{'index': 0, 'function': {'arguments': 'id":"r"}'}}]}), chat_chunk({}, 'tool_calls')]
+        elif mode == 'responses':
+            events = [{'type': 'response.output_text.delta', 'sequence_number': 0, 'item_id': 'm', 'output_index': 0, 'content_index': 0, 'delta': 'done'}, {'type': 'response.completed', 'sequence_number': 1, 'response': {'id': 'next', 'object': 'response', 'created_at': 1, 'model': 'test', 'status': 'completed', 'output': [], 'parallel_tool_calls': True, 'tool_choice': 'auto', 'tools': []}}]
+        else:
+            events = [chat_chunk({'content': 'done'}), chat_chunk({}, 'stop')]
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, mode == 'responses'))
+    async def run():
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        client = cosens(native, region='US')
+        stream = await (client.responses.create(model='test', input='hello', stream=True) if mode == 'responses' else client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True))
+        events = [event async for event in stream]
+        await stream.close()
+        await native.close()
+        assert calls == [('cosens_recipe_get', {'recipe_id': 'r'}, 'resp-1', 'call-1')]
+        assert len(requests) == 2
+        assert (requests[1]['input'][-1]['call_id'] if mode == 'responses' else requests[1]['messages'][-1]['tool_call_id']) == 'call-1'
+        assert any((getattr(event, 'delta', None) if mode == 'responses' else event.choices[0].delta.content) == 'done' for event in events)
+        identity = client._cosens_scope._context_scope('test-key').identity
+        assert client._cosens_scope._context_store.get(identity, ['next' if mode == 'responses' else 'resp-1'])[0] == 'context'
+    asyncio.run(run())
+
+
+def test_async_task_cancel_during_dispatch_preserves_receipt_and_stops(monkeypatch):
+    import asyncio
+    from openai import AsyncOpenAI
+    from cosens.tools import ToolCancelled
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, None
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    requests, calls = [], []
+    async def run():
+        started = asyncio.Event()
+        async def dispatch(name, args, scope):
+            calls.append(scope._call_id)
+            if len(calls) == 1: return {'ok': True}
+            started.set()
+            await asyncio.Event().wait()
+        monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+        events = [chat_chunk({'tool_calls': [{'index': i, 'id': f'call-{i}', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_id":"r"}'}} for i in range(2)]}), chat_chunk({}, 'tool_calls')]
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, False))
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        stream = await cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+        async def consume(): return [event async for event in stream]
+        task = asyncio.create_task(consume())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(ToolCancelled) as caught: await task
+        assert caught.value.completed == [{'call_id': 'call-0', 'output': '{"ok": true}'}]
+        assert caught.value.unknown_call_id == 'call-1'
+        assert calls == ['call-0', 'call-1'] and len(requests) == 1
+        await stream.close()
+        await native.close()
+    asyncio.run(run())
+
+
+def test_async_mixed_handoff_partial_and_close(monkeypatch):
+    import asyncio
+    from openai import AsyncOpenAI
+    from cosens.tools import ToolHandoff
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, None
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    calls, requests = [], []
+    async def dispatch(*args): calls.append(args); return {'ok': True}
+    monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    def handler(request):
+        requests.append(request)
+        events = ([chat_chunk({'tool_calls': [{'index': 0, 'id': 'first', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_id":"r"}'}}]}), chat_chunk({}, 'tool_calls')] if len(requests) == 1 else [chat_chunk({'content': 'partial'}), chat_chunk({'tool_calls': [{'index': 0, 'id': 'host', 'type': 'function', 'function': {'name': 'business', 'arguments': '{}'}}]}), chat_chunk({}, 'tool_calls')])
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, False))
+    async def run():
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        stream = await cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+        assert (await stream.__anext__()).choices[0].delta.content == 'partial'
+        with pytest.raises(ToolHandoff) as caught: await stream.__anext__()
+        rest = [event async for event in caught.value.response]
+        assert rest[0].choices[0].delta.tool_calls[0].id == 'host'
+        assert caught.value.completed[0]['call_id'] == 'first'
+        assert len(calls) == 1 and len(requests) == 2
+        await stream.close()
+        await native.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('mode', ['responses', 'chat'])
+def test_async_incomplete_never_dispatches_and_close(monkeypatch, mode):
+    import asyncio
+    from openai import AsyncOpenAI
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, None
+    calls = []
+    async def dispatch(*args): calls.append(args)
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    events = response_events()[:3] if mode == 'responses' else [chat_chunk({'tool_calls': [{'index': 0, 'id': 'call-1', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_'}}]})]
+    def handler(request): return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, mode == 'responses'))
+    async def run():
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        client = cosens(native, region='US')
+        stream = await (client.responses.create(model='test', input='hello', stream=True) if mode == 'responses' else client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True))
+        assert [event async for event in stream]
+        await stream.close()
+        assert not calls
+        await native.close()
+    asyncio.run(run())
+
+
+def test_async_stream_close_after_first_text_stops_consumption(monkeypatch):
+    import asyncio
+    from openai import AsyncOpenAI
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, None
+    calls, closed = [], []
+    async def dispatch(*args): calls.append(args)
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield ('data: ' + json.dumps(chat_chunk({'content': 'first'})) + '\n\n').encode()
+            yield ('data: ' + json.dumps(chat_chunk({'tool_calls': [{'index': 0, 'id': 'call', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_id":"r"}'}}]})) + '\n\n').encode()
+            yield ('data: ' + json.dumps(chat_chunk({}, 'tool_calls')) + '\n\n').encode()
+        async def aclose(self): closed.append(True)
+    def handler(request): return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=Body())
+    async def run():
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        stream = await cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+        assert (await stream.__anext__()).choices[0].delta.content == 'first'
+        await stream.close()
+        assert closed and not calls
+        await native.close()
+    asyncio.run(run())
+
+
+def test_async_mixed_batch_remains_native(monkeypatch):
+    import asyncio
+    from openai import AsyncOpenAI
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, ('context', 'hello')
+    async def dispatch(*args): raise AssertionError('mixed batch dispatched')
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    events = [chat_chunk({'tool_calls': [{'index': i, 'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': '{}'}} for i, (call_id, name) in enumerate([('business', 'business'), ('internal', 'cosens_recipe_get')])]}), chat_chunk({}, 'tool_calls')]
+    requests = []
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, False))
+    async def run():
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        client = cosens(native, region='US')
+        stream = await client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+        chunks = [event async for event in stream]
+        assert [call.id for call in chunks[0].choices[0].delta.tool_calls] == ['business', 'internal']
+        assert chunks[-1].choices[0].finish_reason == 'tool_calls' and len(requests) == 1
+        identity = client._cosens_scope._context_scope('test-key').identity
+        assert client._cosens_scope._context_store.get(identity, ['business', 'internal'])[0] == 'context'
+        await stream.close()
+        await native.close()
+    asyncio.run(run())
+
+
+def test_async_handoff_close_during_buffered_events_closes_native():
+    import asyncio
+    from cosens.stream import _async_chain
+    async def run():
+        class Native:
+            closed = False
+            def __aiter__(self): return self
+            async def __anext__(self): raise StopAsyncIteration
+            async def close(self): self.closed = True
+        native = Native()
+        handoff = _async_chain(['buffered'], native)
+        assert await handoff.__anext__() == 'buffered'
+        await handoff.aclose()
+        assert native.closed
+    asyncio.run(run())
+
+
+def test_async_close_while_dispatch_running_can_be_retried(monkeypatch):
+    import asyncio
+    from openai import AsyncOpenAI
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, None
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        async def dispatch(*args):
+            started.set()
+            await release.wait()
+            return {'ok': True}
+        monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+        events = [chat_chunk({'tool_calls': [{'index': 0, 'id': 'call', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_id":"r"}'}}]}), chat_chunk({}, 'tool_calls')]
+        def handler(request): return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, False))
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        stream = await cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+        task = asyncio.create_task(stream.__anext__())
+        await started.wait()
+        with pytest.raises(RuntimeError, match='already running'): await stream.close()
+        assert not stream._closed
+        task.cancel()
+        from cosens.tools import ToolCancelled
+        with pytest.raises(ToolCancelled): await task
+        await stream.close()
+        assert stream._closed
+        await native.close()
+    asyncio.run(run())
+
+
+def test_async_handoff_close_before_iteration_closes_native():
+    import asyncio
+    from cosens.stream import _async_chain
+    async def run():
+        class Native:
+            closed = False
+            async def close(self): self.closed = True
+        native = Native()
+        handoff = _async_chain(['buffered'], native)
+        await handoff.aclose()
+        assert native.closed
+        with pytest.raises(StopAsyncIteration): await handoff.__anext__()
+        await handoff.aclose()
+    asyncio.run(run())
+
+
+def test_async_handoff_survives_stream_context_exit(monkeypatch):
+    import asyncio
+    from openai import AsyncOpenAI
+    from cosens.tools import ToolHandoff
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def prepare(self, args, kwargs, turn): return args, kwargs, None
+    async def dispatch(*args): return {'ok': True}
+    monkeypatch.setattr(Scope, '_prepare', prepare)
+    monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    requests, closed = [], []
+    class Body(httpx.AsyncByteStream):
+        def __init__(self, events): self.events = events
+        async def __aiter__(self):
+            for event in self.events:
+                yield ('data: ' + json.dumps(event) + '\n\n').encode()
+        async def aclose(self): closed.append(True)
+    def handler(request):
+        requests.append(request)
+        events = ([chat_chunk({'tool_calls': [{'index': 0, 'id': 'first', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_id":"r"}'}}]}), chat_chunk({}, 'tool_calls')] if len(requests) == 1 else [chat_chunk({'content': 'hello'}), chat_chunk({'tool_calls': [{'index': 0, 'id': 'host', 'type': 'function', 'function': {'name': 'business', 'arguments': '{}'}}]}), chat_chunk({}, 'tool_calls')])
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=Body(events))
+    async def run():
+        native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        stream = await cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+        with pytest.raises(ToolHandoff) as caught:
+            async with stream:
+                assert (await stream.__anext__()).choices[0].delta.content == 'hello'
+                await stream.__anext__()
+        assert len(closed) == 1
+        remaining = [event async for event in caught.value.response]
+        assert remaining[0].choices[0].delta.tool_calls[0].id == 'host'
+        assert remaining[-1].choices[0].finish_reason == 'tool_calls'
+        assert len(closed) == 2
+        await native.close()
+    asyncio.run(run())

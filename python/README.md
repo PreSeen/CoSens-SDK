@@ -57,3 +57,26 @@ Use `rsi.task_list()` for local task cards and `rsi.task_get(task_id)` for clari
 When `cosens(client, region=...)` receives a new user prompt, it fetches the selected identity's Memory profile and recall and the RSI Recipe catalogue concurrently, with a shared 200 ms budget. Configure `COSENS_API_KEY` separately from the model client's API key. `virtual_user_id` selects the identity, and `memory=False` or `recipes=False` disables the corresponding requests. Retrieved data is labeled untrusted and the original request is not mutated. It travels in a synthetic tool result paired with a synthetic function call; this lowers the instruction priority of retrieved data but does not guarantee that a model will resist prompt injection. Applications must enforce their own tool and confirmation boundaries. A timeout, authentication failure, or other retrieval error is exposed in `client._cosens_scope.last_diagnostic`; successful sources are still included.
 
 For ordinary non-streamed responses, tool continuations can recover context from a matching response ID or tool-call ID in a bounded, in-process association, valid for at most five minutes. Continuations fetch current data again for each previously used source. Failures and catalogue changes do not block the model request. When `previous_response_id` is used, provider-side history cannot be retracted, so it may still contain data from earlier requests. A changed or empty recall result alone does not prove deletion; a diagnostic warns that earlier provider history may still contain old data. Raw and streamed responses do not expose IDs to this association without consuming the response; if the supplied history lacks context and the ID is unknown or expired, the diagnostic reports that context could not be restored.
+
+For OpenAI `create(stream=True)` calls, the wrapper continues complete batches of CoSens tools and yields the native events from the final stream. Mixed or host-owned tool calls are left to the application. If a host handoff occurs after CoSens tools have already run, `ToolHandoff` carries `completed` receipts, the continuation `request`, and the remaining native events in `response`.
+
+With `AsyncOpenAI`, ownership of the remaining stream transfers to `ToolHandoff.response`, even if the original stream's `async with` block exits. Consume it to the end or explicitly close it with `await handoff.response.aclose()`; otherwise its underlying HTTP connection can remain open. For example:
+
+```python
+from cosens.tools import ToolHandoff
+
+stream = await client.responses.create(model="your-model", input="Hello", stream=True)
+try:
+    async with stream:
+        async for event in stream:
+            handle_event(event)
+except ToolHandoff as handoff:
+    # Use handoff.request and handoff.completed when deciding how to continue.
+    try:
+        async for event in handoff.response:
+            handle_event(event)
+    finally:
+        await handoff.response.aclose()
+```
+
+For the synchronous client, `handoff.response` is an iterator without `aclose()`: consume it while the original stream remains open, then call `stream.close()`. Closing the original synchronous stream before consuming the handoff also closes its underlying stream. The OpenAI `stream` helpers and raw response interfaces pass through and do not perform this automatic tool continuation.
