@@ -35,7 +35,11 @@ Choose the region for your account. For US accounts, a read-only check is
 import { RSIClient } from 'cosens/rsi';
 
 const client = new RSIClient({mode: 'cloud', region: 'US'});
-console.log((await client.recipe_list()).length);
+try {
+  console.log((await client.recipe_list()).length);
+} finally {
+  client.close();
+}
 ```
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.

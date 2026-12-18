@@ -14,7 +14,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 
 ## TypeScript 0.10.7
 
-- Set the TypeScript package name to `cosens`. Update imports to `cosens/rsi` and `cosens/memory`.
+- Publish the TypeScript SDK as `cosens`. Update imports to `cosens/rsi` and `cosens/memory`.
 
 ## Python 0.11.5 and TypeScript 0.10.6
 
