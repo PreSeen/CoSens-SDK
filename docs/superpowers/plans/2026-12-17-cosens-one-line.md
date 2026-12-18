@@ -110,7 +110,7 @@ def test_tools():
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/tools.py typescript/src/tools.ts python/tests/test_tools.py typescript/tests/tools.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/memory.py typescript/src/memory.ts python/src/cosens/__init__.py typescript/src/index.ts && git commit -m "feat: 原生工具循环"`。
 
-### Task 4. 动态学习提醒
+### Task 4. 记忆和学习联合提醒
 
 **Files**
 - Create: python/src/cosens/reminder.py typescript/src/reminder.ts
@@ -125,17 +125,17 @@ def test_tools():
 
 ```python
 def test_reminder():
-    assert run(previous_chars=1999, followup=False).extra_reminders == 0
-    assert run(previous_chars=2000, followup=False).extra_reminders == 1
+    assert run(previous_chars=4999, followup=False).extra_reminders == 0
+    assert run(previous_chars=5000, followup=False).extra_reminders == 1
     assert run(results=3).extra_reminders == 1
     assert run(followup=True).extra_reminders == 1
     assert run(final_chars=5000, exit=True).model_calls == 1
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_reminder.py -v) && (cd typescript && node --import tsx --test tests/reminder.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的完整助手正文累计量，达到 2000 字符归零，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。固定内容为“先判断是否已交付且值得复用。合适时说明学习内容和提交范围，询问是否开始学习。只有用户明确同意学习才调用 cosens_execution_create。认可交付不等于同意学习。” 不解析同意语义，不记录邀请计数。learning=False 同时关闭提示与学习工具。仅当本次请求实际注册并允许调用学习创建工具时注入提示。每 3 个可见真实工具结果触发一次，忽略 SDK 注入的上下文；不据此自动学习。
+- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的完整助手正文累计量，达到 5000 字符归零，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。每次同时提醒检查记忆与学习。按开关及实际可用工具分别过滤两项提示。先交付修订稿，明确同意学习后才提交。用户跟进和每 3 个真实工具结果也触发联合提醒，同次合并。仅字符达标时归零。忽略 SDK 注入的上下文。
 - [ ] 4. 重跑第 2 步，双端全部通过。
-- [ ] 5. 提交 `git add python/src/cosens/reminder.py typescript/src/reminder.ts python/tests/test_reminder.py typescript/tests/reminder.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 动态学习提醒"`。
+- [ ] 5. 提交 `git add python/src/cosens/reminder.py typescript/src/reminder.ts python/tests/test_reminder.py typescript/tests/reminder.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 记忆和学习联合提醒"`。
 
 ### Task 5. 学习工具与回执
 

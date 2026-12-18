@@ -1,5 +1,6 @@
-"""Add learning guidance using only events visible in the current request."""
+"""Add memory and learning guidance using only events visible in the current request."""
 
+MEMORY_REMINDER = "用户在修改交付物时（包括“以后按这个格式”），直接输出完整修订稿，除非明确要求保存到记忆，否则禁止调用 cosens_memory_write。其他情况下仅保存已确认且未记录的长期事实、偏好或决定，尊重拒绝，跳过敏感和临时信息。"
 CAPABILITY = "CoSens 可以在用户明确同意后学习可复用的做法。"
 REMINDER = "先判断是否已交付且值得复用。用户正在要求修改时，先交付完整修订稿。若要求只输出成品，本轮不要附加说明、记忆回执或学习邀请。用户随后认可修订稿时，若你判断做法值得复用、尚未学习且用户未拒绝，请在该次回复中说明学习内容和提交范围，询问是否开始学习。记住偏好不等于训练 Recipe，不能用“已记住”代替询问。仅在用户明确同意学习后调用 cosens_execution_create。认可交付不等于同意学习。不得承诺跨用户共享或自动套用。"
 
@@ -13,7 +14,13 @@ def _text(content):
 
 
 def remind(request, turn, scope, *, learning_tool_available=False):
-    if not scope.learning or not learning_tool_available or request.get('tool_choice') not in (None, 'auto'):
+    learning = scope.learning and learning_tool_available
+    memory = getattr(scope, 'memory', False) and any(
+        isinstance(tool, dict) and (tool.get('name') == 'cosens_memory_write' or
+            isinstance(tool.get('function'), dict) and tool['function'].get('name') == 'cosens_memory_write')
+        for tool in request.get('tools') or ()
+    )
+    if not (learning or memory) or request.get('tool_choice') not in (None, 'auto'):
         return request
     name = 'messages' if 'messages' in request else 'input'
     items = request.get(name)
@@ -40,7 +47,7 @@ def remind(request, turn, scope, *, learning_tool_available=False):
                 has_reply = True
                 followup = tool_due = False
                 chars += len(text)
-                length_due = chars >= 2000
+                length_due = chars >= 5000
                 if length_due:
                     chars = 0
         elif role == 'user' and _text(item.get('content')):
@@ -53,10 +60,10 @@ def remind(request, turn, scope, *, learning_tool_available=False):
             results += 1
             tool_due = tool_due or results % 3 == 0
     guidance = []
-    if not has_reply:
+    if learning and not has_reply:
         guidance.append(CAPABILITY)
     if length_due or followup or tool_due:
-        guidance.append(REMINDER)
+        guidance.append('\n'.join(filter(None, [REMINDER if learning else '', MEMORY_REMINDER if memory else ''])))
     if not guidance:
         return request
     if name == 'messages':
