@@ -339,6 +339,7 @@ def test_recipe_auth_refusal_hides_recipe_and_learning_tools(monkeypatch, status
     assert 'cosens_memory_recall' in names
     assert not any(name == 'cosens_recipe_get' or name.startswith('cosens_execution_') for name in names)
     assert 'CoSens 可以在用户明确同意后学习' not in json.dumps(captured[0]['messages'], ensure_ascii=False)
+    assert 'allowed' in json.dumps(captured[0]['messages'])
     assert 'recipes=authentication_failed' in wrapped._cosens_scope.last_diagnostic
     native.close()
 

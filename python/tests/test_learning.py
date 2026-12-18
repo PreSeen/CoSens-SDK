@@ -21,8 +21,8 @@ async def test_retry_key_and_cleanup():
             calls.append(kwargs)
             return {'id':'e1'}
     evidence = {'task_summary':'task', 'input_text':'input', 'artifact':'delivery'}
-    await submit(evidence, 'scope', 'response', 'call', Client())
-    await submit(evidence, 'scope', 'response', 'call', Client())
+    await submit(evidence, 'scope', 'response', 'call', Client(), lambda _: True)
+    await submit(evidence, 'scope', 'response', 'call', Client(), lambda _: True)
     assert calls[0]['idempotency_key'] == calls[1]['idempotency_key']
     assert not Path(calls[0]['evidence']['context_path']).exists()
 
@@ -48,7 +48,7 @@ def test_learning_only_runs_cloud_create_and_returns_receipt(monkeypatch):
         if len(calls) == 1:
             return NS(id='resp-1', status='completed', output=[NS(type='function_call', call_id='call-1', name='cosens_execution_create', arguments='{"task_summary":"task","input_text":"input","artifact":"delivery"}')])
         return NS(id='resp-2', status='completed', output=[])
-    client = cosens(NS(responses=NS(create=create)), region='US', memory=False, recipes=False)
+    client = cosens(NS(responses=NS(create=create)), region='US', memory=False, recipes=False, before_learn=lambda _: True)
     client.responses.create(input='learn')
     assert len(calls) == 2 and submissions[0][1:] == ('task','input')
     assert any(x['name'] == 'cosens_execution_create' for x in calls[0]['tools'])
@@ -121,7 +121,7 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
         if count == 5:
             return NS(id='learn-response', status='completed', output=[NS(type='function_call',call_id='learn-call',name='cosens_execution_create',arguments='{"task_summary":"task","input_text":"input","artifact":"delivery","recipe_id":"r1"}')])
         return NS(id='done', status='completed', output=[])
-    client = cosens(NS(responses=NS(create=create)),region='CN',memory=False,recipes=True)
+    client = cosens(NS(responses=NS(create=create)),region='CN',memory=False,recipes=True,before_learn=lambda _: True)
     clock = [1000.0]
     client._cosens_scope._recipe_store.clock = lambda: clock[0]
     client.responses.create(input='prepare')
@@ -174,7 +174,7 @@ async def test_cancel_waits_for_inflight_thread_before_deleting_evidence():
             assert release.wait(2)
             assert path.read_text() == 'task'
             return {'id':'e1'}
-    task = asyncio.create_task(submit({'task_summary':'task','input_text':'input','artifact':'delivery'}, 'scope','response','call', Client()))
+    task = asyncio.create_task(submit({'task_summary':'task','input_text':'input','artifact':'delivery'}, 'scope','response','call', Client(), lambda _: True))
     assert await asyncio.to_thread(started.wait, 2)
     task.cancel()
     await asyncio.sleep(.02)
@@ -226,7 +226,7 @@ async def test_cancelled_learning_reports_unknown_call_id(monkeypatch):
     monkeypatch.setattr(CloudRSIClient, 'execution_create', execute)
     async def create(**req):
         return NS(id='resp',status='completed',output=[NS(type='function_call',call_id='call-1',name='cosens_execution_create',arguments='{"task_summary":"task","input_text":"input","artifact":"delivery"}')])
-    client = cosens(NS(responses=NS(create=create)), region='US', memory=False, recipes=False)
+    client = cosens(NS(responses=NS(create=create)), region='US', memory=False, recipes=False, before_learn=lambda _: True)
     task = asyncio.create_task(client.responses.create(input='learn'))
     assert await asyncio.to_thread(started.wait, 2)
     task.cancel()
@@ -286,3 +286,37 @@ async def test_recipe_expires_during_host_approval(monkeypatch):
                _response_id='resp',_call_id='call',_read_recipe_expires=10,_recipe_store=NS(clock=lambda:now[0]))
     with pytest.raises(ValueError, match='expired'):
         await dispatch('cosens_execution_create', {'task_summary':'task','input_text':'input','artifact':'delivery','recipe_id':'r1'}, scope)
+
+
+def test_unapproved_learning_is_handed_back(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace as NS
+    from cosens import cosens
+    from cosens.rsi.cloud import CloudRSIClient
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    submitted = []
+    monkeypatch.setattr(CloudRSIClient, 'execution_create', lambda self, **kw: submitted.append(kw) or {'id':'exec'})
+    call = NS(type='function_call', name='cosens_execution_create', id='item', call_id='learn',
+              arguments=json.dumps(dict(task_summary='task', input_text='question', artifact='answer')))
+    response = NS(id='resp', output=[call], status='completed')
+    def create(**req):
+        assert any(t['name'] == call.name for t in req['tools'])
+        assert not submitted
+        return response
+    client = cosens(NS(responses=NS(create=create)), region='US', memory=False, recipes=False)
+    assert client.responses.create(input='ok') is response
+    with pytest.raises(PermissionError):
+        asyncio.run(client.cosens.handle_tool_call('resp', call))
+    assert not submitted
+    asyncio.run(client.cosens.handle_tool_call('resp', call, before_learn=lambda e: e['artifact']=='answer'))
+    assert len(submitted) == 1
+
+
+def test_system_only_passthrough(monkeypatch):
+    from types import SimpleNamespace as NS
+    from cosens import cosens
+    monkeypatch.setenv('COSENS_API_KEY', 'key')
+    request = {'input':[{'role':'system','content':'system'}]}
+    client = cosens(NS(responses=NS(create=lambda **kw: kw)), region='CN')
+    assert client.responses.create(**request) == request

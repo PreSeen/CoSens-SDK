@@ -61,7 +61,9 @@ def test_split_tool_arguments_continue_with_native_stream(monkeypatch, mode):
     native = OpenAI(api_key='test', http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     client = cosens(native, region='US')
     if mode == 'responses':
-        result = list(client.responses.create(model='test', input='hello', stream=True))
+        stream = client.responses.create(model='test', input='hello', stream=True)
+        result = list(stream)
+        assert stream.completed[0]['call_id'] == 'call-1'
     else:
         result = list(client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True))
     assert dispatched == [('cosens_recipe_get', {'recipe_id': 'r'}, 'resp-1', 'call-1')]
@@ -326,6 +328,7 @@ def test_async_native_stream_continues_and_preserves_scope(monkeypatch, mode):
         stream = await (client.responses.create(model='test', input='hello', stream=True) if mode == 'responses' else client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True))
         events = [event async for event in stream]
         await stream.close()
+        assert stream.completed[0]['call_id'] == 'call-1'
         await native.close()
         assert calls == [('cosens_recipe_get', {'recipe_id': 'r'}, 'resp-1', 'call-1')]
         assert len(requests) == 2
@@ -826,3 +829,10 @@ def test_sync_handoff_with_empty_remaining_stream(monkeypatch):
     with pytest.raises(ToolHandoff) as caught: list(stream)
     assert list(caught.value.response) == []
     caught.value.response.close()
+
+
+def test_chain_remembers_each_response_once():
+    from cosens.stream import _sync_chain
+    ids = []
+    list(_sync_chain([{'id':'one'},{'id':'one'},{'id':'two'}], None, lambda e: ids.append(e.id)))
+    assert ids == ['one','two']

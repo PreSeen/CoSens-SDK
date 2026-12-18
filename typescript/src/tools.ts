@@ -186,6 +186,7 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
   }
   if (Object.hasOwn(AGENT_MEMORY_SCHEMAS, name) && scope.memory) {
     validate(name, args);
+    args = Object.fromEntries(Object.entries(args).filter(([,value]) => value !== null));
     const m = await import('./memory.js');
     if (name === 'cosens_memory_recall') return m.agentMemoryRecall({...common, query:args.query, threadId:args.thread_id, validAt:args.valid_at, sortBy:args.sort_by, startTime:args.start_time, endTime:args.end_time, limit:args.limit, detailed:args.detailed});
     if (name === 'cosens_memory_get') return m.memoryGet({...common, uuid:args.uuid, objectType:args.object_type, hops:args.hops, limit:args.limit});

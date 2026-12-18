@@ -165,7 +165,7 @@ class _HandoffStore:
             self.entries[response_id] = [now + 300, captured, entries, False]
             return True
 
-    async def handle(self, response_id, call):
+    async def handle(self, response_id, call, *, before_learn=None):
         fn = _get_tool_value(call, 'function') or call
         call_id = _get_tool_value(call, 'id') if fn is not call else _get_tool_value(call, 'call_id')
         name, raw = _get_tool_value(fn, 'name'), _get_tool_value(fn, 'arguments')
@@ -180,11 +180,17 @@ class _HandoffStore:
             if not isinstance(args, dict):
                 raise ValueError('tool arguments must be JSON objects')
             validate(name, args)
+            approval = getattr(entry[1], 'before_learn', None)
+            if approval is None:
+                approval = before_learn
+            if name == 'cosens_execution_create' and future is None and not callable(approval):
+                raise PermissionError('learning requires host approval')
             owner = future is None
             if owner:
                 future = Future()
                 entry[2][call_id] = (name, raw, future)
             scope = copy(entry[1])
+            scope.before_learn = approval
         if owner:
             try:
                 scope._response_id, scope._call_id = response_id, call_id
@@ -195,6 +201,11 @@ class _HandoffStore:
                     scope._recipe_store.put(identity, [response_id, call_id], scope._pending_recipe, generation)
             except BaseException as exc:
                 future.set_exception(exc)
+                # An interrupted read is retryable. Never replay an uncertain write.
+                if name in ('cosens_memory_recall', 'cosens_memory_get', 'cosens_timeline_get',
+                            'cosens_recipe_get', 'cosens_execution_get', 'cosens_user_get'):
+                    with self.lock:
+                        entry[2][call_id] = (name, raw, None)
                 raise
             else:
                 future.set_result(result)
@@ -361,7 +372,7 @@ class Scope:
             self.last_diagnostic = "CoSens context: " + ", ".join(f"{name}={status}" for name, status in result.diagnostics.items())
         if result.diagnostics.get('recipes') == 'authentication_failed':
             self._rsi_auth_failed = True
-        if 'authentication_failed' in result.diagnostics.values():
+        if result.diagnostics.get('recall') == 'authentication_failed':
             self._context_store.clear(self._context_scope(key).identity)
             return args, kwargs, None
         if generation != self._context_store.generation():
@@ -409,8 +420,13 @@ class Scope:
             self.last_diagnostic = request_scope.last_diagnostic
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
             defs = definitions(self.memory, self.recipes, self.learning, self.resolve_document is not None)
+            if not turn.text and not turn.continuation:
+                defs = []
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
+            automatic = {d['name'] for d in defs}
+            if not callable(self.before_learn):
+                automatic.discard('cosens_execution_create')
             if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
                     and request.get("stream")
                     and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):
@@ -458,10 +474,10 @@ class Scope:
                         self.last_diagnostic = 'CoSens tool handoff capacity full; this response was not registered'
                 if getattr(create, "_cosens_async_create", False):
                     async def start_stream():
-                        return AsyncStream(await native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream, register_stream_handoff)
+                        return AsyncStream(await native(registered), registered, native, handle, automatic, validate, remember_stream, register_stream_handoff)
                     response = start_stream()
                 else:
-                    response = Stream(native(registered), registered, native, handle, {d['name'] for d in defs}, validate, remember_stream, register_stream_handoff)
+                    response = Stream(native(registered), registered, native, handle, automatic, validate, remember_stream, register_stream_handoff)
                 return response, call_args, call_kwargs, identity, generation, context_text
             if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request
@@ -503,7 +519,7 @@ class Scope:
                         return result
                     handoff = None
                     try:
-                        result = await drive(registered, native, handle, {d["name"] for d in defs}, validate, include_ids=True)
+                        result = await drive(registered, native, handle, automatic, validate, include_ids=True)
                     except ToolHandoff as exc:
                         handoff = exc
                         result = exc.response
@@ -693,8 +709,8 @@ class _ClientProxy(_Proxy):
     def cosens(self):
         scope = self._scope
         class Handler:
-            async def handle_tool_call(self, response_id, call):
-                return await scope._handoff_store.handle(response_id, call)
+            async def handle_tool_call(self, response_id, call, *, before_learn=None):
+                return await scope._handoff_store.handle(response_id, call, before_learn=before_learn)
         return Handler()
 
     @property

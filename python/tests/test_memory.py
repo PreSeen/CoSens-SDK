@@ -475,3 +475,16 @@ def test_upload_read_failure_after_partial_stream_has_unknown_outcome(monkeypatc
         assert not hasattr(failure, 'file_id')
     asyncio.run(run())
     assert calls == ['partial body']
+
+
+@pytest.mark.asyncio
+async def test_rejected_upload_has_known_outcome(tmp_path, monkeypatch):
+    from cosens import memory
+    async def reject(*args, **kwargs):
+        raise memory.MemoryError('too large', status=413)
+    monkeypatch.setattr(memory, '_request', reject)
+    path = tmp_path/'file'
+    path.write_text('test')
+    with pytest.raises(memory.MemoryError) as exc:
+        await memory.upload_file(path=path, api_key='test')
+    assert exc.value.upload_status == 'rejected'

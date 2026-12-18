@@ -442,3 +442,17 @@ test('file upload lost response reports unknown without inventing an id or submi
   await assert.rejects(documentUpload({path, signal:controller.signal}), (error:any) => error.name === 'AbortError' && error.uploadStatus === 'unknown' && !('fileId' in error));
   assert.equal(calls, 2);
 });
+
+test('userGet forwards cancellation and 413 upload has a known outcome', async t => {
+  const {userGet} = await import('../src/index.js');
+  const controller = new AbortController();
+  const original = globalThis.fetch;
+  t.after(() => {globalThis.fetch = original;});
+  globalThis.fetch = async (_, init) => {
+    if (init?.signal?.aborted) throw new DOMException('Cancelled','AbortError');
+    return new Response('{}', {status:413});
+  };
+  controller.abort();
+  await assert.rejects(userGet({baseUrl:'https://example.test',apiKey:'key',signal:controller.signal}), {name:'AbortError'});
+  await assert.rejects(uploadFile({path:fixtureFile(t,'small.txt','hello'),apiKey:'key',baseUrl:'https://example.test'}), {uploadStatus:'rejected'});
+});

@@ -179,7 +179,7 @@ export function userGet(options: MemoryEndpointOptions & VirtualUserSelection & 
   return request('POST', '/user/get', {
     include_private: includePrivate,
     ...(query === undefined ? {} : { query }),
-  }, options, { baseUrl, apiKey });
+  }, options, { baseUrl, apiKey, signal: options.signal });
 }
 
 export function memoryIngest(options: MemoryIngest) {
@@ -261,7 +261,8 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
   } catch (error) {
     if (error instanceof MemoryError || (error instanceof Error && error.name === 'AbortError')) {
       if (Object.isExtensible(error)) {
-        Object.assign(error, {uploadStatus: 'unknown'});
+        const rejected = error instanceof MemoryError && [400,401,403,404,405,413,415,422].includes(error.status ?? 0);
+        Object.assign(error, {uploadStatus: rejected ? 'rejected' : 'unknown'});
         throw error;
       }
       throw new UploadOutcomeError(error);

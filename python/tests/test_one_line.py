@@ -287,7 +287,7 @@ async def test_handoff_capacity_expiry_and_inflight(monkeypatch):
         await release.wait()
         return {'id':'e'}
     monkeypatch.setattr(wrapper, 'dispatch', dispatch)
-    scope = NS(_recipe_store=NS(generation=lambda: 0))
+    scope = NS(before_learn=lambda _: True, _recipe_store=NS(generation=lambda: 0))
     call = NS(type='function_call', call_id='c', name='cosens_execution_create', arguments=json.dumps(CASE['evidence']))
     def remember(identifier):
         return store.remember(NS(id=identifier,status='completed',output=[call]),scope,'key',{'cosens_execution_create'},False)
@@ -326,7 +326,7 @@ async def test_ineligible_response_invalidates_existing_handoff_across_keys(monk
         status = 'incomplete' if count == 2 and invalid == 'incomplete' else 'completed'
         return httpx.Response(200,json={'id':'same','object':'response','created_at':1,'model':'m','status':status,'output':output})
     native = openai.OpenAI(api_key='model',http_client=httpx.Client(transport=httpx.MockTransport(model)))
-    client = cosens(native,region='US',memory=False,recipes=False)
+    client = cosens(native,region='US',memory=False,recipes=False,before_learn=lambda _: True)
     first = client.responses.create(model='m',input='first')
     assert first.output[0] is first.output[0]
     if invalid == 'missing-key':
@@ -342,3 +342,23 @@ async def test_ineligible_response_invalidates_existing_handoff_across_keys(monk
         await client.cosens.handle_tool_call(first.id,first.output[0])
     assert submissions == []
     native.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_cancelled_read_handoff(monkeypatch):
+    from types import SimpleNamespace as NS
+    import cosens.wrapper as wrapper
+    store = wrapper._HandoffStore()
+    call = NS(type='function_call', call_id='c', name='cosens_memory_recall', arguments='{"query":"x"}')
+    scope = NS(_recipe_store=NS(generation=lambda: 0))
+    assert store.remember(NS(id='resp',status='completed',output=[call]),scope,'key',{call.name},False)
+    attempts = []
+    async def dispatch(*_):
+        attempts.append(1)
+        if len(attempts)==1:
+            raise asyncio.CancelledError()
+        return 'ok'
+    monkeypatch.setattr(wrapper,'dispatch',dispatch)
+    with pytest.raises(asyncio.CancelledError):
+        await store.handle('resp',call)
+    assert await store.handle('resp',call) == 'ok'

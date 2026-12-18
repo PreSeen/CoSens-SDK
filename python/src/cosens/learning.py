@@ -18,12 +18,13 @@ async def submit(evidence, identity, response_id, call_id, client, before_learn=
     if 'recipe_id' in evidence and (not recipe or recipe.get('id') != evidence['recipe_id']):
         raise ValueError('recipe must be read before learning')
     safe = {k: v.replace(api_key, '[REDACTED]') if api_key else v for k, v in evidence.items()}
-    if before_learn is not None:
-        approved = before_learn(dict(safe))
-        if inspect.isawaitable(approved):
-            approved = await approved
-        if approved is not True:
-            raise PermissionError('learning denied by host')
+    if before_learn is None:
+        raise PermissionError('learning requires host approval')
+    approved = before_learn(dict(safe))
+    if inspect.isawaitable(approved):
+        approved = await approved
+    if approved is not True:
+        raise PermissionError('learning denied by host')
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         raise asyncio.CancelledError
