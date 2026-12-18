@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {dispatch, definitions, validate} from '../src/tools.js';
+import {memoryGet} from '../src/memory.js';
+
+test('agent tools preserve identity and carry real recall results into feedback', async t => {
+  const seen: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const headers = new Headers(init?.headers);
+    seen.push([new URL(String(url)).pathname, JSON.parse(String(init?.body)), headers.get('x-virtual-user-id'), headers.get('authorization')]);
+    return Response.json(String(url).endsWith('memory_recall') ? {recall_id:'r1',memories:[{uuid:'e1'}]} : {ok:true});
+  });
+  const scope = {region:'US',virtualUserId:'vu_a',memory:true,recipes:false};
+  const args = {query:'project',detailed:true,start_time:'2020',sort_by:'relevance'};
+  const snapshot = structuredClone(args);
+  const result = await dispatch('cosens_memory_recall',args,scope,'key');
+  await dispatch('cosens_memory_get',{uuid:result.memories[0].uuid,hops:1},scope,'key');
+  await dispatch('cosens_timeline_get',{thread_id:'t',include_episodes:false},scope,'key');
+  await dispatch('cosens_recall_feedback',{items:[{recall_id:result.recall_id,uuid:result.memories[0].uuid,verdict:'used'}]},scope,'key');
+  assert.deepEqual(args,snapshot);
+  assert.deepEqual(seen.map(x=>x[0]), ['memory_recall','memory_get','timeline_get','recall_feedback'].map(x=>'/api/memory/sdk/'+x));
+  assert.deepEqual(seen[0][1],args);
+  assert.ok(seen.every(x=>x[2] === 'vu_a' && x[3] === 'Bearer key'));
+  assert.equal(seen[3][1].items[0].recall_id,'r1');
+  assert.throws(()=>validate('cosens_memory_get',{uuid:'x',user_id:'victim'}));
+  assert.throws(()=>validate('cosens_recall_feedback',{items:[{recall_id:'r',uuid:'u',verdict:'bad'}]}));
+  assert.throws(()=>memoryGet({uuid:'x',graph_id:'victim'} as never));
+  assert.ok(definitions(true,false).some(x=>x.name === 'cosens_recall_feedback'));
+});

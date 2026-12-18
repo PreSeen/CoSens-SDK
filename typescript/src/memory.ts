@@ -130,6 +130,33 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
   }, options, { baseUrl, apiKey, signal });
 }
 
+
+function rejectIdentityOptions(options: object) {
+  for (const key of ['user_id', 'userId', 'graph_id', 'graphId', 'graph_ids', 'graphIds'])
+    if (Object.hasOwn(options, key)) throw new TypeError(`Unsupported identity option: ${key}`);
+}
+type AgentOptions = MemoryEndpointOptions & VirtualUserSelection;
+export type RecallFeedbackItem = {recall_id: string; uuid: string; verdict: 'used' | 'not_relevant'};
+export function agentMemoryRecall(options: AgentOptions & {query:string; threadId?:string; validAt?:string; sortBy?:'latest'|'earliest'|'relevance'; startTime?:string; endTime?:string; limit?:number; detailed?:boolean}) {
+  rejectIdentityOptions(options);
+  const {query,threadId,validAt,sortBy,startTime,endTime,limit,detailed} = options;
+  return request('POST', '/sdk/memory_recall', {query,thread_id:threadId,valid_at:validAt,sort_by:sortBy,start_time:startTime,end_time:endTime,limit,detailed}, options, options);
+}
+export function memoryGet(options: AgentOptions & {uuid:string; objectType?:'entity'|'edge'|'episode'|'thread'|'community'|'document'; hops?:number; limit?:number}) {
+  rejectIdentityOptions(options);
+  const {uuid,objectType,hops,limit} = options;
+  return request('POST', '/sdk/memory_get', {uuid,object_type:objectType,hops,limit}, options, options);
+}
+export function timelineGet(options: AgentOptions & {threadId:string; startTime?:string; endTime?:string; limit?:number; order?:'asc'|'desc'; includeSummary?:boolean; includeEpisodes?:boolean}) {
+  rejectIdentityOptions(options);
+  const {threadId,startTime,endTime,limit,order,includeSummary,includeEpisodes} = options;
+  return request('POST', '/sdk/timeline_get', {thread_id:threadId,start_time:startTime,end_time:endTime,limit,order,include_summary:includeSummary,include_episodes:includeEpisodes}, options, options);
+}
+export function recallFeedback(options: AgentOptions & {items:RecallFeedbackItem[]}) {
+  rejectIdentityOptions(options);
+  return request('POST', '/sdk/recall_feedback', {items:options.items}, options, options);
+}
+
 export function memoryWrite(options: MemoryEndpointOptions & VirtualUserSelection & {data: string; createdAt?: string}) {
   if (typeof options.data !== 'string' || !options.data.trim() || Buffer.byteLength(options.data, 'utf8') > 30000) throw new TypeError('data must be nonempty and at most 30000 UTF-8 bytes');
   return request('POST', '/write', {data:options.data, ...(options.createdAt === undefined ? {} : {created_at:options.createdAt})}, options, options);

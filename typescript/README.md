@@ -161,3 +161,6 @@ try {
 ```
 
 A handed-off stream belongs to the host: consume it to completion for tool-call registration, or explicitly close its iterator if abandoning it. An incomplete stream cannot be registered.
+
+
+Agent Memory calls use the gateway SDK endpoints: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.

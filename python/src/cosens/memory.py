@@ -48,6 +48,25 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
     )
 
 
+
+async def agent_memory_recall(*, query, thread_id=None, valid_at=None, sort_by=None, start_time=None, end_time=None, limit=None, detailed=None, virtual_user_id=None, base_url=None, api_key=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
+    return await _request("POST", "/sdk/memory_recall", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def memory_get(*, uuid, object_type=None, hops=None, limit=None, virtual_user_id=None, base_url=None, api_key=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
+    return await _request("POST", "/sdk/memory_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def timeline_get(*, thread_id, start_time=None, end_time=None, limit=None, order=None, include_summary=None, include_episodes=None, virtual_user_id=None, base_url=None, api_key=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
+    return await _request("POST", "/sdk/timeline_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def recall_feedback(*, items, virtual_user_id=None, base_url=None, api_key=None):
+    return await _request("POST", "/sdk/recall_feedback", {"items": items}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
 async def memory_write(*, data, created_at=None, virtual_user_id=None, base_url=None, api_key=None):
     if not isinstance(data, str) or not data.strip() or len(data.encode("utf-8")) > 30000:
         raise ValueError("data must be nonempty and at most 30000 UTF-8 bytes")

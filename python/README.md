@@ -102,3 +102,6 @@ If the file upload response is lost or cancellation occurs during upload, the or
 Configure `cosens(..., resolve_document=resolver, file_base_url="https://your-region-file-service")` to enable the Agent document tool. The resolver receives an opaque reference and returns a host-authorized local path (or `None` to deny); it may be async. Never resolve arbitrary model-provided paths. Supply the file service endpoint for the same configured region. The model must obtain the reference from the host and the user must ask to upload. Accepted processing is not necessarily searchable; check `recall_ready`.
 
 The host must verify authorization for the file upload in the current request before resolving the reference. An opaque reference alone does not prove user consent. Use a request-scoped resolver or closure when authorization depends on request context.
+
+
+Agent Memory calls use the gateway SDK endpoints: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.

@@ -4,6 +4,7 @@ export {
   DocumentSubmissionError,
   UploadOutcomeError,
   memoryRecall,
+  agentMemoryRecall, memoryGet, timelineGet, recallFeedback,
   memoryWrite,
   memoryDelete,
   userGet,
@@ -19,6 +20,7 @@ export {
 export type {
   MemoryIngest,
   MemoryRecallResult,
+  RecallFeedbackItem,
   FileUpload,
   StoredFile,
   UnpackedFiles,
