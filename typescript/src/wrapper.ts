@@ -269,13 +269,19 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (result.diagnostics.recipes === 'authentication_failed') {
           defs = defs.filter(d => d.name !== 'cosens_recipe_get' && !d.name.startsWith('cosens_execution_'));
           learningToolAvailable = false;
+          delete toolScope.readRecipe;
+          delete toolScope.readRecipeExpires;
+          for (const k of recipeSaved.keys()) if (k.startsWith(identity + '\0')) recipeSaved.delete(k);
         }
-        if (result.diagnostics.recall === 'authentication_failed') {
+        const stale = generation !== savedState.revision;
+        if (Object.values(result.diagnostics).includes('authentication_failed')) {
           savedState.revision++;
           for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
-          return {native: create(request, ...args.slice(1)), context: undefined};
+          if (result.diagnostics.recall === 'authentication_failed') {
+            return {native: create(request, ...args.slice(1)), context: undefined};
+          }
         }
-        if (generation !== savedState.revision) {
+        if (stale) {
           currentProfileScope.invalidate();
           delete result.externalContext.profile;
           delete result.externalContext.recall;

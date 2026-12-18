@@ -366,10 +366,16 @@ class Scope:
             self.last_diagnostic = "CoSens context: " + ", ".join(f"{name}={status}" for name, status in result.diagnostics.items())
         if result.diagnostics.get('recipes') == 'authentication_failed':
             self._rsi_auth_failed = True
-        if result.diagnostics.get('recall') == 'authentication_failed':
-            self._context_store.clear(self._context_scope(key).identity)
-            return args, kwargs, None
-        if generation != self._context_store.generation():
+        stale = generation != self._context_store.generation()
+        if 'authentication_failed' in result.diagnostics.values():
+            # Discard prior snapshots without dropping independently authorized results.
+            identity = self._context_scope(key).identity
+            self._context_store.clear(identity)
+            if self._rsi_auth_failed:
+                self._recipe_store.clear(identity)
+            if result.diagnostics.get('recall') == 'authentication_failed':
+                return args, kwargs, None
+        if stale:
             self.last_diagnostic = "CoSens context discarded after an authentication failure"
             return args, kwargs, None
         if not result.external_context:
