@@ -272,6 +272,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (generation !== savedState.revision) {
           currentProfileScope.invalidate();
           delete result.externalContext.profile;
+          delete result.externalContext.recall;
         }
         let context = result.externalContext;
         if (result.cataloguePartial && 'recipes' in context) context.catalogue_partial = true;

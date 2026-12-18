@@ -411,3 +411,30 @@ test('clone write prevents a concurrent original request injecting old profile',
     assert.doesNotMatch(JSON.stringify(slowBody.input),/old/);
   } finally {release(); globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
+
+test('clone delete prevents a concurrent original request injecting deleted recall', async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let enter!:()=>void, release!:()=>void, deleted=false;
+  const entered=new Promise<void>(r=>enter=r), wait=new Promise<void>(r=>release=r);
+  const bodies:any[]=[];
+  globalThis.fetch=async (input,init) => {
+    const url=String(input);
+    if(url.endsWith('/user/get')) return Response.json({profile:'profile'});
+    if(url.endsWith('/recall') && JSON.parse(String(init?.body)).query==='slow-recall') {enter(); await wait; return Response.json({items:['deleted-memory']});}
+    return Response.json({items:[]});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async (_url,init) => {
+    const body=JSON.parse(String(init?.body)); bodies.push(body);
+    if(JSON.stringify(body.input).includes('delete-input') && !deleted) {deleted=true; return Response.json({id:'delete',object:'response',status:'completed',output:[{id:'f',type:'function_call',call_id:'c',name:'cosens_memory_delete',arguments:'{"uuid":"known","target_type":"episode"}',status:'completed'}]});}
+    return Response.json({id:'r'+bodies.length,object:'response',status:'completed',output:[]});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false}), clone=wrapped.withOptions({});
+    const slow=Promise.resolve(wrapped.responses.create({model:'m',input:'slow-recall'}));
+    await entered;
+    await clone.responses.create({model:'m',input:'delete-input'});
+    release(); await slow;
+    const slowBody=bodies.find(b=>JSON.stringify(b.input).includes('slow-recall'));
+    assert.doesNotMatch(JSON.stringify(slowBody.input),/deleted-memory/);
+  } finally {release(); globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
