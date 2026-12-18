@@ -71,36 +71,68 @@ test('unread recipe is rejected', async () => {
   await assert.rejects(submit({...evidence, recipe_id:'fake'}, 'scope','response','call', {} as any), /recipe must be read/);
 });
 
-for (const mode of ['valid','expired','identity_changed']) test(`recipe chain spans multiple turns with fixed expiry and identity (${mode})`, async () => {
+for (const mode of ['valid','expired','identity_changed','clone_denied','revoked','during_approval']) test(`recipe chain spans multiple turns with fixed expiry and identity (${mode})`, async () => {
   const {cosens} = await import('../src/wrapper.js');
   const savedKey = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY = 'test-key';
   const oldFetch = globalThis.fetch; const originalNow = Date.now; let now = 1_000_000; Date.now = () => now; const submissions: any[] = [];
+  let deny = false, freshRead = false;
   globalThis.fetch = async (url: any, init: any) => {
     const u = String(url);
-    if (u.endsWith('/api/rsi/recipes')) return Response.json([]);
-    if (u.includes('/api/rsi/recipes/r1?')) return Response.json({id:'r1', active_version_id:'v1', selected_version:{id:'v1', content:{name:'Recipe', description:'Use it', instructions:'Do work'}}});
+    if (u.endsWith('/api/rsi/recipes')) return deny ? Response.json({}, {status:403}) : Response.json([]);
+    if (u.includes('/api/rsi/recipes/r1?')) return Response.json({id:'r1', active_version_id:'v1', selected_version:{id:'v1', content:{name:'Recipe', description:'Use it', instructions:freshRead ? 'Fresh read' : 'Do work'}}});
     if (u.endsWith('/api/rsi/executions')) {submissions.push(JSON.parse(init.body)); return Response.json({id:'e1',status:'queued'});}
     throw Error('unexpected '+u);
   };
   try {
     let count = 0;
-    const native = {responses:{create: async (_req: any) => {
+    const native = {withOptions: () => ({responses:{create:async () => ({id:'clone',output:[]})}}), responses:{create: async (_req: any) => {
       count++;
       if (count === 1) return {id:'r1-call',status:'completed',output:[{type:'function_call',call_id:'read-call',name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}'}]};
       if (count === 2) return {id:'invitation',status:'completed',output:[]};
       if (count === 3) return {id:'scope-question',status:'completed',output:[]};
       if (count === 4) return {id:'scope-answer',status:'completed',output:[]};
       if (count === 5) return {id:'r2-call',status:'completed',output:[{type:'function_call',call_id:'learn-call',name:'cosens_execution_create',arguments:JSON.stringify({...evidence,recipe_id:'r1'})}]};
+      if (count === 6) return {id:'reread',status:'completed',output:[{type:'function_call',call_id:'read2',name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}'}]};
+      if (count === 7) return {id:'ready2',status:'completed',output:[]};
+      if (count === 8) return {id:'new-call',status:'completed',output:[{type:'function_call',call_id:'learn2',name:'cosens_execution_create',arguments:JSON.stringify({...evidence,recipe_id:'r1'})}]};
       return {id:'done',status:'completed',output:[]};
     }}};
-    const wrapper: any = cosens(native, {region:'CN',memory:false,recipes:true,learning:true,beforeLearn:() => true});
+    const wrapper: any = cosens(native, {region:'CN',memory:false,recipes:true,learning:true,beforeLearn:['revoked','during_approval'].includes(mode) ? undefined : () => true});
     await wrapper.responses.create({input:'prepare'});
     now = 1_200_000;
     await wrapper.responses.create({previous_response_id:'invitation',input:'what will be sent?'});
     await wrapper.responses.create({previous_response_id:'scope-question',input:'include my correction'});
     now = mode === 'expired' ? 1_301_000 : 1_250_000;
     if (mode === 'identity_changed') process.env.COSENS_API_KEY = 'different-key';
+    if (mode === 'clone_denied') {
+      deny = true;
+      await wrapper.withOptions({}).responses.create({input:'check access'});
+      deny = false;
+    }
     const learn = wrapper.responses.create({previous_response_id:'scope-answer',input:'yes, learn'});
+    if (mode === 'revoked' || mode === 'during_approval') {
+      const pending = await learn;
+      const revoke = async () => {
+        deny = true;
+        await wrapper.withOptions({}).responses.create({input:'check access'});
+        deny = false;
+      };
+      if (mode === 'revoked') await revoke();
+      let approvals = 0;
+      await assert.rejects(wrapper.cosens.handle_tool_call(pending.id,pending.output[0],
+        async () => { approvals++; await revoke(); return true; }), /read it again/);
+      assert.equal(approvals,mode === 'revoked' ? 0 : 1);
+      assert.equal(submissions.length,0);
+      freshRead = true;
+      await wrapper.responses.create({input:'read again'});
+      const fresh = await wrapper.responses.create({previous_response_id:'ready2',input:'confirm again'});
+      assert.equal(submissions.length,0);
+      await wrapper.cosens.handle_tool_call(fresh.id,fresh.output[0],() => { approvals++; return true; });
+      assert.equal(approvals,mode === 'revoked' ? 1 : 2);
+      assert.equal(submissions.length,1);
+      assert.ok(submissions[0].files.some((file:any) => file.role === 'recipe' && file.content.includes('Fresh read')));
+      return;
+    }
     if (mode !== 'valid') {await assert.rejects(learn); assert.equal(submissions.length,0);}
     else {await learn; assert.equal(submissions.length,1); assert.ok(submissions[0].files.some((x: any) => x.role === 'recipe' && x.recipe_id === 'r1' && x.content.includes('Do work')));}
   } finally {Date.now = originalNow; globalThis.fetch = oldFetch; if (savedKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = savedKey;}

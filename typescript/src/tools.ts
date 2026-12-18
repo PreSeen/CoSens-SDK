@@ -139,7 +139,7 @@ async function resolveDocument(resolver: (ref: string) => string | undefined | P
   try { return await Promise.race([Promise.resolve().then(() => resolver(ref)), cancelled]); }
   finally { signal.removeEventListener('abort', abort); }
 }
-export async function dispatch(name: string, args: any, scope: {region: string; virtualUserId?: string; memory: boolean; recipes: boolean; learning?: boolean; beforeLearn?: any; resolveDocument?: (ref:string) => string | undefined | Promise<string | undefined>; fileBaseUrl?: string; readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; readRecipeExpires?: number}, boundKey?: string, signal?: AbortSignal, responseId?: string, callId?: string): Promise<any> {
+export async function dispatch(name: string, args: any, scope: {checkRecipeAccess?: () => void; revokeRecipeAccess?: () => void; region: string; virtualUserId?: string; memory: boolean; recipes: boolean; learning?: boolean; beforeLearn?: any; resolveDocument?: (ref:string) => string | undefined | Promise<string | undefined>; fileBaseUrl?: string; readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; readRecipeExpires?: number}, boundKey?: string, signal?: AbortSignal, responseId?: string, callId?: string): Promise<any> {
   const {regionBaseUrl} = await import('./rsi/cloud.js');
   const key = boundKey ?? process.env.COSENS_API_KEY;
   if (!key || /[\s\x00-\x1f\x7f]/.test(key)) throw new Error('Set COSENS_API_KEY to the bare CoSens API key');
@@ -151,13 +151,17 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
     const client = new CloudClient({api_key:key, region:scope.region as any, virtualUserId:scope.virtualUserId});
     if (name === 'cosens_execution_create') {
       const recipe = args.recipe_id ? scope.readRecipe : undefined;
+      if (recipe) scope.checkRecipeAccess?.();
       const verifyRecipe = args.recipe_id && recipe && recipe.id === args.recipe_id ? async () => {
+        scope.checkRecipeAccess?.();
         if (!scope.readRecipeExpires || scope.readRecipeExpires <= Date.now()) throw new Error('Recipe read has expired; read it again before learning');
         const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
         if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
         const currentResponse = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+        if ([401, 403].includes(currentResponse.status)) scope.revokeRecipeAccess?.();
         if (!currentResponse.ok) throw new Error(`CoSens recipe request failed (${currentResponse.status})`);
         const current = await currentResponse.json() as any;
+        scope.checkRecipeAccess?.();
         if (!scope.readRecipeExpires || scope.readRecipeExpires <= Date.now()) throw new Error('Recipe read has expired; read it again before learning');
         if (current?.id !== recipe.id || !recipe.versionId || current.active_version_id !== recipe.versionId || current.selected_version?.id !== recipe.versionId) throw new Error('Recipe active version changed; read it again before learning');
       } : undefined;
@@ -209,6 +213,7 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
     const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
     if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
     const response = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+    if ([401, 403].includes(response.status)) scope.revokeRecipeAccess?.();
     if (!response.ok) throw new Error(`CoSens recipe request failed (${response.status})`);
     const recipe = await response.json() as any;
     const selected = recipe?.selected_version;

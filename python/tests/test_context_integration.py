@@ -568,3 +568,36 @@ def test_old_handoff_write_invalidates_returned_identity_cache(monkeypatch):
     assert len(profiles)==4
     assert json.loads(captured[-1]['input'][-1]['output'].split('\n', 1)[1])['profile']['profile'] == 'new'
     native.close()
+
+
+def test_partial_denial_invalidates_earlier_continuation(monkeypatch):
+    sent = []
+    denied = False
+
+    def model(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': f'r{len(sent)}', 'object': 'response', 'output': [{'type': 'function_call', 'call_id': f'c{len(sent)}', 'name': 'foo', 'arguments': '{}'}]})
+
+    async def service(request):
+        if request.url.path.endswith('/recipes'):
+            if denied:
+                return httpx.Response(403, json={})
+            return httpx.Response(200, json=[{'recipe_id': 'r', 'name': 'old-recipe', 'active_version_id': 'v'}])
+        return httpx.Response(200, json={'items': ['authorized-recall']})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(service), **kw))
+    monkeypatch.setenv('COSENS_API_KEY', 'key')
+    with openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))) as native:
+        client = cosens(native, region='US')
+        client.responses.create(model='m', input='first')
+        assert 'old-recipe' in json.dumps(sent[-1])
+        denied = True
+        client.responses.create(model='m', input='second')
+        assert 'authorized-recall' in json.dumps(sent[-1])
+        client.responses.create(model='m', previous_response_id='r1',
+                                input=[{'type': 'function_call_output', 'call_id': 'c1', 'output': 'ok'}])
+        assert 'old-recipe' not in json.dumps(sent[-1])
+        client.responses.create(model='m', previous_response_id='r2',
+                                input=[{'type': 'function_call_output', 'call_id': 'c2', 'output': 'ok'}])
+        assert 'authorized-recall' in json.dumps(sent[-1])

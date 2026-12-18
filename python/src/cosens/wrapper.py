@@ -372,10 +372,17 @@ class Scope:
             self.last_diagnostic = "CoSens context: " + ", ".join(f"{name}={status}" for name, status in result.diagnostics.items())
         if result.diagnostics.get('recipes') == 'authentication_failed':
             self._rsi_auth_failed = True
-        if result.diagnostics.get('recall') == 'authentication_failed':
-            self._context_store.clear(self._context_scope(key).identity)
-            return args, kwargs, None
-        if generation != self._context_store.generation():
+        stale = generation != self._context_store.generation()
+        if 'authentication_failed' in result.diagnostics.values():
+            # Discard prior snapshots without dropping independently authorized results.
+            identity = self._context_scope(key).identity
+            self._context_store.clear(identity)
+            self._cleared_prior_context = True
+            if self._rsi_auth_failed:
+                self._recipe_store.clear(identity)
+            if result.diagnostics.get('recall') == 'authentication_failed':
+                return args, kwargs, None
+        if stale:
             self.last_diagnostic = "CoSens context discarded after an authentication failure"
             return args, kwargs, None
         if not result.external_context:
@@ -414,9 +421,14 @@ class Scope:
             key = os.environ.get("COSENS_API_KEY", "")
             identity = self._context_scope(key).identity if key else None
             generation = self._context_store.generation()
+            recipe_generation = self._recipe_store.generation()
             request_scope = copy(self)
             request_scope._rsi_auth_failed = False
+            request_scope._cleared_prior_context = False
             call_args, call_kwargs, context_text = await request_scope._prepare(args, kwargs, turn)
+            if request_scope._cleared_prior_context:
+                # Account only for our own clear. Concurrent invalidations still win.
+                generation += 1
             self.last_diagnostic = request_scope.last_diagnostic
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
             defs = definitions(self.memory, self.recipes, self.learning, self.resolve_document is not None)
@@ -439,7 +451,7 @@ class Scope:
                 tool_scope._tool_api_key = key
                 tool_scope._pending_recipe = None
                 tool_scope._pending_recipe_call_id = None
-                recipe_generation = self._recipe_store.generation()
+                tool_scope._recipe_generation = recipe_generation
                 recipe_ids = _recipe_request_ids(request)
                 prior_recipe = self._recipe_store.get_entry(identity, recipe_ids) if identity and recipe_ids else None
                 if prior_recipe:
@@ -493,7 +505,7 @@ class Scope:
                 tool_scope._tool_api_key = key
                 tool_scope._pending_recipe = None
                 tool_scope._pending_recipe_call_id = None
-                recipe_generation = self._recipe_store.generation()
+                tool_scope._recipe_generation = recipe_generation
                 recipe_ids = _recipe_request_ids(request)
                 prior_recipe = self._recipe_store.get_entry(identity, recipe_ids) if identity and recipe_ids else None
                 if prior_recipe:

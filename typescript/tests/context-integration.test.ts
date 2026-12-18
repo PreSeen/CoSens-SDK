@@ -440,3 +440,39 @@ test('clone delete prevents a concurrent original request injecting deleted reca
     assert.doesNotMatch(JSON.stringify(slowBody.input),/deleted-memory/);
   } finally {release(); globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
+
+test('partial denial invalidates earlier continuation', async () => {
+  const original = globalThis.fetch, old = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'key';
+  const sent: unknown[] = [];
+  let denied = false;
+  globalThis.fetch = async input => {
+    if (String(input).endsWith('/recipes')) {
+      if (denied) return Response.json({}, {status: 403});
+      return Response.json([{recipe_id:'r', name:'old-recipe', active_version_id:'v'}]);
+    }
+    return Response.json({items:['authorized-recall']});
+  };
+  try {
+    const native = new OpenAI({apiKey:'model', fetch: async (_, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return Response.json({id:'r' + sent.length, object:'response', output:[{type:'function_call',call_id:'c'+sent.length,name:'foo',arguments:'{}'}]});
+    }});
+    const client = cosens(native, {region:'US'});
+    await client.responses.create({model:'m', input:'first'});
+    assert.match(JSON.stringify(sent[0]), /old-recipe/);
+    denied = true;
+    await client.responses.create({model:'m', input:'second'});
+    assert.match(JSON.stringify(sent[1]), /authorized-recall/);
+    await client.responses.create({model:'m', previous_response_id:'r1',
+      input:[{type:'function_call_output', call_id:'c1', output:'ok'}]});
+    assert.doesNotMatch(JSON.stringify(sent[2]), /old-recipe/);
+    await client.responses.create({model:'m', previous_response_id:'r2',
+      input:[{type:'function_call_output', call_id:'c2', output:'ok'}]});
+    assert.match(JSON.stringify(sent[3]), /authorized-recall/);
+  } finally {
+    globalThis.fetch = original;
+    if (old === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = old;
+  }
+});

@@ -214,7 +214,13 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
         try:
             if name == 'cosens_execution_create':
                 recipe = getattr(scope, '_read_recipe', None) if args.get('recipe_id') else None
+                def check_permission():
+                    epoch = getattr(scope, '_recipe_generation', None)
+                    if recipe and epoch is not None and epoch != scope._recipe_store.generation():
+                        raise PermissionError('Recipe access changed; read it again and request fresh approval')
+                check_permission()
                 async def verify_recipe():
+                    check_permission()
                     if getattr(scope, '_read_recipe_expires', 0) <= scope._recipe_store.clock():
                         raise ValueError('Recipe read has expired; read it again before learning')
                     headers = {'Authorization': f'Bearer {key}', 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key'}
@@ -222,8 +228,11 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
                         headers['X-Virtual-User-Id'] = scope.virtual_user_id
                     async with httpx.AsyncClient(headers=headers, follow_redirects=False) as verify_client:
                         active = await verify_client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
+                        if getattr(active, 'status_code', None) in (401, 403):
+                            scope._recipe_store.clear(identity)
                         active.raise_for_status()
                         current = active.json()
+                    check_permission()
                     if scope._read_recipe_expires <= scope._recipe_store.clock():
                         raise ValueError('Recipe read has expired; read it again before learning')
                     if (current.get('id') != recipe['id'] or not recipe.get('version_id') or
@@ -279,6 +288,8 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
             headers['X-Virtual-User-Id'] = scope.virtual_user_id
         async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
             response = await client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
+            if response.status_code in (401, 403):
+                scope._recipe_store.clear(scope._context_scope(key).identity)
             response.raise_for_status()
             recipe = response.json()
             selected = recipe.get('selected_version') or {}
