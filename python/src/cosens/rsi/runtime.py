@@ -90,7 +90,7 @@ def _decode_nested(value, *, literal_fields=()):
                 return _decode_nested(
                     json.loads(text, strict=False), literal_fields=literal_fields
                 )
-            except (ValueError, RecursionError):
+            except ValueError:
                 return value
     return value
 
@@ -110,7 +110,7 @@ def _split_analysis_parameters(data):
             continue
         try:
             first, second = json.loads(left), json.loads(right)
-        except (ValueError, RecursionError):
+        except ValueError:
             continue
         if isinstance(first, (dict, list)) and isinstance(second, (dict, list)):
             result[key], result[name] = first, second
@@ -119,6 +119,13 @@ def _split_analysis_parameters(data):
 
 def parse_structured(schema, arguments):
     """Return (result, None) or (None, a short description of what was wrong)."""
+    try:
+        return _parse_structured(schema, arguments)
+    except RecursionError:
+        return None, "Reduce the JSON nesting depth."
+
+
+def _parse_structured(schema, arguments):
     try:
         data = json.loads(arguments)
     except ValueError as error:

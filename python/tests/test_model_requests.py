@@ -238,3 +238,13 @@ def test_analysis_attribution_boundary_and_ambiguous_input():
     assert parse(joined)[0].attribution.possible_causes[0].reason == "Formatting"
     assert parse(joined + marker + "{}")[0] is None
     assert parse(json.dumps(rubrics) + marker + "[" * 20000)[0] is None
+
+
+def test_analysis_excessive_json_depth_requests_correction():
+    from cosens.rsi.models import Analysis
+
+    deep = "[" * 20000 + "]" * 20000
+    for arguments in (deep, json.dumps({"rubrics": deep})):
+        result, problem = parse_structured(Analysis, arguments)
+        assert result is None
+        assert "nesting" in problem
