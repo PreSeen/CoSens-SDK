@@ -35,7 +35,7 @@ test('deadline aborts slow services and reports errors, toggles suppress calls',
   const e = new ContextEnricher({ profile: (_scope, signal) => slow(signal), recall: fail, recipes: (_scope, _q, signal) => slow(signal) });
   const start = Date.now();
   const result = await e.enrich({}, { text: 'q', continuation: false }, new ContextScope('user'));
-  assert.ok(Date.now() - start >= 180 && Date.now() - start < 500);
+  assert.ok(Date.now() - start >= 580 && Date.now() - start < 950);
   assert.equal(aborted, 2);
   assert.deepEqual(result.diagnostics, { profile: 'timeout', recall: 'error', recipes: 'timeout' });
   const disabled = new ContextEnricher({ profile: fail, recall: fail, recipes: fail }, { memory: false, recipe: false });
@@ -59,13 +59,13 @@ test('scope passed, failed profile retried, empty results omitted and lists trun
 });
 
 test('timeout returns even when service ignores abort and later failure is handled', async () => {
-  const slow = async () => { await new Promise(resolve => setTimeout(resolve, 250)); throw Error('late'); };
+  const slow = async () => { await new Promise(resolve => setTimeout(resolve, 900)); throw Error('late'); };
   const e = new ContextEnricher({profile: slow, recall: slow, recipes: slow});
   const start = Date.now();
   const result = await e.enrich({}, {text:'q', continuation:false}, new ContextScope('user'));
-  assert.ok(Date.now() - start < 240);
+  assert.ok(Date.now() - start < 850);
   assert.deepEqual(result.diagnostics, {profile:'timeout', recall:'timeout', recipes:'timeout'});
-  await new Promise(resolve => setTimeout(resolve, 70));
+  await new Promise(resolve => setTimeout(resolve, 360));
 });
 
 test('scope identity is immutable and invalid catalogue is diagnosed', async () => {

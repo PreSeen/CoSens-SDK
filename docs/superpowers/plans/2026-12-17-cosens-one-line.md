@@ -14,7 +14,7 @@
 
 - 实现在 PreSeen/CoSens-SDK 最新 main，官网在 PreSeen/cosens.ai。设计和实施计划随 SDK 维护，不改 RSI 后端。
 - 保留原子接口。Python 3.10+，Node.js 22.12+。区域显式参数优先于 COSENS_REGION，缺失时报配置错误。虚拟用户按客户端绑定。
-- 自动召回默认开启，预算 1000 tokens。首字延迟增量 P95 目标为 1 秒。自动召回和目录共享 200 ms 等待预算。模型和 CoSens 凭据独立。
+- 自动召回默认开启，预算 1000 tokens。首字延迟增量 P95 目标为 1 秒。自动召回和目录共享 600 ms 等待预算。模型和 CoSens 凭据独立。
 - Agent 决定询问与理解同意。在学习决策上 SDK 只提醒，不做语义判断、不控制询问频率、不在输出结束后自发推理。学习不写 Memory。
 - T1–T6 从 SDK 根执行。下文给出 Python 接口，TS 导出同名 camelCase，工具线上名称保持 snake_case。异步结果用 Awaitable 或 Promise。每项双端各写同名场景，使用模拟模型和服务记录请求，禁止真实用户数据。
 

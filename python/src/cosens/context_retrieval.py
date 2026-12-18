@@ -143,7 +143,7 @@ class ContextEnricher:
         if not tasks:
             return ContextResult({}, {})
         try:
-            _, pending = await asyncio.wait(tasks.values(), timeout=0.2)
+            _, pending = await asyncio.wait(tasks.values(), timeout=0.6)
             values, diagnostics, partial = {}, {}, False
             for name, task in tasks.items():
                 if task in pending or task.cancelled():
