@@ -41,6 +41,11 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
   const usedIds = new Set<string>();
   const checkAbort = () => { if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError'); };
   for (let turn = 0; turn <= 4; turn++) {
+    if (turn === 0 && signal?.aborted) {
+      // The wrapper has already created the first native request. Observe its
+      // eventual rejection even when cancellation prevents tool processing.
+      Promise.resolve(create(current)).catch(() => {});
+    }
     checkAbort();
     const response = await create(current);
     const choices = response.choices ?? [];

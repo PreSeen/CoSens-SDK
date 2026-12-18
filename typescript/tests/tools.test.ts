@@ -152,3 +152,11 @@ test('abort between calls preserves completed receipt and skips the next operati
  await assert.rejects(drive({input:'hi'}, async () => reply(['w','cosens_memory_write'],['d','cosens_memory_delete']), async name => {calls.push(name); controller.abort(); return {stored:true};}, new Set(['cosens_memory_write','cosens_memory_delete']), undefined, controller.signal), (e: any) => {assert.ok(e instanceof ToolCancelled); assert.equal(e.completed[0].call_id,'w'); assert.equal(e.unknownCallId,undefined); return true;});
  assert.deepEqual(calls,['cosens_memory_write']);
 });
+
+test('pre-aborted first native promise is observed without a second model call', async () => {
+ const controller = new AbortController(); controller.abort(); let calls = 0;
+ const rejected = new Promise((_resolve, reject) => setImmediate(() => reject(Error('native aborted'))));
+ await assert.rejects(drive({input:'hi'}, () => {calls++; return rejected;}, async () => {throw Error('must not execute');}, new Set(['cosens_recipe_get']), undefined, controller.signal), (e: any) => e.name === 'AbortError');
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(calls,1);
+});
