@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cosens-sdk"
 version = "0.12.0"
-description = "CoSens Python SDK for cloud and local RSI and reusable Recipes"
+description = "CoSens SDK for Python with cloud and local RSI, reusable Recipes and Memory"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -17,7 +17,7 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3,<4",
     "ruamel.yaml>=0.18.10,<0.20",
 ]
-keywords = ["cosens", "openai", "agents", "llm", "recipes"]
+keywords = ["cosens", "cosens-sdk", "memory", "openai", "agents", "llm", "recipes"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

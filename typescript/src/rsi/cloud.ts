@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.js';
-import { USER_AGENT } from './chat-completions.js';
+import { USER_AGENT } from '../user-agent.js';
 import {
   EvidenceCreatedAtSchema,
   RecipeReferenceSchema,

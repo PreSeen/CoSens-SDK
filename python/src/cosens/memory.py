@@ -7,6 +7,8 @@ from urllib.parse import quote, urlencode, urlsplit, unquote
 
 import httpx
 
+from ._user_agent import USER_AGENT
+
 _SERVICE_URL = "https://rsi.cosens.ai/api/memory"
 _FILE_SERVICE_URL = "https://api.cosens.ai"
 
@@ -350,7 +352,7 @@ async def _request(
 
     try:
         async with httpx.AsyncClient(
-            headers={"X-Auth-Type": "api_key", "Authorization": f"Bearer {api_key}", **({"X-Virtual-User-Id": virtual_user_id} if virtual_user_id is not None else {}), **({"X-CoSens-Auth-Type": "api_key"} if base_url is not None else {})},
+            headers={"User-Agent": USER_AGENT, "X-Auth-Type": "api_key", "Authorization": f"Bearer {api_key}", **({"X-Virtual-User-Id": virtual_user_id} if virtual_user_id is not None else {}), **({"X-CoSens-Auth-Type": "api_key"} if base_url is not None else {})},
             follow_redirects=False,
             timeout=timeout,
         ) as client:

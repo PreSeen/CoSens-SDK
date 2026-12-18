@@ -2,8 +2,8 @@
 
 CoSens turns confirmed task evidence into reusable Recipes. The SDK is available in TypeScript and Python. Both provide Execution, Rubrics, and Recipe atomic functions in two modes with the same methods and results:
 
-- **Cloud (default)**: `RSIClient()` sends the evidence files you name to the CoSens RSI gateway. Select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or set `COSENS_RSI_BASE_URL`. Use `COSENS_API_KEY` or pass `api_key` when constructing the client.
-- **Local**: `RSIClient(data_dir=..., config=...)` runs the Worker on your machine with your own tool-calling model. To publish a Recipe or download a missing baseline, select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or configure the gateway address.
+- **Cloud** sends the evidence files you name to the CoSens RSI gateway. Use `RSIClient(region="US")` in Python or `new RSIClient({ mode: "cloud", region: "US" })` in TypeScript. Select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or set `COSENS_RSI_BASE_URL`. Use `COSENS_API_KEY` or pass `api_key` when constructing the client.
+- **Local** runs the Worker on your machine with your own tool-calling model. To publish a Recipe or download a missing baseline, select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or configure the gateway address.
 
 ```text
 Host Hook → SDK → (cloud service | local SQLite queue) → worker
@@ -12,8 +12,8 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 
 | Host | Install | Import | Guide |
 | --- | --- | --- | --- |
-| Node.js 22.12+ / TypeScript | `npm install cosens` | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
-| Python 3.10+ | `pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python](python/docs/local-rsi.md) |
+| Node.js 22.12+ / TypeScript | [Build and install the tarball](typescript/README.md) | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
+| Python 3.10+ | `python3 -m pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python quickstart](python/README.md) · [API and Hooks](python/docs/local-rsi.md) |
 
 ## OpenAI client wrapper
 

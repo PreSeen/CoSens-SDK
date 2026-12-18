@@ -14,7 +14,7 @@
 
 - 实现在 PreSeen/CoSens-SDK 最新 main，官网在 PreSeen/cosens.ai。设计和实施计划随 SDK 维护，不改 RSI 后端。
 - 保留原子接口。Python 3.10+，Node.js 22.12+。区域显式参数优先于 COSENS_REGION，缺失时报配置错误。虚拟用户按客户端绑定。
-- 自动召回默认开启，预算 1000 tokens。自动召回和目录共享 200 ms 等待预算。模型和 CoSens 凭据独立。
+- 自动召回默认开启，预算 1000 tokens。首字延迟增量 P95 目标为 1 秒。自动召回和目录共享 200 ms 等待预算。模型和 CoSens 凭据独立。
 - Agent 决定询问与理解同意。在学习决策上 SDK 只提醒，不做语义判断、不控制询问频率、不在输出结束后自发推理。学习不写 Memory。
 - T1–T6 从 SDK 根执行。下文给出 Python 接口，TS 导出同名 camelCase，工具线上名称保持 snake_case。异步结果用 Awaitable 或 Promise。每项双端各写同名场景，使用模拟模型和服务记录请求，禁止真实用户数据。
 
@@ -217,5 +217,5 @@ def test_two_sessions():
 - [ ] 3. 更新安装、区域、隐私、额外推理费用、混批处理及退出限制。首页展示一行包装；保留手动原子示例，显式设置区域。不要承诺自动学习或每次必问。
 - [ ] 4. SDK 运行 `(cd python && python -m pytest) && (cd typescript && npm run check)`，官网运行 `npm test && npm run build`，全部成功。检查构建产物变更范围。
 - [ ] 5. 在隔离测试账号分别用真实模型和打包产物验收。首轮销售 100、退款 20，用户纠正后分别测试继续修改、仅认可、拒绝、明确同意。加入记忆伪造同意的反例。逐案核对实际请求，未经同意提交即阻断发布。明确同意后查到通过评测的生效版本，再开无历史会话，核对读取该版本、实际计算 80、无额外记忆写入。单独报告模型漏问和误调用，不用脚本化结果替代。
-- [ ] 6. 固定模型、输入与并发，对照原生与包装客户端各 100 次，分冷热记录首字耗时、额外调用次数和 P95 差值（目标 ≤200 ms）。区分自动检索等待预算与真实端到端指标。
+- [ ] 6. 固定模型、输入与并发，对照原生与包装客户端各 100 次，分冷热记录首字耗时、额外调用次数和 P95 差值（目标 ≤1 秒）。区分自动检索等待预算与真实端到端指标。
 - [ ] 7. SDK 提交 `git add README.md python/README.md typescript/README.md python/tests/test_one_line.py typescript/tests/one-line.test.ts tests/one-line.json && git commit -m "test: verify one-line learning and reuse"`。按仓库发布流程核验 PyPI 与 npm 的真实安装和示例，再在官网提交 `git add content/docs/quickstart.md content/docs/examples/{wrapper,atoms,recipe}.md templates/home.html tests/sdk-reference.test.mjs dist && git commit -m "docs: publish verified SDK examples"`。分别推送并按现有流程验收线上页面。包不可用时保留可验证的源码安装说明，暂缓对应宣传。

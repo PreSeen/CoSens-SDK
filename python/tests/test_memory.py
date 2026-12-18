@@ -30,6 +30,7 @@ def test_memory_atoms_1026_contract(monkeypatch):
         assert request.url.host == "rsi.cosens.ai"
         assert request.headers["authorization"] == "Bearer fixture-key"
         assert request.headers["x-auth-type"] == "api_key"
+        assert request.headers["user-agent"].startswith("cosens-sdk-python/")
         requests.append(
             (
                 request.method,
