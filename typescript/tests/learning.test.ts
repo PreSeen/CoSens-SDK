@@ -92,6 +92,9 @@ for (const mode of ['valid','expired','identity_changed','clone_denied','revoked
       if (count === 3) return {id:'scope-question',status:'completed',output:[]};
       if (count === 4) return {id:'scope-answer',status:'completed',output:[]};
       if (count === 5) return {id:'r2-call',status:'completed',output:[{type:'function_call',call_id:'learn-call',name:'cosens_execution_create',arguments:JSON.stringify({...evidence,recipe_id:'r1'})}]};
+      if (count === 6) return {id:'reread',status:'completed',output:[{type:'function_call',call_id:'read2',name:'cosens_recipe_get',arguments:'{"recipe_id":"r1"}'}]};
+      if (count === 7) return {id:'ready2',status:'completed',output:[]};
+      if (count === 8) return {id:'new-call',status:'completed',output:[{type:'function_call',call_id:'learn2',name:'cosens_execution_create',arguments:JSON.stringify({...evidence,recipe_id:'r1'})}]};
       return {id:'done',status:'completed',output:[]};
     }}};
     const wrapper: any = cosens(native, {region:'CN',memory:false,recipes:true,learning:true,beforeLearn:['revoked','during_approval'].includes(mode) ? undefined : () => true});
@@ -120,6 +123,12 @@ for (const mode of ['valid','expired','identity_changed','clone_denied','revoked
         async () => { approvals++; await revoke(); return true; }), /read it again/);
       assert.equal(approvals,mode === 'revoked' ? 0 : 1);
       assert.equal(submissions.length,0);
+      await wrapper.responses.create({input:'read again'});
+      const fresh = await wrapper.responses.create({previous_response_id:'ready2',input:'confirm again'});
+      assert.equal(submissions.length,0);
+      await wrapper.cosens.handle_tool_call(fresh.id,fresh.output[0],() => { approvals++; return true; });
+      assert.equal(approvals,mode === 'revoked' ? 1 : 2);
+      assert.equal(submissions.length,1);
       return;
     }
     if (mode !== 'valid') {await assert.rejects(learn); assert.equal(submissions.length,0);}

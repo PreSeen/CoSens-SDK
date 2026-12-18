@@ -214,12 +214,13 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (initialRecipeRevision !== savedState.recipeRevision)
           throw new Error('Recipe access changed; read it again and request fresh approval');
       };
-      toolScope.revokeRecipeAccess = () => {
+      const revokeRecipeAccess = () => {
         savedState.recipeRevision++;
         delete toolScope.readRecipe;
         delete toolScope.readRecipeExpires;
         for (const k of recipeSaved.keys()) if (k.startsWith(identity + '\0')) recipeSaved.delete(k);
       };
+      toolScope.revokeRecipeAccess = revokeRecipeAccess;
       let generation = savedState.revision;
       const ids = requestIds(request);
       let previous: Saved | null | undefined;
@@ -294,7 +295,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (result.diagnostics.recipes === 'authentication_failed') {
           defs = defs.filter(d => d.name !== 'cosens_recipe_get' && !d.name.startsWith('cosens_execution_'));
           learningToolAvailable = false;
-          toolScope.revokeRecipeAccess();
+          revokeRecipeAccess();
         }
         const stale = generation !== savedState.revision;
         if (Object.values(result.diagnostics).includes('authentication_failed')) {

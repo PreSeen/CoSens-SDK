@@ -120,6 +120,12 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
             return NS(id='scope-answer', status='completed', output=[])
         if count == 5:
             return NS(id='learn-response', status='completed', output=[NS(type='function_call',call_id='learn-call',name='cosens_execution_create',arguments='{"task_summary":"task","input_text":"input","artifact":"delivery","recipe_id":"r1"}')])
+        if count == 6:
+            return NS(id='reread', status='completed', output=[NS(type='function_call', call_id='read2', name='cosens_recipe_get', arguments='{"recipe_id":"r1"}')])
+        if count == 7:
+            return NS(id='ready2', status='completed', output=[])
+        if count == 8:
+            return NS(id='new-call', status='completed', output=[NS(type='function_call', call_id='learn2', name='cosens_execution_create', arguments=pending.output[0].arguments)])
         return NS(id='done', status='completed', output=[])
     client = cosens(NS(responses=NS(create=create)),region='CN',memory=False,recipes=True,before_learn=None if mode in ('revoked', 'during_approval') else lambda _: True)
     clock = [1000.0]
@@ -148,6 +154,12 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
             asyncio.run(client.cosens.handle_tool_call(pending.id, pending.output[0],
                         before_learn=approve))
         assert len(approvals) == int(mode == "during_approval") and not submissions
+        client.responses.create(input='read again')
+        fresh = client.responses.create(previous_response_id='ready2', input='confirm again')
+        assert not submissions
+        asyncio.run(client.cosens.handle_tool_call(fresh.id, fresh.output[0],
+                    before_learn=lambda _: approvals.append('fresh') or True))
+        assert approvals[-1] == 'fresh' and len(submissions) == 1
         return
     if mode != 'valid':
         from cosens.tools import ToolBatchError
