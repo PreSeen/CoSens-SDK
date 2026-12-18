@@ -285,7 +285,8 @@ def test_real_async_method_coroutine_introspection():
     asyncio.run(native.close())
 
 
-def test_reiterable_input_and_diagnostic_lifecycle():
+def test_reiterable_input_and_diagnostic_lifecycle(monkeypatch):
+    monkeypatch.delenv("COSENS_API_KEY", raising=False)
     class Reiterable:
         def __iter__(self):
             raise AssertionError('must not inspect')
@@ -303,4 +304,4 @@ def test_reiterable_input_and_diagnostic_lifecycle():
     assert wrapped.responses.create(input=payload)['input'] is payload
     assert 'skipped enhancement' in wrapped._cosens_scope.last_diagnostic
     wrapped.responses.create(input='hello')
-    assert wrapped._cosens_scope.last_diagnostic is None
+    assert 'COSENS_API_KEY' in wrapped._cosens_scope.last_diagnostic

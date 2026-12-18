@@ -135,7 +135,9 @@ class ContextEnricher:
                     if name != 'profile':
                         task.cancel()
                 elif task.exception() is not None:
-                    diagnostics[name] = 'error'
+                    error = task.exception()
+                    status = getattr(error, 'status', None) or getattr(getattr(error, 'response', None), 'status_code', None)
+                    diagnostics[name] = 'authentication_failed' if status in (401, 403) else 'error'
                 else:
                     value = task.result()
                     if name == 'recipes':
