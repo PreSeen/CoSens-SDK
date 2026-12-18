@@ -279,10 +279,11 @@ export class CloudClient {
     } = {},
   ): Promise<any> {
     const payload = body === undefined ? undefined : JSON.stringify(body);
-    if (payload !== undefined && Buffer.byteLength(payload) > MAX_CLOUD_REQUEST_BYTES)
-      throw new TypeError(
+    const wireBytes = payload === undefined ? 0 : Buffer.byteLength(payload);
+    if (wireBytes > MAX_CLOUD_REQUEST_BYTES)
+      throw Object.assign(new TypeError(
         'upload exceeds the 10 MiB cloud request limit; send fewer or smaller files, or use local mode',
-      );
+      ), { issues: [{ reason: 'request_too_large', actual: wireBytes, limit: MAX_CLOUD_REQUEST_BYTES }] });
     // Accept routes relative to the API and paths that carry the /api/rsi mount.
     const route = path.replace(/^\/api\/rsi(?=\/|$)/u, '');
     const url = new URL(this.#base + route);
@@ -309,7 +310,7 @@ export class CloudClient {
     if (response.ok && binary) return new Uint8Array(await response.arrayBuffer());
     const answer = await response.json().catch(() => undefined);
     if (response.ok) return answer;
-    const detail = (answer as { error?: { code?: string; message?: string } })
+    const detail = (answer as { error?: { code?: string; message?: string; issues?: unknown[] } })
       ?.error;
     const code = detail?.code ?? `http_${response.status}`;
     const message =
@@ -317,6 +318,7 @@ export class CloudClient {
     if (response.status === 422 && code === 'invalid_request') {
       const error = new TypeError(message);
       Object.defineProperty(error, 'status', { value: response.status });
+      if (Array.isArray(detail?.issues)) Object.defineProperty(error, 'issues', { value: detail.issues });
       throw error;
     }
     throw new RSIError(code, message, response.status);

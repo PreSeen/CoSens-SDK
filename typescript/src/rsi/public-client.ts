@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { preflightMaterials, checkCount, type PreflightEvidence } from './materials.js';
 import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
@@ -278,8 +279,16 @@ export class RSIClient {
     };
   }
 
+  /** Inspect a final local manifest, including any resolved Recipe file, without queuing work. */
+  preflight_materials(evidence: PreflightEvidence) {
+    if (this.#cloud) return fail('invalid_state', 'preflight_materials requires local mode');
+    return preflightMaterials(evidence, this.#queue.config);
+  }
+
   async execution_create(request: ExecutionCreate): Promise<Execution> {
     if (this.#cloud) return this.#cloud.execution_create(request);
+    if (Array.isArray(request?.evidence?.files)) checkCount(request.evidence.files.length
+      + Number(request.recipe_reference != null) + Number(request.evidence.input_text !== undefined));
     const {
       evidence: { context_path, files, input_text, episode_uuids },
       idempotency_key,
@@ -334,6 +343,7 @@ export class RSIClient {
   async task_restart(taskId: string, options: TaskRestartOptions) {
     if (this.#cloud) return fail('invalid_state', 'task_restart requires local mode');
     const id = text.parse(taskId);
+    if (Array.isArray(options?.evidence?.files)) checkCount(options.evidence.files.length);
     const { idempotency_key, evidence } = taskRestartOptions.parse(options);
     const executionId = await this.#queue.task_restart(id, idempotency_key, evidence);
     return readTaskSummary(this.#queue.store, id, executionId);
@@ -344,6 +354,7 @@ export class RSIClient {
     submission: z.input<typeof evidence>,
   ): Promise<Execution> {
     if (this.#cloud) return this.#cloud.execution_append_evidence(id, submission);
+    if (Array.isArray(submission?.files)) checkCount(submission.files.length);
     return this.#presentExecution(
       await this.#queue.execution_append_evidence(
         id,

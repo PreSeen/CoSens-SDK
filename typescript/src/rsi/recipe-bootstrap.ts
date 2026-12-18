@@ -10,7 +10,7 @@ import { fail, RSIError, type Recipe, type RecipeContent, type Version } from '.
 import { parseRecipeMarkdown } from './recipe-file.js';
 import { assertCloudRecipeTargetAvailable, recipeIdentityScope, uploadReceiptScope } from './recipe-identity.js';
 import {
-  assertRecipePackageMatches, readPublishedRecipe, stageRecipePackageFiles, type RecipeDisplay,
+  assertRecipePackageMatches, checkInstallPaths, readPublishedRecipe, stageRecipePackageFiles, type RecipeDisplay,
 } from './recipe-package.js';
 import { encode, now, type Store } from './store.js';
 
@@ -186,9 +186,11 @@ export function installRecipeVersionFiles(
     return;
   }
   mkdirSync(parent, { recursive: true, mode: 0o700 });
-  const staging = mkdtempSync(join(parent, '.cloud-recipe-'));
+  const contents = files ?? readPublishedRecipe(archive);
+  checkInstallPaths(target, contents.keys());
+  const staging = mkdtempSync(join(parent, '.r-'));
   try {
-    stageRecipePackageFiles(staging, files ?? readPublishedRecipe(archive));
+    stageRecipePackageFiles(staging, contents);
     renameSync(staging, target);
   } finally {
     rmSync(staging, { recursive: true, force: true });

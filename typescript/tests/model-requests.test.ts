@@ -61,7 +61,7 @@ test('model requests name the SDK in the User-Agent', async () => {
     const model = LocalConfigSchema.parse({ model: { model: 'm', base_url } })
       .model;
     await requestCompletion(model, { 'x-api-key': 'test-token' }, [], []);
-    assert.match(String(seen[0].headers['user-agent']), /^cosens-sdk-typescript\//);
+    assert.match(String(seen[0].headers['user-agent']), /^cosens-typescript\//);
     assert.equal(seen[0].headers['x-api-key'], 'test-token');
     assert.equal(seen[0].headers.authorization, undefined);
   });

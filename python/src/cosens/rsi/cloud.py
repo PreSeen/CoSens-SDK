@@ -245,9 +245,11 @@ class CloudRSIClient:
             content = _json.dumps(json, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
             if len(content) > MAX_REQUEST_BYTES:
-                raise ValueError(
+                error = ValueError(
                     "upload exceeds the 10 MiB cloud request limit; send fewer or smaller files, or use local mode"
                 )
+                error.issues = [{"reason": "request_too_large", "actual": len(content), "limit": MAX_REQUEST_BYTES}]
+                raise error
         try:
             response = self._http.request(
                 method,
@@ -273,6 +275,8 @@ class CloudRSIClient:
         if response.status_code == 422 and code == "invalid_request":
             error = ValueError(message)
             error.status = response.status_code
+            if isinstance(detail.get("issues"), list):
+                error.issues = detail["issues"]
             raise error
         error = _ERRORS.get(code, RSIError)(message)
         error.code = code

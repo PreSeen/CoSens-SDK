@@ -420,11 +420,25 @@ export class RSIClient {
       this.store.replay<{ id: string }>(scope, idempotency_key, replayRequest);
     const previous = replay();
     if (!previous && this.auto_start) this.check_runtime();
-    const bootstrap = !previous && base && !findLocalRecipeBase(this.store, base)
+    const local = !previous && base ? findLocalRecipeBase(this.store, base) : undefined;
+    const bootstrap = !previous && base && !local
       ? await fetchCloudRecipeBase(this.store, base, cloudHeaders, rsiBaseUrl)
       : undefined;
 
-    let materialDirectory: string | undefined;
+    const prepare = (selected: typeof local) => {
+      const selectedEvidence = selected?.versionId ? {
+        ...evidence,
+        files: [
+          ...(evidence.files ?? []).filter(({ role }) => role !== 'recipe'),
+          { path: baseRecipePath(this.store, selected.recipe, selected.versionId), role: 'recipe' as const },
+        ],
+      } : evidence;
+      return snapshot(this.data_dir, selectedEvidence, this.config, inputText);
+    };
+    // Copy local files before taking the SQLite writer lock. A first cloud import
+    // needs the version installed in the transaction before its Markdown exists.
+    let prepared = previous || bootstrap ? undefined : prepare(local);
+    let attached = false;
     let execution: Execution;
     try {
       execution = this.store.tx(() => {
@@ -434,15 +448,9 @@ export class RSIClient {
           ? installCloudRecipeBase(this.store, bootstrap)
           : base ? findLocalRecipeBase(this.store, base) : undefined;
         if (base && !selected) return fail('not_found', 'base Recipe version is no longer available');
-        const selectedEvidence = selected?.versionId ? {
-          ...evidence,
-          files: [
-            ...(evidence.files ?? []).filter(({ role }) => role !== 'recipe'),
-            { path: baseRecipePath(this.store, selected.recipe, selected.versionId), role: 'recipe' as const },
-          ],
-        } : evidence;
-        const data = snapshot(this.data_dir, selectedEvidence, this.config, inputText);
-        materialDirectory = join(this.data_dir, 'materials', data.id);
+        if (prepared && (local?.recipe.id !== selected?.recipe.id || local?.versionId !== selected?.versionId))
+          return fail('conflict', 'base Recipe changed during snapshot');
+        const data = prepared ??= prepare(selected);
         const learningPaths = new Set(
           data.files
             .filter((file) => file.role !== 'input')
@@ -480,9 +488,10 @@ export class RSIClient {
         });
         return created;
       });
-    } catch (error) {
-      if (materialDirectory) rmSync(materialDirectory, { recursive: true, force: true });
-      throw error;
+      attached = !!prepared && execution.material_ids.includes(prepared.id);
+    } finally {
+      if (prepared && !attached)
+        rmSync(join(this.data_dir, 'materials', prepared.id), { recursive: true, force: true });
     }
     if (this.auto_start) await this.recover();
     return execution;

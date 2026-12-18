@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
-  copyFileSync,
+  type Stats,
+  fstatSync,
+  writeSync,
   openSync,
   closeSync,
   readSync,
@@ -20,6 +21,10 @@ import { join, extname, basename, resolve, sep, isAbsolute } from 'node:path';
 import { unzipSync } from 'fflate';
 import {
   ManifestSchema,
+  EpisodeUUIDsSchema,
+  RSIError,
+  TaskInputTextSchema,
+  type MaterialIssue,
   TASK_INPUT_FILENAME,
   fail,
   type MaterialManifest,
@@ -28,23 +33,113 @@ import {
   type ExecutionPolicy,
 } from './models.js';
 import { uid, encode } from './store.js';
+
+const HOST_FILE_LIMIT = 20 * 1024 * 1024;
+
 export const digest = (data: Uint8Array) =>
   createHash('sha256').update(data).digest('hex');
 
-function measureFile(path: string) {
-  const hash = createHash('sha256');
-  const buffer = Buffer.alloc(64 * 1024);
-  const fd = openSync(path, 'r');
-  let size = 0;
-  try {
-    for (let count; (count = readSync(fd, buffer)) > 0;) {
-      hash.update(buffer.subarray(0, count));
-      size += count;
+export type PreflightEvidence = MaterialManifest & { input_text?: string; episode_uuids?: string[] };
+
+function reject(message: string, issues: MaterialIssue[]): never {
+  throw new RSIError('invalid_argument', message, undefined, issues);
+}
+
+export function checkCount(count: number) {
+  if (count > 1000) reject('material bundle may contain at most 1000 attachments',
+    [{ reason: 'too_many_files', actual: count, limit: 1000 }]);
+}
+
+function inspect(input: MaterialManifest, config: LocalConfig, textSize?: number) {
+  checkCount((input.files?.length ?? 0) + Number(textSize !== undefined));
+  const manifest = ManifestSchema.parse(input);
+  const targets = manifest.files.flatMap((f) => f.verify_json_as ? [f.verify_json_as] : []);
+  if (new Set(targets).size !== targets.length) fail('invalid_argument', 'duplicate verify_json_as output path');
+  const issues: MaterialIssue[] = [];
+  let total = 0;
+  const count = (size: number, limit: number, name: string, role: string, index: number) => {
+    total += size;
+    if (size > limit) issues.push({ reason: 'file_too_large', name, role, index, actual: size, limit });
+  };
+  const refs = [
+    ...(manifest.context_path == null ? [] : [{
+      path: manifest.context_path, role: 'context' as const, description: 'Complete host context',
+    }]),
+    ...manifest.files,
+  ];
+  if (!refs.length && textSize === undefined) fail('invalid_argument', 'material needs a context or files');
+  const files = refs.map((ref, index) => {
+    let path: string;
+    let info: Stats;
+    try {
+      path = realpathSync(ref.path);
+      info = statSync(path);
+    } catch (error) {
+      if (!['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? ''))
+        throw error;
+      return reject('material is unavailable',
+        [{ reason: 'file_unavailable', name: basename(ref.path), role: ref.role, index }]);
     }
-  } finally {
-    closeSync(fd);
-  }
-  return { sha256: hash.digest('hex'), size };
+    if (!info.isFile()) reject('material must be a regular file',
+      [{ reason: 'not_regular_file', name: basename(path), role: ref.role, index }]);
+    if (ref.role !== 'context') {
+      const hostInput = ref.role === 'input' || ref.role === 'artifact';
+      count(info.size, hostInput ? HOST_FILE_LIMIT : config.max_file_bytes,
+        basename(path), ref.role, index);
+    }
+    return { ref, path, info };
+  });
+  if (textSize !== undefined)
+    count(textSize, config.max_file_bytes, TASK_INPUT_FILENAME, 'input', refs.length);
+  if (total > config.max_bundle_bytes)
+    issues.push({ reason: 'bundle_too_large', actual: total, limit: config.max_bundle_bytes });
+  const summary = {
+    attachment_count: manifest.files.length + Number(textSize !== undefined),
+    attachment_bytes: total,
+    context_bytes: manifest.context_path == null ? 0 : files[0].info.size,
+    issues,
+  };
+  return { manifest, files, summary };
+}
+
+export function preflightMaterials({ input_text, episode_uuids, ...manifest }: PreflightEvidence, config: LocalConfig) {
+  EpisodeUUIDsSchema.optional().parse(episode_uuids);
+  const text = TaskInputTextSchema.optional().parse(input_text);
+  return inspect(manifest, config, text === undefined ? undefined : Buffer.byteLength(text)).summary;
+}
+
+// Bind the bytes to the file checked at preflight. Never copy more than the checked size.
+function copySnapshot(path: string, target: string, info: Stats) {
+  const changed = () => reject('material changed while taking snapshot',
+    [{ reason: 'file_changed', name: basename(path) }]);
+  const check = (actual: Stats) => {
+    if (actual.dev !== info.dev || actual.ino !== info.ino || actual.size !== info.size ||
+        actual.mtimeMs !== info.mtimeMs || actual.ctimeMs !== info.ctimeMs) changed();
+  };
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const fd = openSync(path, 'r');
+  try {
+    check(fstatSync(fd));
+    const out = openSync(target, 'wx', 0o400);
+    try {
+      let size = 0;
+      for (let n; (n = readSync(fd, buffer)) > 0;) {
+        size += n;
+        if (size > info.size) changed();
+        hash.update(buffer.subarray(0, n));
+        for (let offset = 0; offset < n;) {
+          const written = writeSync(out, buffer, offset, n - offset);
+          if (!written) throw new Error('incomplete material snapshot');
+          offset += written;
+        }
+      }
+      if (size !== info.size) changed();
+      check(fstatSync(fd));
+      check(statSync(path));
+      return { sha256: hash.digest('hex'), size };
+    } finally { closeSync(out); }
+  } finally { closeSync(fd); }
 }
 
 export function authorizedTestFiles(
@@ -144,81 +239,45 @@ export function snapshot(
   config: LocalConfig,
   inputText?: Uint8Array,
 ) {
-  const manifest = ManifestSchema.parse(input);
-  const targets = manifest.files.flatMap((f) => f.verify_json_as ? [f.verify_json_as] : []);
-  if (new Set(targets).size !== targets.length) fail('invalid_argument', 'duplicate verify_json_as output path');
-  if (inputText && manifest.files.length === 1000)
-    fail('invalid_argument', 'material bundle may contain at most 1000 attachments');
+  const { manifest, files: refs, summary } = inspect(input, config, inputText?.length);
+  if (summary.issues.length) reject(summary.issues[0].reason === 'file_too_large'
+    ? `material file exceeds ${summary.issues[0].limit} bytes: ${summary.issues[0].name}` : 'material bundle exceeds size limit',
+    summary.issues);
   const id = uid('material');
   const directory = join(root, 'materials', id);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const refs = [
-    ...(manifest.context_path == null ? [] : [{
-      path: manifest.context_path,
-      role: 'context' as const,
-      description: 'Complete host context',
-    }]),
-    ...manifest.files,
-  ];
-  if (!refs.length && !inputText)
-    fail('invalid_argument', 'material needs a context or files');
   const files: EvidenceFile[] = [];
-  let total = 0;
-  const writeAttachment = (file: Omit<EvidenceFile, 'sha256' | 'size'>, data: Uint8Array) => {
-    total += data.length;
-    if (data.length > config.max_file_bytes || total > config.max_bundle_bytes)
-      fail('invalid_argument', 'material bundle exceeds size limit');
-    writeFileSync(file.snapshot, data, { mode: 0o400 });
-    chmodSync(file.snapshot, 0o400);
-    files.push({ ...file, sha256: digest(data), size: data.length });
-  };
   try {
-    for (const [index, ref] of refs.entries()) {
-      const path = realpathSync(ref.path);
-      const info = statSync(path);
-      if (!info.isFile()) fail('invalid_argument', 'material must be a regular file');
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    for (const [index, { ref, path, info }] of refs.entries()) {
       const target = join(directory, String(index) + extname(path).toLowerCase());
-      const file = { ...ref, path, snapshot: target, locator: `${id}/${index}` };
-      if (ref.role === 'context') {
-        copyFileSync(path, target);
-        chmodSync(target, 0o400);
-        files.push({ ...file, ...measureFile(target) });
-        continue;
-      }
-      if (info.size > config.max_file_bytes)
-        fail(
-          'invalid_argument',
-          'material must be a regular file within max_file_bytes',
-        );
-      const bytes = readFileSync(path);
-      if (ref.verify_json_as) {
+      files.push({ ...ref, path, snapshot: target, locator: `${id}/${index}`,
+        ...copySnapshot(path, target, info) });
+      if (ref.role === 'artifact' && ref.verify_json_as) {
+        const bytes = readFileSync(target);
         try {
           verifiedJson(bytes);
         } catch {
           fail('invalid_argument', 'Expected valid UTF-8 JSON with unique keys');
         }
       }
-      writeAttachment(file, bytes);
     }
     if (inputText) {
       const path = join(directory, TASK_INPUT_FILENAME);
-      writeAttachment({
-        path,
-        snapshot: path,
-        locator: `${id}/${refs.length}`,
-        role: 'input',
-        description: 'Current user request',
-      }, inputText);
+      writeFileSync(path, inputText, { mode: 0o400, flag: 'wx' });
+      files.push({ path, snapshot: path, locator: `${id}/${refs.length}`, role: 'input',
+        description: 'Current user request', size: inputText.length, sha256: digest(inputText) });
     }
     return {
       id,
       manifest,
       files,
       status: 'ready' as const,
-      name: refs.length ? basename(refs[0].path) : TASK_INPUT_FILENAME,
+      name: refs.length ? basename(refs[0].ref.path) : TASK_INPUT_FILENAME,
     };
   } catch (error) {
     rmSync(directory, { recursive: true, force: true });
+    if ((error as NodeJS.ErrnoException).code === 'ENOSPC')
+      throw new RSIError('storage_full', 'insufficient space for material snapshot', undefined, [{ reason: 'storage_full' }]);
     throw error;
   }
 }

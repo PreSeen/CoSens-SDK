@@ -1,6 +1,6 @@
 # CoSens RSI SDK 接口文档
 
-云端模式默认启用，本地模式使用 SQLite schema v10。`recipe_get()` 返回 Recipe 文件的 `storage_path`。TS 从 `cosens-sdk/rsi` 导入，Python 从 `cosens.rsi` 导入。
+云端模式默认启用，本地模式使用 SQLite schema v10。`recipe_get()` 返回 Recipe 文件的 `storage_path`。TS 从 `cosens/rsi` 导入，Python 从 `cosens.rsi` 导入。
 
 ```text
 Agent 启动 → recover()
@@ -164,6 +164,16 @@ run = client.execution_create(
 `execution_append_evidence()` 的 `evidence` 使用相同的 `files`、`path` 和 `role` 规则，角色限于 `input`、`artifact`、`reference`、`feedback`。追加时 `context_path` 选填：上下文有变化时传入改写后的完整上下文；未变化时省略。传入的上下文与该 Execution 最近一次保存的上下文逐字节相同时，SDK 不再重复保存。`context_path` 和 `files` 至少提供一项。`task_restart()` 的 `evidence` 遵循同样规则。分析只读取最近一次保存的上下文。
 
 本地完整文本上下文随 `context_path` 创建快照，无固定单文件或批次大小上限。Agent 通过 `read_evidence(locator, offset?, limit?, query?)` 读取，每页最多 8192 字符。按 `next_offset` 继续读取，或用 `query` 从指定位置查找下一处精确匹配。在较长的工具调用历史中，旧页的正文会从发给模型的请求中移除，原始快照和读取轨迹可供追查。普通附件以及云端上传仍适用各自的大小限制。
+
+### 本地材料预检
+
+本地创建任务和追加材料时，`input` 和 `artifact` 每个文件最多 20 MiB（20,971,520 字节），无需配置。其他附件、单独输入的 `input_text` 和脚本输出仍各限 4 MiB。每批附件合计最多 32 MiB、1,000 项，context 另计。
+
+预检可沿用创建请求的 `episode_uuids` 和 `verify_json_as`，来源 ID 不计入附件大小。同一批不能重复声明同一输出路径。预检只读取文件元数据，提交时才在流式复制后的快照上解析参考 JSON。
+
+调用 `client.preflight_materials({"context_path": context_path, "files": files})` 可在提交前获取 `attachment_count`、`attachment_bytes`、`context_bytes` 和 `issues`。预检只读取文件元数据。更新 Recipe 时把已解析的基础版本以 `recipe` 角色放入预检清单一次。单独的 `input_text` 作为同名字段传入，按 UTF-8 字节计量。
+
+文件索引从 0 开始，有 context 时其索引为 0。数量超限或文件不可用会抛出 `MaterialError`。提交时重新检查，大小超限也会抛出该异常。可读取 `exc.issues` 显示具体限制。云端按编码后的 JSON 检查 10 MiB 上限，HTTP 422 返回的材料详情也会附在异常的 `issues` 字段上。
 
 ### Recipe 文件格式
 
@@ -393,7 +403,7 @@ execution = client.execution_get(retry["execution_id"])
 受理不等于处理完成：`files` 里的条目可能是 `status="failed"`，只有 `recall_ready` 为 `true` 才确认可检索。`wait_seconds` 的服务端上限是 3600，但网关按自己的时限结束请求（默认网关最长 60 秒，含受理文件的时间），被结束的请求拿不到响应和 `batch_id`，而文件可能已经受理。经网关请用 0，确需等待时只设较短的值。结果用返回的 `batch_id` 查询：`getDocumentBatch` / `get_document_batch` 返回批次 `status` 和逐文件状态。请求被结束而拿不到响应时，用同一个 API Key 和 Virtual User 重新提交原请求：`file_ids`、`scope`、`mode`、`distill` 等参数保持不变，只把 `wait_seconds` 改为 0；目标范围和处理参数相同、内容完全相同的文件复用已有文档。
 
 ```ts
-import { uploadFile, documentUpload, getDocumentBatch } from 'cosens-sdk/memory';
+import { uploadFile, documentUpload, getDocumentBatch } from 'cosens/memory';
 
 const { file_id } = await uploadFile({ path: './report.pdf' });
 const batch = await documentUpload({ fileIds: [file_id] });
@@ -409,7 +419,7 @@ status = await get_document_batch(batch["batch_id"])
 ```
 
 ```ts
-import { memoryRecall } from 'cosens-sdk/memory';
+import { memoryRecall } from 'cosens/memory';
 
 const { items } = await memoryRecall({ query: taskIntent });
 ```

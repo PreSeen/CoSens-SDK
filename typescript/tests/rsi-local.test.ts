@@ -799,7 +799,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
     });
     const script = `
       import assert from 'node:assert/strict';
-      import { RSIClient } from 'cosens-sdk/rsi';
+      import { RSIClient } from 'cosens/rsi';
       const [data_dir, evidenceText, key, configText] = process.argv.slice(1);
       const { model, base_url } = JSON.parse(configText).model;
       const client = new RSIClient({
@@ -1048,7 +1048,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
       const recoverFromHook = async (recipeId?: string) => JSON.parse(
         await runHook(
           `
-          import { RSIClient } from 'cosens-sdk/rsi';
+          import { RSIClient } from 'cosens/rsi';
           const client = new RSIClient({ data_dir: process.argv[1], config: null });
           const recipe_id = process.argv[2];
           console.log(JSON.stringify(await (recipe_id ? client.recover({ recipe_id }) : client.recover())));
@@ -1092,7 +1092,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
     }
 
     await t.test('refreshed model credentials resume the same checkpoint and isolate accounts', async () => {
-      const { RSIClient: BuiltClient } = await import('cosens-sdk/rsi');
+      const { RSIClient: BuiltClient } = await import('cosens/rsi');
       const data_dir = join(directory, 'refresh-token');
       const expiredOptions = {
         data_dir, model_id: 'fixture-expired-model', base_url: client.config.model.base_url!, api_key: 'fixture-expired',
@@ -1160,7 +1160,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
       };
       const callHook = (request: object) => runHook(
         `
-        import { RSIClient } from 'cosens-sdk/rsi';
+        import { RSIClient } from 'cosens/rsi';
         const [data_dir, payload] = process.argv.slice(-2);
         const { options, create, answer } = JSON.parse(payload);
         const client = new RSIClient({ data_dir, ...options });
@@ -1228,7 +1228,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
     });
 
     await t.test('recover with a retry key resumes a timed-out explicit retest of the same candidate', async () => {
-      const { RSIClient: BuiltClient } = await import('cosens-sdk/rsi');
+      const { RSIClient: BuiltClient } = await import('cosens/rsi');
       const data_dir = join(directory, 'retry-timeout');
       const settings = {
         data_dir,

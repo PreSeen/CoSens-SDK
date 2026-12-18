@@ -95,11 +95,11 @@ class LocalConfig(Contract):
 
     @model_validator(mode="before")
     @classmethod
-    def discard_legacy_runner_settings(cls, value):
+    def discard_legacy_settings(cls, value):
         if isinstance(value, dict):
             return {
                 key: item for key, item in value.items()
-                if key not in {"test_python_image", "test_script_mode"}
+                if key not in {"test_python_image", "test_script_mode", "max_input_file_bytes"}
             }
         return value
 

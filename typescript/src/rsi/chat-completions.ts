@@ -10,12 +10,12 @@ function userAgent(): string {
       name?: string;
       version?: string;
     };
-    if (pkg.name === 'cosens-sdk' && pkg.version)
-      return `cosens-sdk-typescript/${pkg.version}`;
+    if (pkg.name === 'cosens' && pkg.version)
+      return `cosens-typescript/${pkg.version}`;
   } catch {
     // Bundled without package.json.
   }
-  return 'cosens-sdk-typescript/source';
+  return 'cosens-typescript/source';
 }
 
 export const USER_AGENT = userAgent();

@@ -2,12 +2,23 @@
 import { z } from 'zod';
 import type { UpstreamModelError } from './model-error.js';
 
+export interface MaterialIssue {
+  reason: 'file_too_large' | 'bundle_too_large' | 'too_many_files' | 'file_changed'
+    | 'not_regular_file' | 'storage_full' | 'file_unavailable' | 'request_too_large';
+  name?: string;
+  role?: string;
+  index?: number;
+  actual?: number;
+  limit?: number;
+}
+
 export class RSIError extends Error {
   constructor(
     public readonly code: string,
     message: string,
     /** HTTP status of a cloud service error; undefined for local errors. */
     public readonly status?: number,
+    public readonly issues?: MaterialIssue[],
   ) {
     super(message);
     this.name = 'RSIError';
@@ -81,9 +92,8 @@ export const LocalConfigSchema = z.strictObject({
 export type LocalConfig = z.output<typeof LocalConfigSchema>;
 export type LocalConfigInput = z.input<typeof LocalConfigSchema>;
 export function parseStoredLocalConfig(value: unknown): LocalConfig {
-  if (value && typeof value === 'object' &&
-    ('test_script_mode' in value || 'test_python_image' in value)) {
-    const { test_script_mode: _mode, test_python_image: _image, ...current } =
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const { test_script_mode: _mode, test_python_image: _image, max_input_file_bytes: _limit, ...current } =
       value as Record<string, unknown>;
     return LocalConfigSchema.parse(current);
   }

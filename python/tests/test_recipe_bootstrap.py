@@ -1,7 +1,9 @@
 import hashlib
 import io
 import json
+import os
 import random
+import sys
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -386,14 +388,42 @@ def test_a_path_the_device_cannot_hold_is_refused_and_nothing_is_created(tmp_pat
     assert not [item for item in client.data_dir.rglob("*") if item.name.startswith(("recipe-bootstrap-", VERSION))]
 
 
+def _long_resource(size):
+    parts = []
+    while size > 255:
+        length = min(255, size - 2)
+        parts.append("c" * length)
+        size -= length + 1
+    return "/".join([*parts, "d" * size])
+
+
+def _install_budget(root):
+    if sys.platform != "darwin":
+        return 1024
+    directory = root / "recipes" / RECIPE / VERSION
+    return 1023 - len(os.fsencode(directory)) - 1
+
+
 def test_the_longest_paths_allowed_install(tmp_path, monkeypatch):
-    files = {"RECIPE.md": ENTRY, "a" * 255: b"1", "\u00e9" * 127: b"2", "/".join("b" * 32): b"3",
-             "/".join(["c" * 255] * 3 + ["d" * 254, "e"])[:1024]: b"4"}
     client, request, _ = _setup(tmp_path, monkeypatch)
+    files = {"RECIPE.md": ENTRY, "a" * 255: b"1", "é" * 127: b"2", "/".join("b" * 32): b"3",
+             _long_resource(_install_budget(client.data_dir)): b"4"}
     _cloud(monkeypatch, _zip(files))
     client.execution_create(**request)
     recipe = client.recipe_get(RECIPE, version=VERSION)
     assert _installed(client.data_dir / recipe["storage_path"] / VERSION) == files
+
+
+def test_archive_limit_and_device_overflow_are_distinct(tmp_path, monkeypatch):
+    longest = _long_resource(1024)
+    assert longest in read_published_recipe(_zip({"RECIPE.md": ENTRY, longest: b"x"}))
+    client, request, _ = _setup(tmp_path, monkeypatch)
+    overflow = _long_resource(_install_budget(client.data_dir) + 1)
+    _cloud(monkeypatch, _zip({"RECIPE.md": ENTRY, overflow: b"x"}))
+    with pytest.raises(ValueError, match="path is too long"):
+        client.execution_create(**request)
+    assert client.execution_list() == [] and client.recipe_list() == []
+    assert not [item for item in client.data_dir.rglob("*") if item.name.startswith(("recipe-bootstrap-", VERSION))]
 
 
 def test_bootstrap_installs_a_stored_package_just_under_the_zip_limit(tmp_path, monkeypatch):

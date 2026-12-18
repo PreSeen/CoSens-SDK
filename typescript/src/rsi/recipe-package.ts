@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, writeFileSync, type Stats } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { constants, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync, type Stats } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { deflateSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { isMap, parseDocument } from 'yaml';
@@ -537,6 +537,19 @@ export function describeRecipeResources(files: Map<string, Uint8Array>): Resourc
     });
 }
 
+/** Darwin's PATH_MAX includes the absolute destination prefix and the terminating NUL. */
+export function checkInstallPaths(directory: string, names: Iterable<string>): void {
+  if (process.platform !== 'darwin') return;
+  const prefix = resolve(directory);
+  // The version directory may not exist yet. Account for aliases such as /tmp.
+  const physical = join(realpathSync(dirname(prefix)), basename(prefix));
+  const budget = 1024 - Math.max(Buffer.byteLength(prefix), Buffer.byteLength(physical)) - 2; // separator and NUL
+  for (const name of names) {
+    if (Buffer.byteLength(name) > budget)
+      invalid('Recipe installation path is too long. Shorten data_dir or the paths in the Recipe ZIP.');
+  }
+}
+
 function packageTarget(directory: string, name: string, create: boolean): string {
   if (!lstatSync(directory).isDirectory()) invalid('Recipe package destination must be a regular directory');
   const components = name.split('/');
@@ -556,6 +569,7 @@ export function stageRecipePackageFiles(directory: string, files: Map<string, Ui
   const paths = new PackagePaths();
   for (const name of files.keys()) paths.add(name, false);
   paths.checkConflicts();
+  checkInstallPaths(directory, files.keys());
   for (const [name, bytes] of files) {
     const target = packageTarget(directory, name, true);
     if (!lstatSync(target, { throwIfNoEntry: false })) {

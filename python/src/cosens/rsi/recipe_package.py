@@ -7,6 +7,7 @@ import io
 import json
 import os
 import stat
+import sys
 import unicodedata
 import zlib
 from pathlib import Path
@@ -325,9 +326,20 @@ def describe_recipe_resources(files: dict[str, bytes]) -> list[dict]:
     return resources
 
 
+def check_install_paths(directory: Path, files: dict[str, bytes]) -> None:
+    """Keep the archive path limit separate from the device's absolute path budget."""
+    if sys.platform != "darwin":
+        return
+    prefix = max(len(os.fsencode(directory.absolute())), len(os.fsencode(directory.resolve())))
+    budget = os.pathconf("/", "PC_PATH_MAX") - prefix - 2  # separator and terminating NUL
+    if any(len(os.fsencode(name)) > budget for name in files):
+        raise ValueError("Recipe installation path is too long. Shorten data_dir or the paths in the Recipe ZIP.")
+
+
 def stage_recipe_package_files(directory: Path, files: dict[str, bytes]) -> None:
     if not files:
         return
+    check_install_paths(directory, files)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not stat.S_ISDIR(directory.lstat().st_mode):
         raise ValueError("Recipe package destination must be a regular directory")

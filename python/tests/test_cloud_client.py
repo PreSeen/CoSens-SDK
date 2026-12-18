@@ -250,11 +250,13 @@ def test_uploads_over_the_gateway_limit_fail_before_sending(tmp_path):
     (tmp_path / "big.bin").write_bytes(b"\xff" * (8 * 1024 * 1024))
     transport, seen = recording()
     client = CloudRSIClient(api_key="k", transport=transport)
-    with pytest.raises(ValueError, match="10 MiB"):
+    with pytest.raises(ValueError, match="10 MiB") as exc:
         client.execution_create(
             evidence={"context_path": str(tmp_path / "context.txt"), "files": [{"path": str(tmp_path / "big.bin"), "role": "input"}]},
             idempotency_key="k1",
         )
+    assert exc.value.issues[0]["reason"] == "request_too_large"
+    assert exc.value.issues[0]["actual"] > exc.value.issues[0]["limit"]
     assert seen == []
 
 
@@ -511,3 +513,16 @@ def test_cloud_forwards_verified_json_artifact(tmp_path):
     ]}, idempotency_key="json")
     file, = seen[0]["body"]["files"]
     assert file["verify_json_as"] == "report.json" and file["role"] == "artifact"
+
+
+def test_cloud_material_diagnostics_survive_transport():
+    issues = [{"reason": "file_too_large", "name": "pic.png", "actual": 9, "limit": 8}]
+    transport, _ = recording({
+        ("GET", "/api/rsi/executions/rejected"): (422, {"error": {
+            "code": "invalid_request", "message": "oversize", "issues": issues,
+        }}),
+    })
+    client = CloudRSIClient(api_key="k", transport=transport)
+    with pytest.raises(ValueError) as exc:
+        client.execution_get("rejected")
+    assert exc.value.status == 422 and exc.value.issues == issues

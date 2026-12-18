@@ -1,12 +1,31 @@
 # Changelog
 
-Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
+Python (`cosens-sdk` on PyPI) and TypeScript (`cosens` on npm) are versioned separately.
 
 ## Unreleased
 
 - Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare up to two changed rules against the full Recipe. A passing incumbent at the score ceiling skips rule trials.
 - Hosts can set `verify_json_as` on a confirmed JSON artifact to require an exact structured match during replay.
 - Learning requires Memory's batch endpoint. Activation records pending feedback so a retry can deliver the same events without another model run or publication.
+
+## Python 0.11.6 and TypeScript 0.10.8
+
+### Breaking
+
+- Local RSI now accepts up to 20 MiB per `input` or `artifact` file. Remove `config.max_input_file_bytes` from client options. Existing tasks ignore the retired setting. The 32 MiB batch budget and cloud limits are unchanged.
+
+## TypeScript 0.10.7
+
+- Publish the TypeScript SDK as `cosens`. Update imports to `cosens/rsi` and `cosens/memory`.
+
+## Python 0.11.5 and TypeScript 0.10.6
+
+- On macOS the local Recipe installer checks the full UTF-8 paths in both staging and the final version directory. Paths that exceed the device limit now report how to shorten them before a version is installed. The ZIP path limit stays at 1,024 bytes on all platforms.
+
+## Python 0.11.4 and TypeScript 0.10.5
+
+- Local RSI clients accept `config.max_input_file_bytes` for input and artifact files. The default is 4 MiB and the maximum is 20 MiB. The 32 MiB attachment budget and test output limits stay unchanged.
+- `preflight_materials` reports attachment counts, byte totals and size issues without creating work. Snapshot creation verifies and copies files in chunks. Cloud errors retain material diagnostics when supplied by the service.
 
 ## Python 0.11.3
 

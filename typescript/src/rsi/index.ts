@@ -21,8 +21,10 @@ export type {
 } from './public-client.js';
 export type { Task, TaskArtifact, TaskClarification, TaskQuestion, TaskSummary } from './task.js';
 export { RSIError } from './models.js';
+export type { PreflightEvidence } from './materials.js';
 export type {
   EvidenceFile,
+  MaterialIssue,
   ExecutionResult,
   LocalConfig,
   Question,

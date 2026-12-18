@@ -3,15 +3,15 @@
 Use Node.js 22.12 or later. Install the SDK from npm in your Agent project.
 
 ```sh
-npm install cosens-sdk
+npm install cosens
 ```
 
-The package is an ES module. CommonJS code can load it with `require('cosens-sdk/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens-sdk` (everything), `cosens-sdk/rsi` and `cosens-sdk/memory`.
+The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
-import { RSIClient } from 'cosens-sdk/rsi';
+import { RSIClient } from 'cosens/rsi';
 
 const cloud = new RSIClient({ mode: 'cloud', region: 'CN' });
 const run = await cloud.execution_create({
@@ -20,7 +20,7 @@ const run = await cloud.execution_create({
 });
 ```
 
-All methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `region`, `timeout` in seconds (default 60), and `virtualUserId`. Service errors are `RSIError` with the service's `code` and the HTTP `status`.
+Execution methods are async in both modes. `new RSIClient({ mode: 'cloud', ... })` takes `api_key`, `region`, `timeout` in seconds (default 60), and `virtualUserId`. Service errors are `RSIError` with the service's `code` and the HTTP `status`.
 
 Use `region: 'CN'` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region: 'US'` for `https://rsi.cosens.ai/api/rsi`, `region: 'CN-dev'` for `https://friday-memeory-dev.rosettalab.top/api/rsi`, or `region: 'US-dev'` for `https://rsi-dev.cosens.ai/api/rsi`. If you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway URL or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1` or `/v1`.
 
@@ -29,7 +29,7 @@ To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the 
 For Recipe uploads and downloads of missing published Recipes, local clients select the gateway from `config.rsi_base_url`, the top-level `region` (`CN`, `CN-dev`, `US`, or `US-dev`), or `COSENS_RSI_BASE_URL`, in that order. Use `config.headers` for gateway authentication. Reading a cached Recipe stays local. Learning from it requires Memory access. Use `recipe_reference.recipe_version_id` to pin the baseline of an update. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
 
 ```ts
-import { RSIClient } from 'cosens-sdk/rsi';
+import { RSIClient } from 'cosens/rsi';
 
 const rsi = new RSIClient({
   data_dir: './rsi-data',
@@ -81,6 +81,16 @@ const run = await rsi.execution_create({
 
 On SDK 0.10.1, save the user request to a separate UTF-8 file and submit it in `evidence.files` with `role: 'input'` when creating the Execution.
 
+### Local evidence limits
+
+Local `input` and `artifact` files each have a fixed 20 MiB limit (20,971,520 bytes) on creation and append. Other attachments, UTF-8 `input_text` and script output keep their 4 MiB limit. Each batch allows 1,000 attachments totaling 32 MiB. The local context is counted separately.
+
+Use the synchronous `rsi.preflight_materials({ context_path, files })` before queuing work. Include the resolved base Recipe once with role `recipe` when applicable, and supply any `input_text` separately. Preflight accepts the same `episode_uuids` and `verify_json_as` as creation. It rejects duplicate verification paths and reads only file metadata. The SDK parses each JSON reference from its frozen copy at submission.
+
+The report contains `attachment_count`, `attachment_bytes`, `context_bytes` and `issues`. Sizes are in bytes. File indices start at zero and include the context first when present. An invalid count or unavailable path throws. Creation checks again and rejects oversized snapshots with `RSIError.code === 'invalid_argument'` and `issues`. Retry an accepted submission with its original idempotency key. Use a fresh key after replacing materials.
+
+Cloud requests keep the 10 MiB encoded JSON limit. A service limit rejection can include `issues` on the thrown HTTP 422 error.
+
 Pass just `data_dir` for read-only clients. After rotating the model key, create a Client with the same data directory and `config.credential_scope` and the new `api_key`. `recover()` resumes that account's unfinished work with the new Client settings. Use `recover({ recipe_id: recipeId })` to recover only executions for that SDK Recipe. Close each client with `close()` when done. The worker uses LangGraph for recovery and sends direct model API requests from its nodes.
 
 To restart a local task, call `task_restart(taskId, { idempotency_key: requestId, evidence })`. Omit `evidence` to run with the existing materials. The task keeps its card ID and starts a new Execution. Reuse the key when resending the same restart request.
@@ -93,7 +103,7 @@ Task publication includes the Rubrics used to evaluate that version, when availa
 
 Use `await rsi.rubrics_get(recipeId, recipeVersionId)` in local or cloud mode to read the Rubrics used by a specific Recipe version. The response includes `id` and `selected_version`. An imported Recipe version without associated Rubrics returns `not_found`.
 
-Use `memoryExperienceSearch({ query: 'order', limit: 8 })` from `cosens-sdk/memory` to retrieve ordinary experiences and records with structured `pattern` metadata. `memoryExperienceUpsert({ experienceId, situation, action, result, pattern })` accepts an optional `ExperiencePatternEvent` with an idempotent event ID and expected revision. Reuse an event ID only with the same payload. Omit `pattern` for ordinary experiences. A matching ordinary experience can gain a pattern under the same ID if its situation and action stay unchanged. Use `memoryExperienceBatch({ items, validateOnly })` to validate or commit one to six pattern events together. Set `validateOnly: true` to validate without writing. The default is `false`. Each item takes `experience_id`, `situation`, `action`, `pattern` and an optional `result`. The response contains one receipt per item in request order.
+Use `memoryExperienceSearch({ query: 'order', limit: 8 })` from `cosens/memory` to retrieve ordinary experiences and records with structured `pattern` metadata. `memoryExperienceUpsert({ experienceId, situation, action, result, pattern })` accepts an optional `ExperiencePatternEvent` with an idempotent event ID and expected revision. Reuse an event ID only with the same payload. Omit `pattern` for ordinary experiences. A matching ordinary experience can gain a pattern under the same ID if its situation and action stay unchanged. Use `memoryExperienceBatch({ items, validateOnly })` to validate or commit one to six pattern events together. Set `validateOnly: true` to validate without writing. The default is `false`. Each item takes `experience_id`, `situation`, `action`, `pattern` and an optional `result`. The response contains one receipt per item in request order.
 
 When a verified procedure matches and fits the remaining token budget, `memoryRecall` returns it in the optional `experiences` array. Use the original `items` for source text. A procedure can cite episode and entity IDs and the Recipe versions it guided.
 

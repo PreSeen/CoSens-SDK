@@ -2,32 +2,133 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 import zipfile
 from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .models import TASK_INPUT_FILENAME, MaterialManifest
+from pydantic import TypeAdapter
+
+from .models import TASK_INPUT_FILENAME, EpisodeUUIDs, MaterialManifest, validate_task_input_text
 from .store import uid
+
+HOST_FILE_LIMIT = 20 * 1024 * 1024
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _copy_context(source, target):
+class MaterialError(ValueError):
+    """Stable material diagnostics without absolute paths or payloads."""
+
+    def __init__(self, message, issues):
+        super().__init__(message)
+        self.issues = issues
+
+
+def check_count(count):
+    if count > 1000:
+        raise MaterialError("material bundle may contain at most 1000 attachments", [
+            {"reason": "too_many_files", "actual": count, "limit": 1000}
+        ])
+
+
+def _inspect(manifest, config, text_size):
+    if isinstance(manifest, dict) and isinstance(manifest.get("files"), list):
+        check_count(len(manifest["files"]) + (text_size is not None))
+    manifest = MaterialManifest.model_validate(manifest)
+    targets = [f.verify_json_as for f in manifest.files if f.verify_json_as]
+    if len(set(targets)) != len(targets):
+        raise ValueError("duplicate verify_json_as output path")
+    count = len(manifest.files) + (text_size is not None)
+    check_count(count)
+    refs = []
+    if manifest.context_path is not None:
+        refs.append({"path": manifest.context_path, "role": "context", "description": "Complete host context"})
+    refs.extend(f.model_dump(exclude_none=True) for f in manifest.files)
+    if not refs and text_size is None:
+        raise ValueError("material needs a context or files")
+    issues, sources = [], []
+    total = context_bytes = 0
+
+    def account(index, name, role, size, limit):
+        nonlocal total
+        total += size
+        if size > limit:
+            issues.append({"reason": "file_too_large", "index": index, "name": name,
+                           "role": role, "actual": size, "limit": limit})
+
+    for index, ref in enumerate(refs):
+        role = ref["role"]
+        try:
+            source = Path(ref["path"]).expanduser().resolve(strict=True)
+            info = source.stat()
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            raise MaterialError("material is unavailable", [
+                {"reason": "file_unavailable", "index": index, "name": Path(ref["path"]).name, "role": role}
+            ]) from None
+        if not stat.S_ISREG(info.st_mode):
+            raise MaterialError("material paths must be regular files", [
+                {"reason": "not_regular_file", "index": index, "name": source.name, "role": role}
+            ])
+        if role == "context":
+            context_bytes = info.st_size
+        else:
+            limit = HOST_FILE_LIMIT if role in ("input", "artifact") else config.max_file_bytes
+            account(index, source.name, role, info.st_size, limit)
+        sources.append((ref, source, info))
+    if text_size is not None:
+        account(len(refs), TASK_INPUT_FILENAME, "input", text_size, config.max_file_bytes)
+    if total > config.max_bundle_bytes:
+        issues.append({"reason": "bundle_too_large", "actual": total, "limit": config.max_bundle_bytes})
+    return manifest, sources, {"attachment_count": count, "attachment_bytes": total,
+                               "context_bytes": context_bytes, "issues": issues}
+
+
+def preflight_materials(evidence, config):
+    manifest = dict(evidence)
+    if "episode_uuids" in manifest:
+        TypeAdapter(EpisodeUUIDs).validate_python(manifest.pop("episode_uuids"))
+    text_size = None
+    if "input_text" in manifest:
+        text_size = len(validate_task_input_text(manifest.pop("input_text")).encode("utf-8"))
+    return _inspect(manifest, config, text_size)[2]
+
+
+def _copy_checked(source, target, expected):
+    def changed():
+        raise MaterialError("material changed while taking snapshot",
+                            [{"reason": "file_changed", "name": source.name}])
+
+    def check(info):
+        if not os.path.samestat(expected, info) or (
+            expected.st_size, expected.st_mtime_ns, expected.st_ctime_ns
+        ) != (info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+            changed()
+
     hash_ = hashlib.sha256()
     size = 0
-    with source.open("rb") as stream, target.open("wb") as output:
+    with source.open("rb") as stream, target.open("xb") as output:
+        check(os.fstat(stream.fileno()))
         for data in iter(lambda: stream.read(64 * 1024), b""):
+            size += len(data)
+            if size > expected.st_size:
+                changed()
             output.write(data)
             hash_.update(data)
-            size += len(data)
+        if size != expected.st_size:
+            changed()
+        check(os.fstat(stream.fileno()))
+        check(source.stat())
+    target.chmod(0o400)
     return {"sha256": hash_.hexdigest(), "size": size}
 
 
@@ -107,79 +208,46 @@ def json_checks(files, artifacts):
 
 
 def snapshot(root, manifest, config, *, input_bytes=None):
-    manifest = MaterialManifest.model_validate(manifest)
-    targets = [f.verify_json_as for f in manifest.files if f.verify_json_as]
-    if len(set(targets)) != len(targets):
-        raise ValueError("duplicate verify_json_as output path")
-    if input_bytes is not None and len(manifest.files) == 1000:
-        raise ValueError("material bundle may contain at most 1000 attachments")
+    manifest, sources, summary = _inspect(
+        manifest, config, None if input_bytes is None else len(input_bytes)
+    )
+    if summary["issues"]:
+        first = summary["issues"][0]
+        message = (f"material file exceeds {first['limit']} bytes: {first['name']}"
+                   if first["reason"] == "file_too_large" else "material bundle exceeds max_bundle_bytes")
+        raise MaterialError(message, summary["issues"])
     material_id = uid("material")
     directory = Path(root) / "materials" / material_id
-    directory.mkdir(parents=True, mode=0o700)
-    refs = [
-        {
-            "path": manifest.context_path,
-            "role": "context",
-            "description": "Complete host context",
-        }
-    ] if manifest.context_path is not None else []
-    refs.extend(f.model_dump(exclude_none=True) for f in manifest.files)
-    if not refs and input_bytes is None:
-        raise ValueError("material needs a context or files")
-    files, total = [], 0
-
-    def write_attachment(file, data):
-        nonlocal total
-        size = len(data)
-        if size > config.max_file_bytes:
-            raise ValueError(f"material file exceeds max_file_bytes: {Path(file['path']).name}")
-        total += size
-        if total > config.max_bundle_bytes:
-            raise ValueError("material bundle exceeds max_bundle_bytes")
-        target = Path(file["snapshot"])
-        target.write_bytes(data)
-        os.chmod(target, 0o400)
-        files.append({**file, "sha256": digest(data), "size": size})
-
+    files = []
     try:
-        for index, ref in enumerate(refs):
-            source = Path(ref["path"]).expanduser().resolve(strict=True)
-            if not source.is_file():
-                raise ValueError("material paths must be regular files")
+        directory.mkdir(parents=True, mode=0o700)
+        for index, (ref, source, info) in enumerate(sources):
             target = directory / (str(index) + source.suffix.lower())
-            file = {
-                **ref,
-                "path": str(source),
-                "locator": f"{material_id}/{index}",
-                "snapshot": str(target),
-            }
-            if ref["role"] == "context":
-                files.append({**file, **_copy_context(source, target)})
-                os.chmod(target, 0o400)
-                continue
-            with source.open("rb") as stream:
-                data = stream.read(config.max_file_bytes + 1)
+            files.append({**ref, "path": str(source), "locator": f"{material_id}/{index}",
+                          "snapshot": str(target), **_copy_checked(source, target, info)})
             if ref.get("verify_json_as"):
-                verified_json(data)
-            write_attachment(file, data)
+                verified_json(target.read_bytes())
         if input_bytes is not None:
             target = directory / TASK_INPUT_FILENAME
-            write_attachment({
-                "path": str(target),
-                "snapshot": str(target),
-                "locator": f"{material_id}/{len(refs)}",
-                "role": "input",
-                "description": "Current user request",
-            }, input_bytes)
+            target.write_bytes(input_bytes)
+            target.chmod(0o400)
+            files.append({
+                "path": str(target), "snapshot": str(target), "locator": f"{material_id}/{len(sources)}",
+                "role": "input", "description": "Current user request",
+                "sha256": digest(input_bytes), "size": len(input_bytes),
+            })
         return {
             "id": material_id,
             "manifest": manifest.model_dump(),
             "files": files,
             "status": "ready",
-            "name": Path(refs[0]["path"]).name if refs else TASK_INPUT_FILENAME,
+            "name": Path(sources[0][0]["path"]).name if sources else TASK_INPUT_FILENAME,
         }
-    except BaseException:
-        shutil.rmtree(directory)
+    except BaseException as exc:
+        if directory.exists():
+            shutil.rmtree(directory)
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise MaterialError("insufficient space for material snapshot", [{"reason": "storage_full"}]) from exc
         raise
 
 
