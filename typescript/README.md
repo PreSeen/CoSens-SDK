@@ -164,3 +164,5 @@ A handed-off stream belongs to the host: consume it to completion for tool-call 
 
 
 Agent Memory calls use the gateway SDK endpoints: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.
+
+The wrapped client reuses its successful profile response for up to five minutes per credential, region and virtual user. Memory recall and recipe lists are retrieved for each new user input. Memory write/delete performed through this client invalidate the profile cache, including when the write result is uncertain. Changes made through another client or standalone API become visible when the cache expires.

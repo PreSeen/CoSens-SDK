@@ -74,6 +74,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
   const virtualUserId = options.virtualUserId;
   if (virtualUserId !== undefined && (typeof virtualUserId !== 'string' || !virtualUserId || /[\s\x00-\x1f\x7f]/.test(virtualUserId))) throw new TypeError('virtualUserId must be a nonempty header value');
   if (options.resolveDocument !== undefined && (typeof options.resolveDocument !== 'function' || typeof options.fileBaseUrl !== 'string' || !options.fileBaseUrl.trim())) throw new TypeError('resolveDocument requires a callback and an explicit regional fileBaseUrl');
+  let profileScope: ContextScope | undefined;
   const recipeSaved = new Map<string, {recipe: {id:string; text:string; versionId:string}; expires:number} | null>();
   type Handoff = {expires:number; scope:Scope; key:string; ambiguous:boolean; calls:Map<string, {name:string; raw:string; result?:Promise<any>; pending?:boolean}>};
   const handoffs = new Map<string,Handoff>();
@@ -102,6 +103,11 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
     handoffs.set(response.id, entry);
     return true;
   };
+  const invalidateMutation = (name: string, identity: string) => {
+    if (name !== 'cosens_memory_write' && name !== 'cosens_memory_delete') return;
+    if (profileScope?.identity === identity) profileScope.invalidate();
+    for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
+  };
   const handleHandoff = async (responseId:string, call:any) => {
     const entry = handoffs.get(responseId), fn = call?.function ?? call;
     const callId = call?.function ? call.id : call?.call_id;
@@ -115,7 +121,11 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
     captured.pending = true;
     captured.result = Promise.resolve().then(async () => {
       const callScope:Scope & {pendingRecipe?:{id:string; text:string; versionId:string}} = {...entry!.scope};
-      const result = await dispatch(captured.name,args,callScope,entry!.key,undefined,responseId,callId);
+      const identity = createHash('sha256').update([callScope.region,callScope.virtualUserId ?? '',entry!.key].join('\0')).digest('hex');
+      invalidateMutation(captured.name, identity);
+      let result: any;
+      try { result = await dispatch(captured.name,args,callScope,entry!.key,undefined,responseId,callId); }
+      finally { invalidateMutation(captured.name, identity); }
       if (captured.name === 'cosens_recipe_get' && callScope.pendingRecipe) {
         const identity = createHash('sha256').update([callScope.region,callScope.virtualUserId ?? '',entry!.key].join('\0')).digest('hex');
         const recipeEntry = {recipe:callScope.pendingRecipe, expires:Date.now()+300_000};
@@ -168,6 +178,8 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       let learningToolAvailable = scope.learning && (request.tool_choice == null || request.tool_choice === 'auto') && defs.some(d => d.name === 'cosens_execution_create');
       const toolScope: Scope & {readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; pendingRecipeCallId?: string; recipeCallId?: string; readRecipeExpires?: number} = {...scope};
       const identity = createHash('sha256').update([scope.region, scope.virtualUserId ?? '', key].join('\0')).digest('hex');
+      if (profileScope?.identity !== identity) { profileScope?.invalidate(); profileScope = new ContextScope(identity); }
+      const currentProfileScope = profileScope;
       const recipeIds = recipeRequestIds(request);
       const recipeMatches = recipeIds.map(id => recipeSaved.get(identity + '\0' + id));
       const priorRecipe = recipeMatches[0];
@@ -190,14 +202,14 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       const headers: Record<string, string> = { Authorization: `Bearer ${key}`, 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key' };
       if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
       const callerSignal: AbortSignal | undefined = args[1]?.signal;
-      const fetchJson = async (path: string, body: object | undefined, signal: AbortSignal) => {
-        const combinedSignal = callerSignal ? AbortSignal.any([signal, callerSignal]) : signal;
+      const fetchJson = async (path: string, body: object | undefined, signal: AbortSignal, shared = false) => {
+        const combinedSignal = callerSignal && !shared ? AbortSignal.any([signal, callerSignal]) : signal;
         const response = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: combinedSignal });
         if (!response.ok) throw Object.assign(new Error('CoSens request failed'), { status: response.status });
         return response.json();
       };
       const enricher = new ContextEnricher({
-        profile: (_scope, signal) => fetchJson('/api/memory/user/get', { include_private: false }, signal),
+        profile: (_scope, signal) => fetchJson('/api/memory/user/get', { include_private: false }, signal, true),
         recall: (_scope, text, budget, signal) => fetchJson('/api/memory/recall', { query: text, token_budget: budget }, signal),
         recipes: async (_scope, _text, signal) => {
           const rows = await fetchJson('/api/rsi/recipes', undefined, signal);
@@ -239,13 +251,17 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
           onAbort = () => resolve(null);
           if (signal?.aborted) resolve(null); else signal?.addEventListener('abort', onAbort, { once: true });
         });
-        const result = await Promise.race([enricher.enrich({}, { text: query, continuation: false }, new ContextScope(identity)), aborted]);
+        const result = await Promise.race([enricher.enrich({}, { text: query, continuation: false }, currentProfileScope, signal), aborted]);
         if (onAbort) signal?.removeEventListener('abort', onAbort);
         if (!result) { scope.lastDiagnostic = 'CoSens context skipped: request aborted'; return { native: create(args[0], ...args.slice(1)), context: undefined }; }
         if (Object.keys(result.diagnostics).length) scope.lastDiagnostic = 'CoSens context: ' + Object.entries(result.diagnostics).map(([k,v]) => `${k}=${v}`).join(', ');
         if (result.diagnostics.recipes === 'authentication_failed') {
           defs = defs.filter(d => d.name !== 'cosens_recipe_get' && !d.name.startsWith('cosens_execution_'));
           learningToolAvailable = false;
+        }
+        if (result.diagnostics.recall === 'authentication_failed') {
+          for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
+          return {native: create(request, ...args.slice(1)), context: undefined};
         }
         let context = result.externalContext;
         if (result.cataloguePartial && 'recipes' in context) context.catalogue_partial = true;
@@ -296,7 +312,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
             }
             return stream;
           }, async (name, toolArgs, responseId, callId) => {
-            const result = await dispatch(name, toolArgs, toolScope, key, streamSignal, responseId, callId);
+            invalidateMutation(name, identity);
+            let result: any;
+            try { result = await dispatch(name, toolArgs, toolScope, key, streamSignal, responseId, callId); }
+            finally { invalidateMutation(name, identity); }
             if (name === 'cosens_recipe_get' && toolScope.pendingRecipe) toolScope.pendingRecipeCallId = callId;
             return result;
           }, new Set(defs.map(d => d.name)), validate, data => {
@@ -330,7 +349,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
           }
           return result;
         }, async (name, toolArgs, responseId, callId) => {
-          const result = await dispatch(name, toolArgs, toolScope, key, callerSignal, responseId, callId);
+          invalidateMutation(name, identity);
+          let result: any;
+          try { result = await dispatch(name, toolArgs, toolScope, key, callerSignal, responseId, callId); }
+          finally { invalidateMutation(name, identity); }
           if (name === 'cosens_recipe_get' && toolScope.pendingRecipe) toolScope.pendingRecipeCallId = callId;
           return result;
         }, new Set(defs.map(d => d.name)), validate, callerSignal); } catch (error) {

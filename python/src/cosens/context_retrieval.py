@@ -2,13 +2,13 @@
 import asyncio
 import json
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from .turn_boundary import Turn
 
 Service = Callable[..., Awaitable[Any]]
-
 
 @dataclass(eq=False, init=False)
 class ContextScope:
@@ -23,6 +23,14 @@ class ContextScope:
         self._value = None
         self._cached = False
         self._pending = {}
+        self._expires = 0
+        self._revision = 0
+
+    def invalidate(self):
+        with self._lock:
+            self._value, self._cached = None, False
+            self._pending.clear()
+            self._revision += 1
 
     @property
     def identity(self) -> str:
@@ -57,9 +65,14 @@ def _consume(task):
 def _profile(scope, fn):
     loop = asyncio.get_running_loop()
     with scope._lock:
+        if scope._cached and time.monotonic() >= scope._expires:
+            scope._value, scope._cached = None, False
+            scope._pending.clear()
+            scope._revision += 1
         if scope._cached:
+            value = scope._value
             async def cached():
-                return scope._value
+                return value
             return asyncio.create_task(cached()), None
         entry = scope._pending.get(loop)
         if entry is None:
@@ -75,6 +88,7 @@ def _profile(scope, fn):
                         error = done.exception()
                         if current and not scope._cached and error is None and done.result() is not None:
                             scope._value, scope._cached = done.result(), True
+                            scope._expires = time.monotonic() + 300
             task.add_done_callback(finished)
         entry[1] += 1
         return entry[0], (loop, entry)
@@ -119,6 +133,8 @@ class ContextEnricher:
         registration = None
         if self.memory:
             tasks['profile'], registration = _profile(scope, self.profile)
+            with scope._lock:
+                revision = scope._revision
             tasks['recall'] = asyncio.create_task(_invoke(self.recall, scope, turn.text, 1000))
             tasks['recall'].add_done_callback(_consume)
         if self.recipe:
@@ -148,6 +164,13 @@ class ContextEnricher:
                             continue
                     if value:
                         values[name] = value
+            if self.memory:
+                if 'authentication_failed' in diagnostics.values():
+                    scope.invalidate()
+                    values.pop('profile', None)
+                with scope._lock:
+                    if revision != scope._revision:
+                        values.pop('profile', None)
             return ContextResult(values, diagnostics, partial)
         except asyncio.CancelledError:
             for name, task in tasks.items():

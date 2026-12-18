@@ -444,3 +444,93 @@ def test_nonstream_internal_then_mixed_handoff_restores_context(monkeypatch):
     assert captured[-1]['input'][:2] == outputs
     assert 'initial context' in json.dumps(captured[-1])
     native.close()
+
+
+def test_profile_cache_reused_and_revoked_across_user_inputs(monkeypatch):
+    captured, counts = [], {'profile': 0, 'recall': 0}
+    deny = [False]
+    now = [1000.0]
+    def model(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': str(len(captured)), 'object': 'response', 'created_at': 1, 'model': 'm', 'output': []})
+    native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    original = httpx.AsyncClient
+    async def service(request):
+        if request.url.path.endswith('/user/get'):
+            counts['profile'] += 1
+            return httpx.Response(200, json={'profile': request.headers.get('authorization')})
+        if request.url.path.endswith('/recall'):
+            counts['recall'] += 1
+            return httpx.Response(403 if deny[0] else 200, json={'items': []})
+        return httpx.Response(200, json=[])
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(service), **kw))
+    monkeypatch.setenv('COSENS_API_KEY', 'account-a')
+    # Only substitute the cache module's clock, not the process clock used by asyncio.
+    monkeypatch.setattr('cosens.context_retrieval.time', type('Clock', (), {'monotonic': staticmethod(lambda: now[0])}))
+    wrapped = cosens(native, region='US', recipes=False)
+    wrapped.responses.create(model='m', input='first')
+    wrapped.responses.create(model='m', input='second')
+    assert counts == {'profile': 1, 'recall': 2}
+    now[0] += 301
+    wrapped.responses.create(model='m', input='expired')
+    assert counts['profile'] == 2
+    deny[0] = True
+    wrapped.responses.create(model='m', input='denied')
+    assert 'account-a' not in json.dumps(captured[-1])
+    deny[0] = False
+    monkeypatch.setenv('COSENS_API_KEY', 'account-b')
+    wrapped.responses.create(model='m', input='new account')
+    assert counts['profile'] == 3
+    assert 'account-a' not in json.dumps(captured[-1])
+    native.close()
+
+
+def test_wrapper_memory_write_invalidates_profile(monkeypatch):
+    requests, profiles = [], []
+    def model(request):
+        requests.append(json.loads(request.content))
+        output = [{'type':'function_call','id':'f','call_id':'c','name':'cosens_memory_write','arguments':'{"data":"saved"}','status':'completed'}] if len(requests) == 2 else []
+        return httpx.Response(200, json={'id': str(len(requests)), 'object':'response', 'created_at':1, 'model':'m', 'status':'completed', 'output':output})
+    native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    original = httpx.AsyncClient
+    async def service(request):
+        if request.url.path.endswith('/user/get'):
+            profiles.append(1)
+            return httpx.Response(200, json={'profile':'value'})
+        return httpx.Response(200, json={'ok':True})
+    monkeypatch.setenv('COSENS_API_KEY', 'key')
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(service), **kw))
+    wrapped = cosens(native, region='US', recipes=False)
+    wrapped.responses.create(model='m', input='initial')
+    wrapped.responses.create(model='m', input='write')
+    wrapped.responses.create(model='m', input='after write')
+    assert len(profiles) == 2
+    native.close()
+
+
+def test_wrapper_concurrent_profile_and_warm_latency(monkeypatch):
+    async def run():
+        profiles = []
+        async def model(request):
+            return httpx.Response(200, json={'id':'r','object':'response','created_at':1,'model':'m','output':[]})
+        native = openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(model)))
+        original = httpx.AsyncClient
+        async def service(request):
+            if request.url.path.endswith('/user/get'):
+                profiles.append(1)
+                await asyncio.sleep(.08)
+                return httpx.Response(200, json={'profile':'value'})
+            return httpx.Response(200, json={'items':[]})
+        monkeypatch.setenv('COSENS_API_KEY', 'key')
+        monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(service), **kw))
+        wrapped = cosens(native, region='US', recipes=False)
+        start = time.monotonic()
+        await asyncio.gather(*(wrapped.responses.create(model='m',input=str(i)) for i in range(3)))
+        cold = time.monotonic() - start
+        start = time.monotonic()
+        await wrapped.responses.create(model='m',input='warm')
+        warm = time.monotonic() - start
+        assert len(profiles) == 1
+        assert cold - warm > .05
+        await native.close()
+    asyncio.run(run())

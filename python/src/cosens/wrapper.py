@@ -23,6 +23,20 @@ from .rsi.cloud import _region_gateway
 from .tools import definitions, register_tools, drive, dispatch, validate, ToolHandoff
 
 
+async def _dispatch(name, args, scope):
+    mutation = name in ('cosens_memory_write', 'cosens_memory_delete')
+    retrieval = scope._context_scope(scope._tool_api_key) if mutation else None
+    if retrieval:
+        retrieval.invalidate()
+        scope._context_store.clear(retrieval.identity)
+    try:
+        return await dispatch(name, args, scope)
+    finally:
+        if retrieval:
+            retrieval.invalidate()
+            scope._context_store.clear(retrieval.identity)
+
+
 def _unsupported_input(request):
     items = request.get("messages", request.get("input"))
     if isinstance(items, Iterable) and not isinstance(items, (str, list, tuple)):
@@ -175,7 +189,7 @@ class _HandoffStore:
             try:
                 scope._response_id, scope._call_id = response_id, call_id
                 generation = scope._recipe_store.generation()
-                result = await dispatch(name, args, scope)
+                result = await _dispatch(name, args, scope)
                 if name == 'cosens_recipe_get' and getattr(scope, '_pending_recipe', None):
                     identity = scope._context_scope(scope._tool_api_key).identity
                     scope._recipe_store.put(identity, [response_id, call_id], scope._pending_recipe, generation)
@@ -290,6 +304,8 @@ class Scope:
         identity = hashlib.sha256((self.region + "\0" + (self.virtual_user_id or "") + "\0" + key).encode()).hexdigest()
         with self._scope_lock:
             if self._identity != identity:
+                if self._retrieval_scope is not None:
+                    self._retrieval_scope.invalidate()
                 self._identity = identity
                 self._retrieval_scope = ContextScope(identity)
             return self._retrieval_scope
@@ -339,7 +355,7 @@ class Scope:
         async def recipes(scope, text):
             return await _recipe_catalogue(self.region, self.virtual_user_id, key)
         result = await ContextEnricher(profile=profile, recall=recall, recipes=recipes,
-                                       memory=self.memory, recipe=self.recipes).enrich({}, turn, ContextScope(self._context_scope(key).identity))
+                                       memory=self.memory, recipe=self.recipes).enrich({}, turn, self._context_scope(key))
         if result.diagnostics:
             self.last_diagnostic = "CoSens context: " + ", ".join(f"{name}={status}" for name, status in result.diagnostics.items())
         if result.diagnostics.get('recipes') == 'authentication_failed':
@@ -422,7 +438,7 @@ class Scope:
                     return result
                 async def handle(name, arguments, response_id, call_id):
                     tool_scope._response_id, tool_scope._call_id = response_id, call_id
-                    result = await dispatch(name, arguments, tool_scope)
+                    result = await _dispatch(name, arguments, tool_scope)
                     if name == 'cosens_recipe_get' and tool_scope._pending_recipe:
                         tool_scope._pending_recipe_call_id = call_id
                     return result
@@ -480,7 +496,7 @@ class Scope:
                         return result
                     async def handle(name, arguments, response_id, call_id):
                         tool_scope._response_id, tool_scope._call_id = response_id, call_id
-                        result = await dispatch(name, arguments, tool_scope)
+                        result = await _dispatch(name, arguments, tool_scope)
                         if name == 'cosens_recipe_get' and tool_scope._pending_recipe:
                             tool_scope._pending_recipe_call_id = call_id
                         return result

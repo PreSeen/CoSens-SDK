@@ -210,3 +210,122 @@ test('Memory refusal does not suppress available RSI learning', async () => {
     assert.match(JSON.stringify(sent.messages),/CoSens 可以在用户明确同意后学习/);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
+
+test('profile reused across new inputs and removed after recall denial', async () => {
+  const original = globalThis.fetch, old = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'account-a';
+  let profiles = 0, recalls = 0, deny = false;
+  const bodies: any[] = [];
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/user/get')) { profiles++; return Response.json({profile: new Headers(init?.headers).get('Authorization')}); }
+    if (path.endsWith('/recall')) { recalls++; return new Response('{}', {status: deny ? 403 : 200, headers:{'content-type':'application/json'}}); }
+    return Response.json([]);
+  };
+  const native = new OpenAI({apiKey:'model', fetch:async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({id:'id-'+bodies.length,object:'response',output:[]});
+  }});
+  try {
+    const wrapped = cosens(native,{region:'US',recipes:false});
+    await wrapped.responses.create({model:'m',input:'first'});
+    await wrapped.responses.create({model:'m',input:'second'});
+    assert.equal(profiles,1); assert.equal(recalls,2);
+    deny = true;
+    await wrapped.responses.create({model:'m',input:'denied'});
+    assert.doesNotMatch(JSON.stringify(bodies.at(-1)),/account-a/);
+    deny = false;
+    await wrapped.responses.create({model:'m',input:'after denial'});
+    assert.equal(profiles,2);
+    process.env.COSENS_API_KEY = 'account-b';
+    await wrapped.responses.create({model:'m',input:'new account'});
+    assert.equal(profiles,3); assert.doesNotMatch(JSON.stringify(bodies.at(-1)),/account-a/);
+  } finally { globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old; }
+});
+
+test('memory write through wrapper invalidates profile', async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let profiles=0, models=0;
+  globalThis.fetch=async input => {
+    if(String(input).endsWith('/user/get')) { profiles++; return Response.json({profile:'value'}); }
+    return Response.json({ok:true});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async () => {
+    models++;
+    return Response.json({id:'r'+models,object:'response',status:'completed',output:models===2 ? [{id:'f',type:'function_call',call_id:'c',name:'cosens_memory_write',arguments:'{"data":"saved"}',status:'completed'}] : []});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false});
+    await wrapped.responses.create({model:'m',input:'initial'});
+    await wrapped.responses.create({model:'m',input:'write'});
+    await wrapped.responses.create({model:'m',input:'after write'});
+    assert.equal(profiles,2);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('concurrent wrapper inputs share profile and warm input avoids delay', async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let profiles=0;
+  globalThis.fetch=async input => {
+    if(String(input).endsWith('/user/get')) { profiles++; await new Promise(r=>setTimeout(r,80)); return Response.json({profile:'value'}); }
+    return Response.json({items:[]});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'r',object:'response',output:[]})});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false});
+    const start=performance.now();
+    await Promise.all(['a','b','c'].map(input=>wrapped.responses.create({model:'m',input})));
+    const cold=performance.now()-start, warmStart=performance.now();
+    await wrapped.responses.create({model:'m',input:'warm'});
+    assert.equal(profiles,1); assert.ok(cold-(performance.now()-warmStart)>50);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('wrapper refreshes profile after five minutes', async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  const descriptor=Object.getOwnPropertyDescriptor(performance,'now'); let now=1000, profiles=0;
+  Object.defineProperty(performance,'now',{configurable:true,value:()=>now});
+  globalThis.fetch=async input => {
+    if(String(input).endsWith('/user/get')) { profiles++; return Response.json({profile:'value'}); }
+    return Response.json({items:[]});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'r',object:'response',output:[]})});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false});
+    await wrapped.responses.create({model:'m',input:'first'});
+    now+=299_999;
+    await wrapped.responses.create({model:'m',input:'still cached'});
+    assert.equal(profiles,1);
+    now++;
+    await wrapped.responses.create({model:'m',input:'expired'});
+    assert.equal(profiles,2);
+  } finally {
+    if(descriptor) Object.defineProperty(performance,'now',descriptor); else delete (performance as any).now;
+    globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;
+  }
+});
+
+for (const failure of ['timeout', 'cancel'] as const) test(`uncertain ${failure} during wrapper write invalidates profile`, async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let profiles=0, models=0;
+  const controller=new AbortController();
+  globalThis.fetch=async input => {
+    if(String(input).endsWith('/user/get')) { profiles++; return Response.json({profile:'value'}); }
+    if(String(input).endsWith('/write')) {
+      if(failure==='cancel') controller.abort();
+      throw new Error('connection lost');
+    }
+    return Response.json({items:[]});
+  };
+  const native=new OpenAI({apiKey:'model',fetch:async () => {
+    models++;
+    return Response.json({id:'r'+models,object:'response',status:'completed',output:models===2 ? [{id:'f',type:'function_call',call_id:'c',name:'cosens_memory_write',arguments:'{"data":"saved"}',status:'completed'}] : []});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false});
+    await wrapped.responses.create({model:'m',input:'initial'});
+    await assert.rejects(Promise.resolve(wrapped.responses.create({model:'m',input:'write'},{signal:controller.signal})));
+    await wrapped.responses.create({model:'m',input:'after unknown result'});
+    assert.equal(profiles,2);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
