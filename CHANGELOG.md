@@ -1,6 +1,10 @@
 # Changelog
 
-Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
+Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
+
+## Unreleased
+
+- Identify Python and TypeScript Memory requests with the same versioned User-Agent as RSI. Document runtime checks, package names, key setup and regional cloud paths.
 
 ## Python 0.11.6 and TypeScript 0.10.8
 

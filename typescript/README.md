@@ -1,12 +1,46 @@
 # CoSens TypeScript RSI SDK
 
-Use Node.js 22.12 or later. Install the SDK from npm in your Agent project.
+Use Node.js 22.12 or later. The package name is `cosens`. To use this checkout before a registry release, build a tarball from the official [CoSens-SDK repository](https://github.com/PreSeen/CoSens-SDK):
 
 ```sh
-npm install cosens
+# From the repository root
+cd typescript
+npm ci
+npm pack
 ```
 
+In your Agent project, run `npm install /absolute/path/to/cosens-VERSION.tgz`, replacing the path with the tarball printed by `npm pack`. Only use `npm install cosens` after verifying that the package on npm links to the official repository.
+
 The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
+
+Set a key from the CoSens Console for this terminal session. Keep it out of source files and shell history.
+
+```bash
+# Bash or Zsh on macOS or Linux
+printf 'CoSens API key: '
+read -r -s COSENS_API_KEY
+printf '\n'
+export COSENS_API_KEY
+```
+
+```powershell
+# Windows PowerShell
+$secret = Read-Host 'CoSens API key' -AsSecureString
+$env:COSENS_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+```
+
+Choose the region for your account. For US accounts, a read-only check is
+
+```ts
+import { RSIClient } from 'cosens/rsi';
+
+const client = new RSIClient({mode: 'cloud', region: 'US'});
+try {
+  console.log((await client.recipe_list()).length);
+} finally {
+  client.close();
+}
+```
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 

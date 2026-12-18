@@ -31,6 +31,7 @@ test('Memory atoms send the six 10-26 requests', async (t) => {
     const headers = new Headers(init?.headers);
     assert.equal(headers.get('Authorization'), 'Bearer fixture-key');
     assert.equal(headers.get('X-Auth-Type'), 'api_key');
+    assert.match(headers.get('User-Agent') ?? '', /^cosens-typescript\/\d+\.\d+\.\d+/);
     assert.equal(init?.redirect, 'manual');
     const parsed = new URL(String(url));
     assert.equal(parsed.origin, 'https://rsi.cosens.ai');
