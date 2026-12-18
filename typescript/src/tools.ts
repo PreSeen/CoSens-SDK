@@ -100,12 +100,13 @@ export function definitions(memory: boolean, recipes: boolean, learning = false,
   );
   if (memory && documentUpload) result.push({name:'cosens_document_upload', description:'Upload a document only after the user explicitly asks. Provide the opaque reference supplied by the host; never provide a filesystem path. Accepted processing is not necessarily searchable; check recall_ready.', parameters:{type:'object',properties:{file_ref:{type:'string',description:'Opaque host-authorized file reference'}},required:['file_ref'],additionalProperties:false}});
   if (recipes) result.push({name:'cosens_recipe_get', description:'Read the active version of a recipe by ID.', parameters:{type:'object',properties:{recipe_id:{type:'string'}},required:['recipe_id'],additionalProperties:false}});
+  const statusGuidance = 'Report the exact status in the receipt. queued means only accepted; running means learning is still in progress. For queued or running, do not claim learning is completed or published. Do not promise automatic adoption. completed does not mean published. Future use depends on the Agent. Query the execution when asked about its status.';
   if (learning) for (const [name, description, properties, required] of [
     ['create','Only after explicit user approval submit minimal evidence. Exclude secrets and full conversations. Specify recipe_id only if actually followed after reading it.',{task_summary:{type:'string'}, input_text:{type:'string'}, artifact:{type:'string'}, feedback:{type:'string'}, recipe_id:{type:'string'}},['task_summary','input_text','artifact']],
     ['get','Get actual learning status.',{execution_id:{type:'string'}},['execution_id']],
     ['cancel','Cancel on explicit user request.',{execution_id:{type:'string'}},['execution_id']],
     ['clarification_answer','Submit the user answer to a learning clarification.',{execution_id:{type:'string'},question_id:{type:'string'},question_revision:{type:'integer'},answer:{type:'string'}},['execution_id','question_id','question_revision','answer']],
-  ] as any[]) result.push({name:'cosens_execution_'+name, description, parameters:{type:'object', properties, required, additionalProperties:false}});
+  ] as any[]) result.push({name:'cosens_execution_'+name, description: ['create','get'].includes(name) ? description + ' ' + statusGuidance : description, parameters:{type:'object', properties, required, additionalProperties:false}});
   return result;
 }
 function documentResult(result: any, key: string, path: string): any {

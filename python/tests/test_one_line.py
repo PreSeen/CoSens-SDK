@@ -12,6 +12,13 @@ from cosens import cosens
 CASE = json.loads((Path(__file__).parents[2] / 'tests/one-line.json').read_text())
 
 
+def assert_status_guidance(body, chat=False):
+    descriptions = {item['name']: item['description'] for tool in body['tools'] for item in [tool['function'] if chat else tool]}
+    for name in ('cosens_execution_create', 'cosens_execution_get'):
+        for phrase in ('Report the exact status', 'queued means only accepted', 'running means learning is still in progress', 'For queued or running, do not claim learning is completed or published', 'promise automatic adoption', 'completed does not mean published', 'Future use depends on the Agent', 'Query the execution when asked'):
+            assert phrase in descriptions[name]
+
+
 def test_two_sessions_with_scripted_model(monkeypatch):
     monkeypatch.setenv('COSENS_API_KEY', 'cosens-test-key')
     requests, submissions, reads, model_requests = [], [], [], []
@@ -75,6 +82,7 @@ def test_two_sessions_with_scripted_model(monkeypatch):
         assert submissions == []
         responses.extend(['learn', 'queued'])
         client.responses.create(model='m', input=history + [{'role': 'user', 'content': CASE['approval']}])
+        assert_status_guidance(model_requests[-1])
         assert len(submissions) == 1
         submitted = submissions[0]
         assert submitted['context']['content'] == CASE['first']
@@ -181,6 +189,7 @@ async def test_chat_mixed_handoff_and_unknown_outcome(monkeypatch):
         raise TimeoutError('unknown result')
     monkeypatch.setattr(CloudRSIClient, 'execution_create', submit)
     def model(req):
+        assert_status_guidance(json.loads(req.content), chat=True)
         return httpx.Response(200, json={'id':'chat-response', 'object':'chat.completion', 'created':1, 'model':'m', 'choices':[{'index':0,'finish_reason':'tool_calls','message':{'role':'assistant','content':None,'tool_calls':[
             {'id':'chat-call','type':'function','function':{'name':'cosens_execution_create','arguments':json.dumps(CASE['evidence'])}},
             {'id':'host','type':'function','function':{'name':'host_tool','arguments':'{}'}}]}}]})

@@ -8,6 +8,13 @@ import {cosens} from '../src/wrapper.js';
 
 const c = JSON.parse(readFileSync(new URL('../../tests/one-line.json', import.meta.url), 'utf8'));
 
+const assertStatusGuidance = (body:any, chat = false) => {
+  const descriptions = Object.fromEntries(body.tools.map((tool:any) => {const item = chat ? tool.function : tool; return [item.name,item.description];})) as Record<string,string>;
+  for (const name of ['cosens_execution_create','cosens_execution_get']) {
+    for (const phrase of ['Report the exact status','queued means only accepted','running means learning is still in progress','For queued or running, do not claim learning is completed or published','promise automatic adoption','completed does not mean published','Future use depends on the Agent','Query the execution when asked']) assert.ok(descriptions[name].includes(phrase), `${name}: ${phrase}`);
+  }
+};
+
 test('two sessions with a scripted model and services', async () => {
   const originalFetch = globalThis.fetch, oldKey = process.env.COSENS_API_KEY;
   process.env.COSENS_API_KEY = 'cosens-test-key';
@@ -59,6 +66,7 @@ test('two sessions with a scripted model and services', async () => {
     for (const prompt of [c.accept_delivery,c.decline]) {responses.push('ok'); await client.responses.create({model:'m',input:[...history,{role:'user',content:prompt}]});}
     assert.equal(submissions.length,0);
     responses.push('learn','queued'); await client.responses.create({model:'m',input:[...history,{role:'user',content:c.approval}]});
+    assertStatusGuidance(models.at(-1));
     assert.equal(submissions.length,1); assert.equal(submissions[0].context.content,c.first);
     assert.equal(submissions[0].files.length,3);
     assert.deepEqual(Object.fromEntries(submissions[0].files.map((f:any) => [f.role,f.content])), {input:c.first,artifact:corrected.output_text,feedback:c.correction});
@@ -126,9 +134,9 @@ test('mixed handoff learning preserves the original response and call IDs', asyn
 test('Chat mixed handoff retains the unknown outcome on retry', async () => {
   const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch; process.env.COSENS_API_KEY='key'; let attempts=0;
   globalThis.fetch=async () => {attempts++; throw Error('unknown result');};
-  const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'chat-response',object:'chat.completion',created:1,model:'m',choices:[{index:0,finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[
+  const native=new OpenAI({apiKey:'model',fetch:async (_url, init) => {assertStatusGuidance(JSON.parse(String(init?.body)), true); return Response.json({id:'chat-response',object:'chat.completion',created:1,model:'m',choices:[{index:0,finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[
     {id:'chat-call',type:'function',function:{name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)}},
-    {id:'host',type:'function',function:{name:'host_tool',arguments:'{}'}}]}}]})});
+    {id:'host',type:'function',function:{name:'host_tool',arguments:'{}'}}]}}]});}});
   const client=cosens(native,{region:'CN',memory:false,recipes:false,beforeLearn:() => true});
   try {
     const response=await client.chat.completions.create({model:'m',messages:[{role:'user',content:'learn'}]});

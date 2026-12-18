@@ -155,13 +155,14 @@ def definitions(memory, recipes, learning=False, document_upload=False):
     if recipes:
         result.append({'name': 'cosens_recipe_get', 'description': 'Read the active version of a recipe by ID.', 'parameters': {'type': 'object', 'properties': {'recipe_id': {'type': 'string'}}, 'required': ['recipe_id'], 'additionalProperties': False}})
     if learning:
+        status_guidance = ('Report the exact status in the receipt. queued means only accepted; running means learning is still in progress. For queued or running, do not claim learning is completed or published. Do not promise automatic adoption. completed does not mean published. Future use depends on the Agent. Query the execution when asked about its status.')
         for name, description, properties, required in [
             ('create', 'Only after the user explicitly approves learning, submit the minimal evidence. Do not include secrets or entire conversations. Specify recipe_id only if actually followed after reading it.', {'task_summary': {'type':'string'}, 'input_text': {'type':'string'}, 'artifact': {'type':'string'}, 'feedback': {'type':'string'}, 'recipe_id': {'type':'string'}}, ['task_summary','input_text','artifact']),
             ('get', 'Get the actual learning execution status.', {'execution_id': {'type':'string'}}, ['execution_id']),
             ('cancel', 'Cancel an execution on explicit user request.', {'execution_id': {'type':'string'}}, ['execution_id']),
             ('clarification_answer', 'Submit the user answer to a learning clarification.', {'execution_id': {'type':'string'}, 'question_id': {'type':'string'}, 'question_revision': {'type':'integer'}, 'answer': {'type':'string'}}, ['execution_id','question_id','question_revision','answer']),
         ]:
-            result.append({'name': 'cosens_execution_' + name, 'description': description, 'parameters': {'type':'object', 'properties':properties, 'required':required, 'additionalProperties':False}})
+            result.append({'name': 'cosens_execution_' + name, 'description': description + ' ' + status_guidance if name in ('create', 'get') else description, 'parameters': {'type':'object', 'properties':properties, 'required':required, 'additionalProperties':False}})
     return result
 
 

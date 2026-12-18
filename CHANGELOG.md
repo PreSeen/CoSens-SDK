@@ -2,6 +2,10 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Unreleased
+
+- Learning tool descriptions instruct the Agent to report the returned execution status accurately, distinguish queue acceptance, running, completion and publication, and query status when asked. Later use remains the Agent's decision. These instructions do not guarantee model behavior.
+
 ## Python 0.11.6 and TypeScript 0.10.8
 
 ### Breaking
