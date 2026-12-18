@@ -57,11 +57,11 @@ def register_tools(request, definitions, chat):
     return result
 
 
-async def drive(request, create, dispatch, enabled, validate=None):
+async def drive(request, create, dispatch, enabled, validate=None, *, include_ids=False):
     """Run pure batches; report all completed calls on failure or host handoff."""
     completed, state = [], {'unknown_call_id': None}
     try:
-        return await _drive(request, create, dispatch, enabled, validate, completed, state)
+        return await _drive(request, create, dispatch, enabled, validate, completed, state, include_ids)
     except ToolHandoff:
         raise
     except asyncio.CancelledError as exc:
@@ -74,7 +74,7 @@ async def drive(request, create, dispatch, enabled, validate=None):
         raise
 
 
-async def _drive(request, create, dispatch, enabled, validate, completed, state):
+async def _drive(request, create, dispatch, enabled, validate, completed, state, include_ids):
     current = dict(request)
     chat = 'messages' in current
     used_ids = set()
@@ -119,11 +119,13 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state)
         if validate is not None:
             for (_, name, _), arg in zip(parsed, arguments):
                 validate(name, arg)
+        if any(name == 'cosens_recipe_get' for _, name, _ in parsed) and any(name == 'cosens_execution_create' and 'recipe_id' in arg for (_, name, _), arg in zip(parsed, arguments)):
+            raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
         used_ids.update(id for id, _, _ in parsed)
         results = []
         for (id, name, _), arg in zip(parsed, arguments):
             state['unknown_call_id'] = id
-            result = await dispatch(name, arg)
+            result = await dispatch(name, arg, _get(response, 'id'), id) if include_ids else await dispatch(name, arg)
             state['unknown_call_id'] = None
             receipt = {'call_id': id, 'result': result}
             completed.append(receipt)
@@ -141,7 +143,7 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state)
     raise AssertionError('unreachable')
 
 
-def definitions(memory, recipes):
+def definitions(memory, recipes, learning=False):
     result = []
     if memory:
         result.append({'name': 'cosens_memory_recall', 'description': 'Search memories relevant to a focused query.', 'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query'], 'additionalProperties': False}})
@@ -151,10 +153,18 @@ def definitions(memory, recipes):
         ])
     if recipes:
         result.append({'name': 'cosens_recipe_get', 'description': 'Read the active version of a recipe by ID.', 'parameters': {'type': 'object', 'properties': {'recipe_id': {'type': 'string'}}, 'required': ['recipe_id'], 'additionalProperties': False}})
+    if learning:
+        for name, description, properties, required in [
+            ('create', 'Only after the user explicitly approves learning, submit the minimal evidence. Do not include secrets or entire conversations. Specify recipe_id only if actually followed after reading it.', {'task_summary': {'type':'string'}, 'input_text': {'type':'string'}, 'artifact': {'type':'string'}, 'feedback': {'type':'string'}, 'recipe_id': {'type':'string'}}, ['task_summary','input_text','artifact']),
+            ('get', 'Get the actual learning execution status.', {'execution_id': {'type':'string'}}, ['execution_id']),
+            ('cancel', 'Cancel an execution on explicit user request.', {'execution_id': {'type':'string'}}, ['execution_id']),
+            ('clarification_answer', 'Submit the user answer to a learning clarification.', {'execution_id': {'type':'string'}, 'question_id': {'type':'string'}, 'question_revision': {'type':'integer'}, 'answer': {'type':'string'}}, ['execution_id','question_id','question_revision','answer']),
+        ]:
+            result.append({'name': 'cosens_execution_' + name, 'description': description, 'parameters': {'type':'object', 'properties':properties, 'required':required, 'additionalProperties':False}})
     return result
 
 
-async def dispatch(name, args, scope):
+async def dispatch(name, args, scope, response_id=None, call_id=None):
     import os
     import httpx
     from urllib.parse import quote
@@ -164,6 +174,41 @@ async def dispatch(name, args, scope):
     if key is None:
         key = os.environ.get('COSENS_API_KEY', '')
     gateway = _region_gateway(scope.region)
+    if name.startswith('cosens_execution_') and scope.learning:
+        from .rsi.cloud import CloudRSIClient
+        from .learning import submit, run_blocking
+        from functools import partial
+        validate(name, args)
+        if not key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key):
+            raise ValueError('Set COSENS_API_KEY to the bare CoSens API key')
+        client = CloudRSIClient(api_key=key, region=scope.region, virtual_user_id=scope.virtual_user_id)
+        try:
+            if name == 'cosens_execution_create':
+                recipe = getattr(scope, '_read_recipe', None) if args.get('recipe_id') else None
+                async def verify_recipe():
+                    if getattr(scope, '_read_recipe_expires', 0) <= scope._recipe_store.clock():
+                        raise ValueError('Recipe read has expired; read it again before learning')
+                    headers = {'Authorization': f'Bearer {key}', 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key'}
+                    if scope.virtual_user_id is not None:
+                        headers['X-Virtual-User-Id'] = scope.virtual_user_id
+                    async with httpx.AsyncClient(headers=headers, follow_redirects=False) as verify_client:
+                        active = await verify_client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
+                        active.raise_for_status()
+                        current = active.json()
+                    if scope._read_recipe_expires <= scope._recipe_store.clock():
+                        raise ValueError('Recipe read has expired; read it again before learning')
+                    if (current.get('id') != recipe['id'] or not recipe.get('version_id') or
+                            current.get('active_version_id') != recipe['version_id'] or
+                            (current.get('selected_version') or {}).get('id') != recipe['version_id']):
+                        raise ValueError('Recipe active version changed; read it again before learning')
+                identity = scope._context_scope(key).identity
+                return await submit(args, identity, getattr(scope, '_response_id', None), getattr(scope, '_call_id', None), client, scope.before_learn, api_key=key, recipe=recipe, verify_recipe=verify_recipe if args.get('recipe_id') and recipe and recipe.get('id') == args['recipe_id'] else None)
+            operation = {'cosens_execution_get': client.execution_get, 'cosens_execution_cancel': client.execution_cancel, 'cosens_execution_clarification_answer': client.execution_clarification_answer}[name]
+            params = dict(args)
+            execution_id = params.pop('execution_id')
+            return await run_blocking(partial(operation, execution_id, **params))
+        finally:
+            client.close()
     if name == 'cosens_memory_recall' and scope.memory:
         if set(args) != {'query'} or not isinstance(args['query'], str) or not args['query'].strip():
             raise ValueError('query must be a nonempty string')
@@ -186,7 +231,14 @@ async def dispatch(name, args, scope):
         async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
             response = await client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
             response.raise_for_status()
-            return response.json()
+            recipe = response.json()
+            selected = recipe.get('selected_version') or {}
+            if recipe.get('id') == args['recipe_id'] and selected.get('id') and selected.get('id') == recipe.get('active_version_id') and selected.get('content'):
+                from .rsi.recipe_file import render_recipe_markdown
+                scope._pending_recipe = {'id': args['recipe_id'], 'version_id': selected['id'], 'text': render_recipe_markdown(selected['content'])}
+            else:
+                scope._pending_recipe = None
+            return recipe
     raise ValueError('unknown or disabled CoSens tool')
 
 
@@ -194,10 +246,12 @@ def validate(name, args):
     if not isinstance(args, dict):
         raise ValueError('tool arguments must be objects')
     allowed = {'cosens_memory_recall': {'query'}, 'cosens_recipe_get': {'recipe_id'}, 'cosens_memory_write': {'data', 'created_at'}, 'cosens_memory_delete': {'uuid', 'target_type'}}
+    allowed.update({'cosens_execution_create': {'task_summary','input_text','artifact','feedback','recipe_id'}, 'cosens_execution_get': {'execution_id'}, 'cosens_execution_cancel': {'execution_id'}, 'cosens_execution_clarification_answer': {'execution_id','question_id','question_revision','answer'}})
     required = {'cosens_memory_recall': {'query'}, 'cosens_recipe_get': {'recipe_id'}, 'cosens_memory_write': {'data'}, 'cosens_memory_delete': {'uuid', 'target_type'}}
+    required.update({'cosens_execution_create': {'task_summary','input_text','artifact'}, 'cosens_execution_get': {'execution_id'}, 'cosens_execution_cancel': {'execution_id'}, 'cosens_execution_clarification_answer': {'execution_id','question_id','question_revision','answer'}})
     if name not in allowed or not set(args) <= allowed[name] or not required[name] <= set(args):
         raise ValueError('invalid tool arguments')
-    if any(not isinstance(value, str) or not value.strip() for value in args.values()):
+    if any((not isinstance(value, int) or isinstance(value, bool) or value < 1) if key == 'question_revision' else (not isinstance(value, str) or not value.strip()) for key, value in args.items()):
         raise ValueError('tool arguments must be nonempty strings')
     if name == 'cosens_memory_delete' and args['target_type'] not in ('episode', 'document', 'entity', 'edge'):
         raise ValueError('invalid target_type')

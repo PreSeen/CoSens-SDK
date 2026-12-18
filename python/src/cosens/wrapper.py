@@ -38,12 +38,16 @@ class _ContextStore:
         self.lock = threading.Lock()
         self.entries = {}
         self.epoch = 0
+        self.clock = time.monotonic
     def generation(self):
         with self.lock:
             return self.epoch
 
-    def put(self, identity, ids, context, generation):
-        now = time.monotonic()
+    def put(self, identity, ids, context, generation, expires=None):
+        now = self.clock()
+        expires = now + 300 if expires is None else expires
+        if expires <= now:
+            return
         with self.lock:
             if generation != self.epoch:
                 return
@@ -51,9 +55,9 @@ class _ContextStore:
             for identifier in ids:
                 key = (identity, identifier)
                 if key in self.entries:
-                    self.entries[key] = (now + 300, None)
+                    self.entries[key] = (expires, None)
                 else:
-                    self.entries[key] = (now + 300, context)
+                    self.entries[key] = (expires, context)
             while len(self.entries) > 512:
                 self.entries.pop(next(iter(self.entries)))
 
@@ -63,7 +67,7 @@ class _ContextStore:
             self.entries = {k: v for k, v in self.entries.items() if k[0] != identity}
 
     def valid(self, identity, ids, context, generation):
-        now = time.monotonic()
+        now = self.clock()
         with self.lock:
             if generation != self.epoch or not ids:
                 return False
@@ -71,14 +75,18 @@ class _ContextStore:
             return all(value is not None and value[0] > now and value[1] is context for value in values)
 
     def get(self, identity, ids):
-        now = time.monotonic()
+        entry = self.get_entry(identity, ids)
+        return entry[0] if entry else None
+
+    def get_entry(self, identity, ids):
+        now = self.clock()
         with self.lock:
             self.entries = {k: v for k, v in self.entries.items() if v[0] > now}
             values = [self.entries.get((identity, identifier)) for identifier in ids]
             if not values or any(value is None or value[1] is None for value in values):
                 return None
             context = values[0][1]
-            return context if all(value[1] is context for value in values) else None
+            return (context, min(value[0] for value in values)) if all(value[1] is context for value in values) else None
 
 
 def _response_ids(response):
@@ -114,6 +122,23 @@ def _request_ids(request):
             if isinstance(identifier, str) and identifier:
                 ids.append(identifier)
     return list(dict.fromkeys(ids))
+
+
+def _recipe_request_ids(request):
+    ids = []
+    if isinstance(request.get('previous_response_id'), str):
+        ids.append(request['previous_response_id'])
+    items = request.get('messages', request.get('input'))
+    if isinstance(items, (list, tuple)):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if item.get('type') == 'function_call' and item.get('name') == 'cosens_recipe_get':
+                ids.append(item.get('call_id'))
+            for call in item.get('tool_calls') or []:
+                if isinstance(call, dict) and (call.get('function') or {}).get('name') == 'cosens_recipe_get':
+                    ids.append(call.get('id'))
+    return [value for value in ids if isinstance(value, str) and value]
 
 
 async def _recipe_catalogue(region, virtual_user_id, key):
@@ -210,6 +235,11 @@ class Scope:
                     task.cancel()
                 if pending:
                     await asyncio.gather(*pending, return_exceptions=True)
+            recipe_task = checks.get('recipes')
+            if recipe_task is not None and not recipe_task.cancelled():
+                error = recipe_task.exception()
+                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403):
+                    self._rsi_auth_failed = True
             if not self._context_store.valid(identity, ids, context, generation):
                 self.last_diagnostic = "CoSens could not restore context for tool continuation from this request"
                 if request.get("previous_response_id"):
@@ -277,6 +307,8 @@ class Scope:
                                        memory=self.memory, recipe=self.recipes).enrich({}, turn, ContextScope(self._context_scope(key).identity))
         if result.diagnostics:
             self.last_diagnostic = "CoSens context: " + ", ".join(f"{name}={status}" for name, status in result.diagnostics.items())
+        if result.diagnostics.get('recipes') == 'authentication_failed':
+            self._rsi_auth_failed = True
         if 'authentication_failed' in result.diagnostics.values():
             self._context_store.clear(self._context_scope(key).identity)
             return args, kwargs, None
@@ -319,13 +351,18 @@ class Scope:
             key = os.environ.get("COSENS_API_KEY", "")
             identity = self._context_scope(key).identity if key else None
             generation = self._context_store.generation()
-            call_args, call_kwargs, context_text = await self._prepare(args, kwargs, turn)
+            request_scope = copy(self)
+            request_scope._rsi_auth_failed = False
+            call_args, call_kwargs, context_text = await request_scope._prepare(args, kwargs, turn)
+            self.last_diagnostic = request_scope.last_diagnostic
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
-            defs = definitions(self.memory, self.recipes)
+            defs = definitions(self.memory, self.recipes, self.learning)
+            if request_scope._rsi_auth_failed:
+                defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request
                 registered = register_tools(request, defs, chat)
-                learning_available = self.learning and any(d["name"] == "cosens_execution_create" for d in defs)
+                learning_available = self.learning and request.get("tool_choice") in (None, "auto") and any(d["name"] == "cosens_execution_create" for d in defs)
                 registered = remind(registered, turn, self, learning_tool_available=learning_available)
                 if call_args and isinstance(call_args[0], dict):
                     call_args = (registered, *call_args[1:])
@@ -333,16 +370,41 @@ class Scope:
                     call_kwargs = registered
                 tool_scope = copy(self)
                 tool_scope._tool_api_key = key
+                tool_scope._pending_recipe = None
+                tool_scope._pending_recipe_call_id = None
+                recipe_generation = self._recipe_store.generation()
+                recipe_ids = _recipe_request_ids(request)
+                prior_recipe = self._recipe_store.get_entry(identity, recipe_ids) if identity and recipe_ids else None
+                if prior_recipe:
+                    tool_scope._read_recipe = prior_recipe[0]
+                    tool_scope._read_recipe_expires = prior_recipe[1]
                 async def run_tools():
                     async def native(req):
                         req = remind(req, parse_turn(req), self, learning_tool_available=learning_available)
                         value = create(req, *call_args[1:], **call_kwargs) if call_args and isinstance(call_args[0], dict) else create(*call_args, **req)
-                        return await value if inspect.isawaitable(value) else value
-                    async def handle(name, arguments):
-                        return await dispatch(name, arguments, tool_scope)
-                    return await drive(registered, native, handle, {d["name"] for d in defs}, validate)
+                        result = await value if inspect.isawaitable(value) else value
+                        if tool_scope._pending_recipe:
+                            tool_scope._read_recipe = tool_scope._pending_recipe
+                            tool_scope._read_recipe_expires = self._recipe_store.clock() + 300
+                            tool_scope._recipe_call_id = tool_scope._pending_recipe_call_id
+                            tool_scope._pending_recipe = None
+                            tool_scope._pending_recipe_call_id = None
+                        return result
+                    async def handle(name, arguments, response_id, call_id):
+                        tool_scope._response_id, tool_scope._call_id = response_id, call_id
+                        result = await dispatch(name, arguments, tool_scope)
+                        if name == 'cosens_recipe_get' and tool_scope._pending_recipe:
+                            tool_scope._pending_recipe_call_id = call_id
+                        return result
+                    result = await drive(registered, native, handle, {d["name"] for d in defs}, validate, include_ids=True)
+                    recipe = getattr(tool_scope, '_read_recipe', None)
+                    if identity and recipe and getattr(tool_scope, '_recipe_call_id', None):
+                        ids = [tool_scope._recipe_call_id, *_response_ids(result)]
+                        self._recipe_store.put(identity, ids, recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
+                    elif identity and prior_recipe and recipe is prior_recipe[0]:
+                        self._recipe_store.put(identity, _response_ids(result), recipe, recipe_generation, expires=prior_recipe[1])
+                    return result
                 response = run_tools() if getattr(create, "_cosens_async_create", False) else await run_tools()
-                self.last_diagnostic = (self.last_diagnostic + "; " if self.last_diagnostic else "") + "CoSens: additional planned tools are unavailable pending API and authorization verification"
             else:
                 response = create(*call_args, **call_kwargs)
             return response, call_args, call_kwargs, identity, generation, context_text
@@ -518,6 +580,7 @@ def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True,
     scope = Scope(region, virtual_user_id, memory, recipes, learning, before_learn)
     scope._scope_lock = threading.Lock()
     scope._context_store = _ContextStore()
+    scope._recipe_store = _ContextStore()
     scope._identity = None
     scope._retrieval_scope = None
     return _ClientProxy(client, scope, async_client=async_client)

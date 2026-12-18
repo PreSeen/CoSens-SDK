@@ -94,8 +94,9 @@ def test_chat_completion_injection_and_continuation_history(monkeypatch):
     tools = [{"type": "function", "function": {"name": "business", "parameters": {"type": "object"}}}]
     messages = [{"role": "user", "content": "hello"}]
     wrapped.chat.completions.create(model='m', messages=messages, tools=tools)
-    assert captured[0]['messages'][1] == messages[0]
+    assert [item for item in captured[0]['messages'] if item.get('role') == 'user'] == messages
     assert captured[0]['messages'][0]['role'] == 'developer'
+    assert any('CoSens 可以在用户明确同意后学习' in item.get('content', '') for item in captured[0]['messages'] if item.get('role') == 'developer')
     assert captured[0]['tools'][:len(tools)] == tools
     assert captured[0]['parallel_tool_calls'] is False
     history = captured[0]['messages'] + [{"role": "assistant", "content": "working"}, {"role": "tool", "tool_call_id": "c", "content": "ok"}]
@@ -180,7 +181,9 @@ def test_context_is_a_paired_tool_result_and_host_messages_are_preserved(monkeyp
     else:
         wrapped.chat.completions.create(messages=messages, **kwargs)
         body = captured[0]
-        assert body['messages'][1:3] == messages
+        host_index = body['messages'].index(messages[0])
+        assert body['messages'][host_index:host_index + 2] == messages
+        assert any('CoSens 可以在用户明确同意后学习' in item.get('content', '') for item in body['messages'] if item.get('role') == 'developer')
         call, result = body['messages'][-2:]
         assert call['role'] == 'assistant' and call['content'] is None
         tool = call['tool_calls'][0]
@@ -465,3 +468,71 @@ def test_auth_failure_in_one_session_does_not_block_unrelated_native_history(mon
         assert 'cannot be retracted' in wrapped._cosens_scope.last_diagnostic
         await native.close()
     asyncio.run(run())
+
+@pytest.mark.parametrize('status', [401, 403])
+def test_recipe_auth_refusal_hides_recipe_and_learning_tools(monkeypatch, status):
+    captured = []
+    def model(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={'id':'c','object':'chat.completion','created':1,'model':'m','choices':[]})
+    native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    original = httpx.AsyncClient
+    async def service(request):
+        if request.url.path.endswith('/recipes'): return httpx.Response(status, json={})
+        return httpx.Response(200, json={'items':['allowed']})
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(service), **kwargs))
+    monkeypatch.setenv('COSENS_API_KEY','key')
+    wrapped = cosens(native, region='US')
+    wrapped.chat.completions.create(model='m',messages=[{'role':'user','content':'hello'}])
+    names = [x['function']['name'] for x in captured[0]['tools']]
+    assert 'cosens_memory_recall' in names
+    assert not any(name == 'cosens_recipe_get' or name.startswith('cosens_execution_') for name in names)
+    assert 'CoSens 可以在用户明确同意后学习' not in json.dumps(captured[0]['messages'], ensure_ascii=False)
+    assert 'recipes=authentication_failed' in wrapped._cosens_scope.last_diagnostic
+    native.close()
+
+@pytest.mark.asyncio
+async def test_concurrent_recipe_auth_refusal_is_scoped_to_its_request(monkeypatch):
+    bodies = []
+    async def model(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={'id':'c','object':'chat.completion','created':1,'model':'m','choices':[]})
+    native = openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(model)))
+    original = httpx.AsyncClient
+    count = 0
+    both = asyncio.Event()
+    async def service(request):
+        nonlocal count
+        if request.url.path.endswith('/recipes'):
+            index = count
+            count += 1
+            if count == 2: both.set()
+            await both.wait()
+            return httpx.Response(403 if index == 0 else 200, json={} if index == 0 else [])
+        return httpx.Response(200, json={'items':['allowed']})
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(service), **kwargs))
+    monkeypatch.setenv('COSENS_API_KEY','key')
+    wrapped = cosens(native,region='US')
+    await asyncio.gather(*[wrapped.chat.completions.create(model='m',messages=[{'role':'user','content':str(i)}]) for i in range(2)])
+    toolsets = [{x['function']['name'] for x in body['tools']} for body in bodies]
+    assert sum('cosens_execution_create' in names for names in toolsets) == 1
+    assert all('cosens_memory_recall' in names for names in toolsets)
+    await native.close()
+
+def test_memory_auth_refusal_does_not_suppress_available_learning(monkeypatch):
+    captured = []
+    def model(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={'id':'c','object':'chat.completion','created':1,'model':'m','choices':[]})
+    native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    original = httpx.AsyncClient
+    async def service(request):
+        return httpx.Response(200, json=[]) if request.url.path.endswith('/recipes') else httpx.Response(401, json={})
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(service), **kwargs))
+    monkeypatch.setenv('COSENS_API_KEY','key')
+    wrapped = cosens(native,region='US')
+    wrapped.chat.completions.create(model='m',messages=[{'role':'user','content':'hello'}])
+    names = [x['function']['name'] for x in captured[0]['tools']]
+    assert 'cosens_execution_create' in names
+    assert 'CoSens 可以在用户明确同意后学习' in json.dumps(captured[0]['messages'],ensure_ascii=False)
+    native.close()

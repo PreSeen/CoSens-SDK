@@ -160,3 +160,53 @@ test('continuations cannot extend the original five minute context lifetime', as
     assert.match((wrapped as any)[COSENS_SCOPE].lastDiagnostic,/could not restore/);
   } finally {Date.now=originalNow; globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
+
+for (const status of [401,403]) test(`RSI ${status} refusal removes recipe and learning tools without affecting Memory`, async () => {
+  const original = globalThis.fetch; const old = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let sent:any;
+  globalThis.fetch = async input => String(input).endsWith('/recipes') ? new Response('{}',{status}) : Response.json({items:['allowed']});
+  const native = new OpenAI({apiKey:'k',fetch:async (_url,init) => {sent=JSON.parse(String(init?.body)); return Response.json({id:'x',object:'chat.completion',choices:[]});}});
+  try {
+    const wrapped = cosens(native,{region:'US'});
+    await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
+    const names=sent.tools.map((x:any)=>x.function.name);
+    assert.ok(names.includes('cosens_memory_recall'));
+    assert.ok(!names.some((x:string)=>x === 'cosens_recipe_get' || x.startsWith('cosens_execution_')));
+    assert.doesNotMatch(JSON.stringify(sent.messages),/CoSens 可以在用户明确同意后学习/);
+    assert.match(JSON.stringify(sent.messages),/allowed/);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('concurrent RSI auth refusals affect only their request', async () => {
+  const original = globalThis.fetch; const old = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let index = 0; let release!: () => void;
+  const both = new Promise<void>(resolve => release = resolve);
+  globalThis.fetch = async input => {
+    if (!String(input).endsWith('/recipes')) return Response.json({items:['allowed']});
+    const current = index++;
+    if (index === 2) release();
+    await both;
+    return current === 0 ? new Response('{}',{status:403}) : Response.json([]);
+  };
+  const bodies:any[]=[];
+  const native = new OpenAI({apiKey:'k',fetch:async (_url,init) => {bodies.push(JSON.parse(String(init?.body))); return Response.json({id:'x',object:'chat.completion',choices:[]});}});
+  try {
+    const wrapped = cosens(native,{region:'US'});
+    await Promise.all([0,1].map(i => wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:String(i)}]})));
+    const names = bodies.map(body => body.tools.map((x:any) => x.function.name));
+    assert.equal(names.filter(x => x.includes('cosens_execution_create')).length,1);
+    assert.ok(names.every(x => x.includes('cosens_memory_recall')));
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});
+
+test('Memory refusal does not suppress available RSI learning', async () => {
+  const original=globalThis.fetch; const old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key'; let sent:any;
+  globalThis.fetch=async input => String(input).endsWith('/recipes') ? Response.json([]) : new Response('{}',{status:401});
+  const native=new OpenAI({apiKey:'k',fetch:async (_url,init) => {sent=JSON.parse(String(init?.body)); return Response.json({id:'x',object:'chat.completion',choices:[]});}});
+  try {
+    const wrapped=cosens(native,{region:'US'});
+    await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
+    assert.ok(sent.tools.some((x:any) => x.function.name === 'cosens_execution_create'));
+    assert.match(JSON.stringify(sent.messages),/CoSens 可以在用户明确同意后学习/);
+  } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});

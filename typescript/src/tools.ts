@@ -23,7 +23,7 @@ export function registerTools(request: any, definitions: any[], chat: boolean): 
   const additions = definitions.map(item => chat ? {type:'function', function:item} : {type:'function', ...item});
   return {...request, tools:[...existing, ...additions], ...(existing.length && additions.length ? {parallel_tool_calls:false} : {})};
 }
-export async function drive(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any) => PromiseLike<any>, enabled: Set<string>, validate?: (name: string, args: any) => void, signal?: AbortSignal): Promise<any> {
+export async function drive(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate?: (name: string, args: any) => void, signal?: AbortSignal): Promise<any> {
   const completed: ToolReceipt[] = [];
   const state: {unknownCallId?: string} = {};
   try { return await driveInner(request, create, dispatch, enabled, validate, completed, state, signal); }
@@ -34,7 +34,7 @@ export async function drive(request: any, create: (request: any) => PromiseLike<
     throw error;
   }
 }
-async function driveInner(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any) => PromiseLike<any>, enabled: Set<string>, validate: ((name: string, args: any) => void) | undefined, completed: ToolReceipt[], state: {unknownCallId?: string}, signal?: AbortSignal): Promise<any> {
+async function driveInner(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: ((name: string, args: any) => void) | undefined, completed: ToolReceipt[], state: {unknownCallId?: string}, signal?: AbortSignal): Promise<any> {
   let current = {...request};
   const handoff = (response: any): any => { if (completed.length) throw new ToolHandoff(response, current, [...completed]); return response; };
   const chat = 'messages' in current;
@@ -69,12 +69,13 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     const args = parsed.map((x: any[]) => JSON.parse(x[2]));
     if (args.some((x: any) => !x || typeof x !== 'object' || Array.isArray(x))) throw new Error('tool arguments must be JSON objects');
     if (validate) parsed.forEach((x: any[], i: number) => validate(x[1], args[i]));
+    if (parsed.some((x: any[]) => x[1] === 'cosens_recipe_get') && parsed.some((x: any[], i: number) => x[1] === 'cosens_execution_create' && 'recipe_id' in args[i])) throw new Error('Recipe read and baseline learning cannot occur in the same tool batch');
     ids.forEach((id: string) => usedIds.add(id));
     const results: string[] = [];
     for (let i = 0; i < parsed.length; i++) {
       checkAbort();
       state.unknownCallId = parsed[i][0];
-      const result = await dispatch(parsed[i][1], args[i]);
+      const result = await dispatch(parsed[i][1], args[i], response.id, parsed[i][0]);
       state.unknownCallId = undefined;
       const receipt: ToolReceipt = {call_id:parsed[i][0], result};
       completed.push(receipt);
@@ -91,7 +92,7 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
   throw new Error('unreachable');
 }
 
-export function definitions(memory: boolean, recipes: boolean): any[] {
+export function definitions(memory: boolean, recipes: boolean, learning = false): any[] {
   const result: any[] = [];
   if (memory) result.push({name:'cosens_memory_recall', description:'Search memories relevant to a focused query.', parameters:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false}});
   if (memory) result.push(
@@ -99,14 +100,46 @@ export function definitions(memory: boolean, recipes: boolean): any[] {
     {name:'cosens_memory_delete', description:'Only on explicit user request, delete the known UUID. Episode deletes the memory source; document deletes the file but derived memories remain. Entity and edge repair the graph and do not forget their source.', parameters:{type:'object',properties:{uuid:{type:'string'},target_type:{type:'string',enum:['episode','entity','edge','document']}},required:['uuid','target_type'],additionalProperties:false}},
   );
   if (recipes) result.push({name:'cosens_recipe_get', description:'Read the active version of a recipe by ID.', parameters:{type:'object',properties:{recipe_id:{type:'string'}},required:['recipe_id'],additionalProperties:false}});
+  if (learning) for (const [name, description, properties, required] of [
+    ['create','Only after explicit user approval submit minimal evidence. Exclude secrets and full conversations. Specify recipe_id only if actually followed after reading it.',{task_summary:{type:'string'}, input_text:{type:'string'}, artifact:{type:'string'}, feedback:{type:'string'}, recipe_id:{type:'string'}},['task_summary','input_text','artifact']],
+    ['get','Get actual learning status.',{execution_id:{type:'string'}},['execution_id']],
+    ['cancel','Cancel on explicit user request.',{execution_id:{type:'string'}},['execution_id']],
+    ['clarification_answer','Submit the user answer to a learning clarification.',{execution_id:{type:'string'},question_id:{type:'string'},question_revision:{type:'integer'},answer:{type:'string'}},['execution_id','question_id','question_revision','answer']],
+  ] as any[]) result.push({name:'cosens_execution_'+name, description, parameters:{type:'object', properties, required, additionalProperties:false}});
   return result;
 }
-export async function dispatch(name: string, args: any, scope: {region: string; virtualUserId?: string; memory: boolean; recipes: boolean}, boundKey?: string, signal?: AbortSignal): Promise<any> {
+export async function dispatch(name: string, args: any, scope: {region: string; virtualUserId?: string; memory: boolean; recipes: boolean; learning?: boolean; beforeLearn?: any; readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; readRecipeExpires?: number}, boundKey?: string, signal?: AbortSignal, responseId?: string, callId?: string): Promise<any> {
   const {regionBaseUrl} = await import('./rsi/cloud.js');
   const key = boundKey ?? process.env.COSENS_API_KEY;
   if (!key || /[\s\x00-\x1f\x7f]/.test(key)) throw new Error('Set COSENS_API_KEY to the bare CoSens API key');
   if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
   const common = {baseUrl:regionBaseUrl.parse(scope.region) + '/api/memory', apiKey:key, virtualUserId:scope.virtualUserId, signal};
+  if (name.startsWith('cosens_execution_') && scope.learning) {
+    validate(name,args);
+    const {CloudClient} = await import('./rsi/cloud.js');
+    const client = new CloudClient({api_key:key, region:scope.region as any, virtualUserId:scope.virtualUserId});
+    if (name === 'cosens_execution_create') {
+      const recipe = args.recipe_id ? scope.readRecipe : undefined;
+      const verifyRecipe = args.recipe_id && recipe && recipe.id === args.recipe_id ? async () => {
+        if (!scope.readRecipeExpires || scope.readRecipeExpires <= Date.now()) throw new Error('Recipe read has expired; read it again before learning');
+        const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
+        if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
+        const currentResponse = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+        if (!currentResponse.ok) throw new Error(`CoSens recipe request failed (${currentResponse.status})`);
+        const current = await currentResponse.json() as any;
+        if (!scope.readRecipeExpires || scope.readRecipeExpires <= Date.now()) throw new Error('Recipe read has expired; read it again before learning');
+        if (current?.id !== recipe.id || !recipe.versionId || current.active_version_id !== recipe.versionId || current.selected_version?.id !== recipe.versionId) throw new Error('Recipe active version changed; read it again before learning');
+      } : undefined;
+      const {submit} = await import('./learning.js');
+      const {createHash} = await import('node:crypto');
+      const identity = createHash('sha256').update([scope.region, scope.virtualUserId ?? '', key].join('\0')).digest('hex');
+      return submit(args, identity, responseId!, callId!, client, scope.beforeLearn, key, recipe, signal, verifyRecipe);
+    }
+    if (name === 'cosens_execution_get') return client.execution_get(args.execution_id, signal);
+    if (name === 'cosens_execution_cancel') return client.execution_cancel(args.execution_id, signal);
+    if (name === 'cosens_execution_clarification_answer') return client.execution_clarification_answer(args.execution_id, {question_id:args.question_id, question_revision:args.question_revision, answer:args.answer}, signal);
+    throw new Error('unknown CoSens tool');
+  }
   if (name === 'cosens_memory_recall' && scope.memory) {
     if (Object.keys(args).length !== 1 || typeof args.query !== 'string' || !args.query.trim()) throw new Error('query must be a nonempty string');
     const {memoryRecall} = await import('./memory.js');
@@ -124,16 +157,24 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
     if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
     const response = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
     if (!response.ok) throw new Error(`CoSens recipe request failed (${response.status})`);
-    return response.json();
+    const recipe = await response.json() as any;
+    const selected = recipe?.selected_version;
+    if (recipe?.id === args.recipe_id && selected?.id && selected.id === recipe.active_version_id && selected.content) {
+      const {formatRecipeMarkdown} = await import('./rsi/recipe-file.js');
+      scope.pendingRecipe = {id:args.recipe_id, versionId:selected.id, text:formatRecipeMarkdown(selected.content)};
+    } else scope.pendingRecipe = undefined;
+    return recipe;
   }
   throw new Error('unknown or disabled CoSens tool');
 }
 
 export function validate(name: string, args: any): void {
   const allowed: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data','created_at'],cosens_memory_delete:['uuid','target_type']};
+  Object.assign(allowed, {cosens_execution_create:['task_summary','input_text','artifact','feedback','recipe_id'],cosens_execution_get:['execution_id'],cosens_execution_cancel:['execution_id'],cosens_execution_clarification_answer:['execution_id','question_id','question_revision','answer']});
   const required: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data'],cosens_memory_delete:['uuid','target_type']};
+  Object.assign(required, {cosens_execution_create:['task_summary','input_text','artifact'],cosens_execution_get:['execution_id'],cosens_execution_cancel:['execution_id'],cosens_execution_clarification_answer:['execution_id','question_id','question_revision','answer']});
   if (!args || typeof args !== 'object' || Array.isArray(args) || !allowed[name] || Object.keys(args).some(k => !allowed[name].includes(k)) || required[name].some(k => !(k in args))) throw new Error('invalid tool arguments');
-  if (Object.values(args).some(v => typeof v !== 'string' || !v.trim())) throw new Error('tool arguments must be nonempty strings');
+  if (Object.entries(args).some(([k,v]) => k === 'question_revision' ? !Number.isInteger(v) || (v as number) < 1 : typeof v !== 'string' || !v.trim())) throw new Error('tool arguments must be nonempty strings');
   if (name === 'cosens_memory_delete' && !['episode','document','entity','edge'].includes(args.target_type)) throw new Error('invalid target_type');
   if (name === 'cosens_memory_write' && Buffer.byteLength(args.data, 'utf8') > 30000) throw new Error('data exceeds 30000 UTF-8 bytes');
   if (name === 'cosens_recipe_get' && ['.','..'].includes(args.recipe_id)) throw new Error('invalid recipe ID');
