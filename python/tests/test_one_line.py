@@ -15,7 +15,7 @@ CASE = json.loads((Path(__file__).parents[2] / 'tests/one-line.json').read_text(
 def assert_status_guidance(body, chat=False):
     descriptions = {item['name']: item['description'] for tool in body['tools'] for item in [tool['function'] if chat else tool]}
     for name in ('cosens_execution_create', 'cosens_execution_get'):
-        for phrase in ('Report the exact status', 'queued means only accepted', 'running means learning is still in progress', 'For queued or running, do not claim learning is completed or published', 'promise automatic adoption', 'completed does not mean published', 'Future use depends on the Agent', 'Query the execution when asked'):
+        for phrase in ('Report the exact status', 'queued means only accepted', 'running means learning is still in progress', 'For queued or running, do not claim learning is completed or published', 'promise automatic adoption', 'Do not promise proactive notification or automatic tracking', 'completed does not mean published', 'Future use depends on the Agent', 'Query the execution when needed for the current task or when asked'):
             assert phrase in descriptions[name]
 
 
