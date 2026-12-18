@@ -331,3 +331,27 @@ for (const invalidKey of [undefined,'bad key']) for (const collides of [true,fal
     }
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
+
+test('a failed read handoff can be retried and success is cached', async t => {
+  const oldKey = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'key';
+  t.after(() => { if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey; });
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!String(url).endsWith('/sdk/memory_recall')) return Response.json({});
+    if (++attempts === 1) throw new Error('network failed');
+    return Response.json({ok:true});
+  });
+  const output = [
+    {type:'function_call',id:'item',call_id:'read',name:'cosens_memory_recall',arguments:'{"query":"test"}'},
+    {type:'function_call',id:'other',call_id:'host',name:'host_tool',arguments:'{}'}];
+  const client = cosens(new OpenAI({apiKey:'model',fetch:async () =>
+    Response.json({id:'r',object:'response',created_at:1,model:'m',status:'completed',output})}),
+    {region:'CN',recipes:false});
+  const response = await client.responses.create({model:'m',input:'read'});
+  const retry = () => client.cosens.handle_tool_call(response.id,response.output[0]);
+  await assert.rejects(retry());
+  assert.deepEqual(await retry(), {ok:true});
+  assert.deepEqual(await retry(), {ok:true});
+  assert.equal(attempts, 2);
+});

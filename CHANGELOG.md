@@ -4,6 +4,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens` on npm) are versioned sep
 
 ## Unreleased
 
+- Align the OpenAI wrappers on image-only input, partial authorization failures, optional null fields and read retries. Forward TypeScript profile cancellation and retain Python tool receipts after stream closure.
+
 - Agent recall feedback reports an unconfirmed result on Memory service errors so the model can continue the task. Direct feedback API calls still raise errors. Clarify the distinction between saving preferences and learning a Recipe, and preserve the requested format when using a Recipe.
 
 ## Python 0.12.0 and TypeScript 0.11.0

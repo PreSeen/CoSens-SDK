@@ -339,6 +339,7 @@ def test_recipe_auth_refusal_hides_recipe_and_learning_tools(monkeypatch, status
     assert 'cosens_memory_recall' in names
     assert not any(name == 'cosens_recipe_get' or name.startswith('cosens_execution_') for name in names)
     assert 'CoSens 可以在用户明确同意后学习' not in json.dumps(captured[0]['messages'], ensure_ascii=False)
+    assert 'allowed' in json.dumps(captured[0]['messages'])
     assert 'recipes=authentication_failed' in wrapped._cosens_scope.last_diagnostic
     native.close()
 
@@ -567,3 +568,18 @@ def test_old_handoff_write_invalidates_returned_identity_cache(monkeypatch):
     assert len(profiles)==4
     assert json.loads(captured[-1]['input'][-1]['output'].split('\n', 1)[1])['profile']['profile'] == 'new'
     native.close()
+
+
+@pytest.mark.parametrize("role", ["system", "assistant", "user"])
+def test_no_user_text_preserves_native_input(role, monkeypatch):
+    monkeypatch.setenv("COSENS_API_KEY", "key")
+    captured = []
+    def model(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"id":"r","object":"response","status":"completed","output":[]})
+    native = openai.OpenAI(api_key="model", http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    content = [{"type":"input_image", "image_url":"https://example.org/avatar.png"}] if role == "user" else "context"
+    items = [{"role":role, "content":content}]
+    with native:
+        cosens(native, region="US").responses.create(model="m", input=items)
+    assert captured == [{"model":"m", "input":items}]

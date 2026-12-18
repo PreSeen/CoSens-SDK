@@ -170,3 +170,8 @@ The wrapped client reuses its successful profile response for up to five minutes
 ### Memory and learning reminders
 
 The wrapper counts Unicode code points in completed assistant text visible in the request. At 5,000 it sends one combined memory and learning reminder and resets the count. Only available capabilities are mentioned. A new user message after a reply and every third real tool result also prompt a check. Overlapping checks share one reminder. Follow-ups, tool results, memory writes and learning submissions do not reset the character count. Retrieved context does not count. The SDK uses the next existing model request and never starts training on a timer. Supply the conversation history for cumulative counting. Provider-only history and truncated turns cannot be counted. Saving a preference does not authorize learning.
+
+
+### Retrying a tool handoff
+
+Within the handoff lifetime, the host can retry a failed read with the original response ID and call, including the original arguments. Successful results stay cached. A failed write can have an unknown outcome, so its original failure is retained to prevent replay.

@@ -442,3 +442,26 @@ test('file upload lost response reports unknown without inventing an id or submi
   await assert.rejects(documentUpload({path, signal:controller.signal}), (error:any) => error.name === 'AbortError' && error.uploadStatus === 'unknown' && !('fileId' in error));
   assert.equal(calls, 2);
 });
+
+test('userGet honors cancellation', async t => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    init?.signal?.throwIfAborted();
+    return Response.json({});
+  });
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(userGet({signal:controller.signal}), {name:'AbortError'});
+});
+
+test('model nulls are omitted from optional memory parameters', async t => {
+  const { dispatch } = await import('../src/tools.js');
+  let body: unknown;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    body = JSON.parse(String(init?.body));
+    return Response.json({});
+  });
+  await dispatch('cosens_memory_recall', {query:'x', thread_id:null, limit:null, detailed:null}, {region:'US',memory:true,recipes:false}, 'key');
+  assert.deepEqual(body, {query:'x'});
+});

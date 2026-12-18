@@ -179,7 +179,7 @@ export function userGet(options: MemoryEndpointOptions & VirtualUserSelection & 
   return request('POST', '/user/get', {
     include_private: includePrivate,
     ...(query === undefined ? {} : { query }),
-  }, options, { baseUrl, apiKey });
+  }, options, { baseUrl, apiKey, signal: options.signal });
 }
 
 export function memoryIngest(options: MemoryIngest) {

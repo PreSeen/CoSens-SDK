@@ -139,7 +139,13 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         while (recipeSaved.size > 512) recipeSaved.delete(recipeSaved.keys().next().value!);
       }
       return result;
-    }).finally(() => { captured.pending = false; });
+    }).finally(() => { captured.pending = false; }).catch(error => {
+      // Only failed reads may be retried. A mutation may already have succeeded.
+      if (['cosens_memory_recall', 'cosens_memory_get', 'cosens_timeline_get',
+           'cosens_recipe_get', 'cosens_execution_get'].includes(captured.name))
+        delete captured.result;
+      throw error;
+    });
     return captured.result;
   };
   const observeNative = (native:any, stream:boolean) => {

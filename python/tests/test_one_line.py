@@ -342,3 +342,25 @@ async def test_ineligible_response_invalidates_existing_handoff_across_keys(monk
         await client.cosens.handle_tool_call(first.id,first.output[0])
     assert submissions == []
     native.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_read_handoff_is_retryable(monkeypatch):
+    from types import SimpleNamespace as NS
+    from cosens.wrapper import _HandoffStore
+    store = _HandoffStore()
+    calls = []
+    async def read(name, args, scope):
+        calls.append(name)
+        if len(calls) == 1:
+            raise asyncio.CancelledError
+        return {"found": True}
+    monkeypatch.setattr("cosens.wrapper.dispatch", read)
+    scope = NS(_recipe_store=NS(generation=lambda: 0))
+    call = NS(type="function_call", call_id="r", name="cosens_memory_recall", arguments='{"query":"test"}')
+    store.remember(NS(id="resp", status="completed", output=[call]), scope, "key", {call.name}, False)
+    with pytest.raises(asyncio.CancelledError):
+        await store.handle("resp", call)
+    assert await store.handle("resp", call) == {"found": True}
+    assert await store.handle("resp", call) == {"found": True}
+    assert len(calls) == 2

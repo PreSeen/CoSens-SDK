@@ -27,7 +27,7 @@ def _run(coro):
     return result[0][1]
 
 
-def _remember_event(event, remember):
+def _remember_event(event, remember, seen):
     ids = []
     identifier = _get(event, 'id') or _get(_get(event, 'response'), 'id')
     if identifier:
@@ -40,7 +40,9 @@ def _remember_event(event, remember):
             if _get(call, 'id'):
                 ids.append(_get(call, 'id'))
     for identifier in ids:
-        remember(SimpleNamespace(id=identifier))
+        if isinstance(identifier, str) and identifier not in seen:
+            seen.add(identifier)
+            remember(SimpleNamespace(id=identifier))
 
 
 class _sync_chain:
@@ -48,6 +50,7 @@ class _sync_chain:
         self._events = iter(events)
         self._stream = stream
         self._remember = remember
+        self._seen_ids = set()
         self._closed = False
 
     def __iter__(self):
@@ -63,7 +66,7 @@ class _sync_chain:
                 if self._stream is None:
                     raise
                 event = next(self._stream)
-            _remember_event(event, self._remember)
+            _remember_event(event, self._remember, self._seen_ids)
             return event
         except BaseException:
             self.close()
@@ -180,6 +183,12 @@ class Stream:
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
         self._transferred = False
+        self._completed = []
+
+    @property
+    def completed(self):
+        """Snapshot of completed tool receipts, available even after close."""
+        return [dict(receipt) for receipt in self._completed]
 
     def __iter__(self):
         return self
@@ -224,7 +233,7 @@ class Stream:
     def _iterate(self, request, create, dispatch, enabled, validate, remember):
         current = dict(request)
         chat = 'messages' in current
-        completed = []
+        completed = self._completed
         used = self._used
         for turn in range(5):
             events, calls = [], {}
@@ -405,6 +414,7 @@ class Stream:
 class _async_chain:
     def __init__(self, events, stream, remember=None):
         self._remember = remember
+        self._seen_ids = set()
         self._events = iter(events)
         self._stream = stream
         self._closed = False
@@ -417,7 +427,7 @@ class _async_chain:
             raise StopAsyncIteration
         try:
             event = next(self._events)
-            if self._remember: _remember_event(event, self._remember)
+            if self._remember: _remember_event(event, self._remember, self._seen_ids)
             return event
         except StopIteration:
             pass
@@ -426,7 +436,7 @@ class _async_chain:
             raise StopAsyncIteration
         try:
             event = await self._stream.__anext__()
-            if self._remember: _remember_event(event, self._remember)
+            if self._remember: _remember_event(event, self._remember, self._seen_ids)
             return event
         except BaseException:
             await self.aclose()
@@ -474,6 +484,12 @@ class AsyncStream:
         self._iterator = self._iterate(request, create, dispatch, enabled, validate, remember)
         self._closed = False
         self._transferred = False
+        self._completed = []
+
+    @property
+    def completed(self):
+        """Snapshot of completed tool receipts, available even after close."""
+        return [dict(receipt) for receipt in self._completed]
 
     def __aiter__(self):
         return self
@@ -518,7 +534,7 @@ class AsyncStream:
     async def _iterate(self, request, create, dispatch, enabled, validate, remember):
         current = dict(request)
         chat = 'messages' in current
-        completed = []
+        completed = self._completed
         used = self._used
         for turn in range(5):
             events, calls = [], {}

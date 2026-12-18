@@ -194,6 +194,11 @@ class _HandoffStore:
                     identity = scope._context_scope(scope._tool_api_key).identity
                     scope._recipe_store.put(identity, [response_id, call_id], scope._pending_recipe, generation)
             except BaseException as exc:
+                # Retain failed mutations because their remote outcome is uncertain.
+                if name in {"cosens_memory_recall", "cosens_memory_get", "cosens_timeline_get",
+                            "cosens_recipe_get", "cosens_execution_get"}:
+                    with self.lock:
+                        entry[2][call_id] = (name, raw, None)
                 future.set_exception(exc)
                 raise
             else:
@@ -361,7 +366,7 @@ class Scope:
             self.last_diagnostic = "CoSens context: " + ", ".join(f"{name}={status}" for name, status in result.diagnostics.items())
         if result.diagnostics.get('recipes') == 'authentication_failed':
             self._rsi_auth_failed = True
-        if 'authentication_failed' in result.diagnostics.values():
+        if result.diagnostics.get('recall') == 'authentication_failed':
             self._context_store.clear(self._context_scope(key).identity)
             return args, kwargs, None
         if generation != self._context_store.generation():
@@ -409,6 +414,8 @@ class Scope:
             self.last_diagnostic = request_scope.last_diagnostic
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
             defs = definitions(self.memory, self.recipes, self.learning, self.resolve_document is not None)
+            if not turn.text and not turn.continuation:
+                defs = []
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
