@@ -153,6 +153,12 @@ def trial_indices(plan, existing, base):
     return [index for _, _, index in sorted(ranked)[:2]]
 
 
+_JSON_DELIVERY = (
+    "For JSON deliverables, write only the raw JSON value. "
+    "Do not wrap it in Markdown code fences or add explanatory text."
+)
+
+
 def compile_plan(content, recalled, files, literals):
     patterns = content.pop("patterns")
     rules = content.pop("rules")
@@ -175,6 +181,9 @@ def compile_plan(content, recalled, files, literals):
     for rule in rules:
         if not set(rule["source_pattern_ids"]) <= sources:
             raise ModelOutputError("Rule must cite a currently evidenced pattern")
+    # Keep the host's output contract in the shared procedure, even when replay removes a rule.
+    if not no_action and any(f.get("verify_json_as") for f in files) and _JSON_DELIVERY not in content["instructions"]:
+        content["instructions"] = content["instructions"].rstrip() + "\n\n" + _JSON_DELIVERY
     # Retain version references for the later write, without copying Memory into the queue.
     revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
     verified = [item["experience_id"] for item in recalled if item.get("pattern", {}).get("status") == "addressed"]

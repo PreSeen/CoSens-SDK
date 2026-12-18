@@ -522,6 +522,9 @@ test('confirmed JSON gates perfect assessments without revealing the reference',
   runtime.execute = async (context, files, workspace) => {
     assert.equal(files.length, 0);
     assert.doesNotMatch(JSON.stringify(context), /missed/);
+    const instructions = (context.recipe as typeof content).instructions;
+    assert.equal(instructions.includes('write only the raw JSON value'), runs.length === 0);
+    assert.doesNotMatch(instructions, /confirmed\.json/);
     const output = runs.length ? '{"amount":42, "stale":["a","missed"]}' : '{"stale":["a"],"amount":42}';
     runs.push(output);
     writeFileSync(join(workspace, 'result.json'), output);

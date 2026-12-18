@@ -68,6 +68,9 @@ export async function recallExperiences(execution: Execution, query: string) {
     .slice(0, 8);
 }
 
+const jsonDelivery = 'For JSON deliverables, write only the raw JSON value. ' +
+  'Do not wrap it in Markdown code fences or add explanatory text.';
+
 export function parseProposal(
   value: unknown, recalled: RecalledExperience[], files: EvidenceFile[], hasBase: boolean,
 ): Proposal {
@@ -94,6 +97,9 @@ export function parseProposal(
   for (const { source_pattern_ids } of rules)
     if (source_pattern_ids.some((id) => !sources.has(id)))
       fail('invalid_model_output', 'Unknown source pattern');
+  // Keep the host's output contract in the shared procedure, even when replay removes a rule.
+  if (!no_action && files.some((file) => file.verify_json_as) && !proposal.instructions.includes(jsonDelivery))
+    proposal.instructions = proposal.instructions.trimEnd() + '\n\n' + jsonDelivery;
   const fields = Object.values(renderProposal(proposal));
   const privateValues = [...learning];
   for (const { experience_id, pattern, context } of recalled) {

@@ -423,7 +423,14 @@ def test_host_json_verification_overrides_perfect_model(client, tmp_path, events
         ]}, confirmation_ref="verified", idempotency_key="verified", base=None,
     )
     reference.write_text("{}")
-    runtime = LearningRuntime(output=output)
+    class JsonRuntime(LearningRuntime):
+        def execute(self, context, *args):
+            instructions = context["recipe"]["instructions"]
+            assert instructions.count("write only the raw JSON value") == 1
+            assert "confirmed.json" not in instructions
+            return super().execute(context, *args)
+
+    runtime = JsonRuntime(output=output)
     client.run_pending(runtime=runtime)
     result = client.execution_get(job["id"])
     assert result["status"] == "completed", result["error"]
