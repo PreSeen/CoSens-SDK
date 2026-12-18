@@ -96,7 +96,7 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
     original_dispatch = wrapper_module.dispatch
     async def dispatch(name, args, scope):
         if name == 'cosens_recipe_get':
-            scope._pending_recipe = {'id':'r1', 'version_id':'v1', 'text':'# Recipe\nDo work'}
+            scope._pending_recipe = {'id':'r1', 'version_id':'v1', 'text':'# Recipe\nFresh read' if count == 6 else '# Recipe\nDo work'}
             return {'id':'r1', 'active_version_id':'v1'}
         return await original_dispatch(name, args, scope)
     monkeypatch.setattr(wrapper_module, 'dispatch', dispatch)
@@ -159,7 +159,7 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
         assert not submissions
         asyncio.run(client.cosens.handle_tool_call(fresh.id, fresh.output[0],
                     before_learn=lambda _: approvals.append('fresh') or True))
-        assert approvals[-1] == 'fresh' and len(submissions) == 1
+        assert approvals[-1] == 'fresh' and submissions == ['# Recipe\nFresh read']
         return
     if mode != 'valid':
         from cosens.tools import ToolBatchError

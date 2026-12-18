@@ -75,11 +75,11 @@ for (const mode of ['valid','expired','identity_changed','clone_denied','revoked
   const {cosens} = await import('../src/wrapper.js');
   const savedKey = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY = 'test-key';
   const oldFetch = globalThis.fetch; const originalNow = Date.now; let now = 1_000_000; Date.now = () => now; const submissions: any[] = [];
-  let deny = false;
+  let deny = false, freshRead = false;
   globalThis.fetch = async (url: any, init: any) => {
     const u = String(url);
     if (u.endsWith('/api/rsi/recipes')) return deny ? Response.json({}, {status:403}) : Response.json([]);
-    if (u.includes('/api/rsi/recipes/r1?')) return Response.json({id:'r1', active_version_id:'v1', selected_version:{id:'v1', content:{name:'Recipe', description:'Use it', instructions:'Do work'}}});
+    if (u.includes('/api/rsi/recipes/r1?')) return Response.json({id:'r1', active_version_id:'v1', selected_version:{id:'v1', content:{name:'Recipe', description:'Use it', instructions:freshRead ? 'Fresh read' : 'Do work'}}});
     if (u.endsWith('/api/rsi/executions')) {submissions.push(JSON.parse(init.body)); return Response.json({id:'e1',status:'queued'});}
     throw Error('unexpected '+u);
   };
@@ -123,12 +123,14 @@ for (const mode of ['valid','expired','identity_changed','clone_denied','revoked
         async () => { approvals++; await revoke(); return true; }), /read it again/);
       assert.equal(approvals,mode === 'revoked' ? 0 : 1);
       assert.equal(submissions.length,0);
+      freshRead = true;
       await wrapper.responses.create({input:'read again'});
       const fresh = await wrapper.responses.create({previous_response_id:'ready2',input:'confirm again'});
       assert.equal(submissions.length,0);
       await wrapper.cosens.handle_tool_call(fresh.id,fresh.output[0],() => { approvals++; return true; });
       assert.equal(approvals,mode === 'revoked' ? 1 : 2);
       assert.equal(submissions.length,1);
+      assert.ok(submissions[0].files.some((file:any) => file.role === 'recipe' && file.content.includes('Fresh read')));
       return;
     }
     if (mode !== 'valid') {await assert.rejects(learn); assert.equal(submissions.length,0);}
