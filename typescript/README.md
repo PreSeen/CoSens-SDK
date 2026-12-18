@@ -106,3 +106,9 @@ For cloud RSI, use `new RSIClient({ mode: 'cloud', virtualUserId: 'vu_...' })` t
 Use `await userGet()` for the selected user's profile. It excludes private memories by default; pass `includePrivate: true` to include them, or `query: "..."` to focus the profile request.
 
 For a different Memory deployment, pass both `baseUrl` (the HTTPS Memory API URL, including its deployment-specific path) and `apiKey` to any Memory function: `userGet`, `memoryRecall`, `memoryIngest`, `getMemoryItems`, `getMemoryJob`, `getMemoryExperience`, or `getMemory`. For example, `await memoryRecall({ query: '...', baseUrl: 'https://memory.example/memory', apiKey: '...' })`. The explicit key is used only for that call and must be a non-empty string; invalid explicit keys never fall back to the environment key. The configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
+
+To ingest a document in one call, use `await documentUpload({path: "report.pdf"})` or `await documentUpload({fileId: "file_..."})`. When using a custom Memory `baseUrl`, a path also requires the same region’s `fileBaseUrl` and the explicit `apiKey`. The result is a batch: use `getDocumentBatch` to check processing and `recall_ready`.
+
+If submission fails after uploading a path, the original error carries `fileId` and `submissionStatus: "unknown"`; check the service before retrying. Abort remains an `AbortError`, and the file is not deleted automatically.
+
+If the file upload response is lost or the upload is aborted, the original error has `uploadStatus: "unknown"` and no file ID can be supplied. Do not assume the file was not stored. The SDK does not retry or delete it.

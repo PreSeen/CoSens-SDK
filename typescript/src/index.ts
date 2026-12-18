@@ -1,6 +1,8 @@
 export * from './rsi/index.js';
 export {
   MemoryError,
+  DocumentSubmissionError,
+  UploadOutcomeError,
   memoryRecall,
   memoryWrite,
   memoryDelete,

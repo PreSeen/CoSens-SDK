@@ -46,7 +46,10 @@ export interface EpisodeSource {
   extra?: Record<string, unknown>;
 }
 export interface DocumentUpload extends MemoryEndpointOptions, VirtualUserSelection {
-  fileIds: string[];
+  fileIds?: string[];
+  fileId?: string;
+  path?: string;
+  fileBaseUrl?: string;
   threadId?: string;
   source?: EpisodeSource;
   /** `personal` (default), `company` or `team:<team_id>`. */
@@ -69,6 +72,24 @@ export interface DocumentBatch extends Record<string, unknown> {
   files_total: number;
   files: Record<string, unknown>[];
 }
+/** A file upload failed without a reliable storage result. */
+export class UploadOutcomeError extends Error {
+  readonly uploadStatus = 'unknown';
+  constructor(cause: unknown) {
+    super('File upload outcome is unknown', {cause});
+    this.name = cause instanceof Error && cause.name === 'AbortError' ? 'AbortError' : 'UploadOutcomeError';
+  }
+}
+
+/** A submission failure after the file was stored; its acceptance may be unknown. */
+export class DocumentSubmissionError extends Error {
+  readonly submissionStatus = 'unknown';
+  constructor(readonly fileId: string, cause: unknown) {
+    super('Document submission failed after the file was uploaded', {cause});
+    this.name = 'DocumentSubmissionError';
+  }
+}
+
 export class MemoryError extends Error {
   constructor(
     message: string,
@@ -202,13 +223,25 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
     await openAsBlob(path, mimeType === undefined ? undefined : { type: mimeType }),
     filename ?? basename(path),
   );
-  const payload = await request<{ data?: StoredFile | UnpackedFiles }>(
-    'POST', '/v1/files', form, options, { baseUrl, apiKey },
-    { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
-  );
-  if (!payload?.data || typeof payload.data !== 'object')
-    throw new MemoryError('CoSens file service returned an unexpected response');
-  return payload.data;
+  let payload: { data?: StoredFile | UnpackedFiles };
+  try {
+    payload = await request<{ data?: StoredFile | UnpackedFiles }>(
+      'POST', '/v1/files', form, options, { baseUrl, apiKey, signal: options.signal },
+      { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
+    );
+    if (!payload?.data || typeof payload.data !== 'object' || (!unpack && (typeof payload.data.file_id !== 'string' || !payload.data.file_id)))
+      throw new MemoryError('CoSens file service returned an unexpected response');
+  } catch (error) {
+    if (error instanceof MemoryError || (error instanceof Error && error.name === 'AbortError')) {
+      if (Object.isExtensible(error)) {
+        Object.assign(error, {uploadStatus: 'unknown'});
+        throw error;
+      }
+      throw new UploadOutcomeError(error);
+    }
+    throw error;
+  }
+  return payload.data!;
 }
 
 /**
@@ -227,11 +260,33 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
  * its `error` (`code`, `message`, `retryable`). When the request itself is
  * invalid, `MemoryError.details.errors` lists the refused fields.
  */
-export function documentUpload(options: DocumentUpload) {
-  const { fileIds, waitSeconds, baseUrl, apiKey } = options;
+export function documentUpload(options: DocumentUpload): Promise<DocumentUploadResult> {
+  const { waitSeconds, baseUrl, apiKey } = options;
+  if ([options.fileIds, options.fileId, options.path].filter(value => value !== undefined).length !== 1)
+    throw new TypeError('provide exactly one of fileIds, fileId or path');
+  if (options.path !== undefined) {
+    selectedVirtualUser(options);
+    if ((baseUrl === undefined) !== (apiKey === undefined)) throw new TypeError('baseUrl and apiKey must be supplied together');
+    if (baseUrl !== undefined) serviceUrl(baseUrl);
+    if (baseUrl !== undefined && options.fileBaseUrl === undefined) throw new TypeError('fileBaseUrl is required with a custom Memory baseUrl');
+    if (options.fileBaseUrl !== undefined && apiKey === undefined) throw new TypeError('apiKey is required with fileBaseUrl');
+  } else if (options.fileBaseUrl !== undefined) throw new TypeError('fileBaseUrl requires path');
+  if (waitSeconds !== undefined) boundedInteger(waitSeconds, 'waitSeconds', 0, 3600);
+  if (options.path !== undefined) return uploadFile({path:options.path, virtualUserId:options.virtualUserId, baseUrl:options.fileBaseUrl, apiKey:options.fileBaseUrl === undefined ? undefined : apiKey, signal:options.signal}).then(async stored => {
+    try {
+      return await documentUpload({...options, path:undefined, fileBaseUrl:undefined, fileIds:[stored.file_id]});
+    } catch (error) {
+      // Keep the original error and its cause, including AbortError semantics.
+      if (error instanceof Error && Object.isExtensible(error)) {
+        Object.assign(error, {fileId: stored.file_id, submissionStatus: 'unknown'});
+        throw error;
+      }
+      throw new DocumentSubmissionError(stored.file_id, error);
+    }
+  });
+  const fileIds = options.fileId === undefined ? options.fileIds : [options.fileId];
   if (!Array.isArray(fileIds) || !fileIds.length || !fileIds.every((id) => typeof id === 'string' && id))
     throw new TypeError('fileIds must be a nonempty array of file IDs');
-  if (waitSeconds !== undefined) boundedInteger(waitSeconds, 'waitSeconds', 0, 3600);
   return request<DocumentUploadResult>('POST', '/document/upload', {
     file_ids: fileIds,
     thread_id: options.threadId,
@@ -243,7 +298,7 @@ export function documentUpload(options: DocumentUpload) {
     background: options.background,
     created_at: options.createdAt,
     wait_seconds: waitSeconds,
-  }, options, { baseUrl, apiKey }, { timeoutMs: 120_000 + (waitSeconds ?? 0) * 1000 });
+  }, options, { baseUrl, apiKey, signal: options.signal }, { timeoutMs: 120_000 + (waitSeconds ?? 0) * 1000 });
 }
 
 /** Reads the processing status of an upload batch and of each of its files. */

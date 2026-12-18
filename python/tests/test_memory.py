@@ -373,3 +373,105 @@ def test_user_get_propagates_gateway_failure(monkeypatch):
         asyncio.run(user_get())
     assert exc.value.status == 403
     assert exc.value.code == 'DENIED'
+
+
+def test_document_upload_one_call_regional_identity(monkeypatch, tmp_path):
+    requests = []
+    def mock(request):
+        requests.append((str(request.url), dict(request.headers), request.read()))
+        if request.url.path.endswith('/v1/files'):
+            return httpx.Response(201, json={'data': {'file_id': 'file_1'}})
+        return httpx.Response(200, json={'batch_id': 'batch_1'})
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    async def run():
+        for region in ('cn', 'us'):
+            common = dict(base_url=f'https://{region}.example/memory', file_base_url=f'https://{region}.example/files', api_key='key', virtual_user_id='vu_1')
+            assert (await document_upload(path=path, **common))['batch_id'] == 'batch_1'
+        await document_upload(file_id='existing', base_url='https://cn.example/memory', api_key='key')
+        with pytest.raises(ValueError):
+            await document_upload(path=path, base_url='https://cn.example/memory', api_key='key')
+        with pytest.raises(ValueError):
+            await document_upload(path=path, file_id='existing')
+    asyncio.run(run())
+    assert [x[0] for x in requests] == ['https://cn.example/files/v1/files', 'https://cn.example/memory/document/upload', 'https://us.example/files/v1/files', 'https://us.example/memory/document/upload', 'https://cn.example/memory/document/upload']
+    assert all(x[1].get('x-virtual-user-id') == 'vu_1' for x in requests[:4])
+    assert json.loads(requests[1][2]) == {'file_ids': ['file_1']}
+    assert json.loads(requests[4][2]) == {'file_ids': ['existing']}
+
+
+def test_one_call_preserves_uploaded_file_on_timeout_and_cancellation(monkeypatch, tmp_path):
+    import cosens.memory as memory
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    cause = RuntimeError('original cause')
+    timeout = memory.MemoryError('request timed out')
+    timeout.__cause__ = cause
+    calls = []
+    async def upload(**kwargs):
+        calls.append('file')
+        return {'file_id': 'file_123'}
+    async def run():
+        for error in (timeout, asyncio.CancelledError()):
+            async def fail(*args, **kwargs):
+                calls.append('submit')
+                raise error
+            monkeypatch.setattr(memory, '_request', fail)
+            with pytest.raises(type(error)) as caught:
+                await memory.document_upload(path=path)
+            assert caught.value is error
+            assert error.file_id == 'file_123'
+            assert error.submission_status == 'unknown'
+        assert timeout.__cause__ is cause
+    monkeypatch.setattr(memory, 'upload_file', upload)
+    asyncio.run(run())
+    assert calls == ['file', 'submit', 'file', 'submit']
+
+
+def test_file_upload_lost_response_preserves_error_and_has_no_file_id(monkeypatch, tmp_path):
+    import cosens.memory as memory
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    errors = [memory.MemoryError('timeout'), asyncio.CancelledError()]
+    calls = []
+    async def run():
+        for error in errors:
+            async def fail(*args, **kwargs):
+                calls.append(args[1])
+                raise error
+            monkeypatch.setattr(memory, '_request', fail)
+            with pytest.raises(type(error)) as caught:
+                await memory.document_upload(path=path)
+            assert caught.value is error
+            assert error.upload_status == 'unknown'
+            assert not hasattr(error, 'file_id')
+    asyncio.run(run())
+    assert calls == ['/v1/files', '/v1/files']
+
+
+def test_upload_read_failure_after_partial_stream_has_unknown_outcome(monkeypatch, tmp_path):
+    import cosens.memory as memory
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    failure = OSError('file read failed')
+    calls = []
+    async def broken_stream(stream):
+        calls.append('partial body')
+        yield b'partial body'
+        raise failure
+    async def receive(request):
+        calls.append(request.url.path)
+        await request.aread()
+        return httpx.Response(200, json={'data': {'file_id': 'unexpected'}})
+    monkeypatch.setenv('COSENS_API_KEY', 'fixture-key')
+    monkeypatch.setattr(memory, '_read_off_loop', broken_stream)
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(receive)))
+    async def run():
+        with pytest.raises(OSError) as caught:
+            await memory.document_upload(path=path)
+        assert caught.value is failure
+        assert failure.upload_status == 'unknown'
+        assert not hasattr(failure, 'file_id')
+    asyncio.run(run())
+    assert calls == ['partial body']
