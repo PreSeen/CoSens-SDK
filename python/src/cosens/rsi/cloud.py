@@ -21,7 +21,7 @@ from urllib.request import url2pathname
 import httpx
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
-from .chat_completions import USER_AGENT
+from .._user_agent import USER_AGENT
 from .models import (
     TASK_INPUT_FILENAME,
     ClarificationMode,

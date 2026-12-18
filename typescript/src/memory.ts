@@ -1,3 +1,4 @@
+import { USER_AGENT } from './user-agent.js';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import { rejectVirtualUser, selectedVirtualUser, type VirtualUserSelection } from './virtual-user.js';
@@ -417,6 +418,7 @@ async function request<T = Record<string, unknown>>(
   if (typeof apiKey !== 'string' || !apiKey || /[\s\x00-\x1f\x7f]/.test(apiKey))
     throw new TypeError('Set COSENS_API_KEY to the bare CoSens API key');
   const headers = new Headers({
+    'User-Agent': USER_AGENT,
     'X-Auth-Type': 'api_key',
     Authorization: `Bearer ${apiKey}`,
   });
