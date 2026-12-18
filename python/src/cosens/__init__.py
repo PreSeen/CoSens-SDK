@@ -25,3 +25,7 @@ __all__ = [
     "memory_recall",
     "upload_file",
 ]
+
+from .wrapper import cosens
+
+__all__.append("cosens")

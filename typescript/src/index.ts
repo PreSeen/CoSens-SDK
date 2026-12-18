@@ -22,3 +22,6 @@ export type {
   DocumentUploadResult,
   DocumentBatch,
 } from './memory.js';
+
+export { cosens, COSENS_SCOPE } from "./wrapper.js";
+export type { CoSensOptions, Scope } from "./wrapper.js";
