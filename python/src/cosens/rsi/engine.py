@@ -343,7 +343,11 @@ class Engine:
         if self.package_recipes:
             context["package_recipes"] = True
         recalled = self.recall_experiences(execution, context["analysis"]["rubrics"]["criteria"])
+        constraints = experience.environment_constraints(
+            scripts=self.runs_replay_scripts, package=self.package_recipes or bool(base_resources), files=files,
+        )
         context["experience_learning"] = {
+            "environment_constraints": constraints,
             "recalled": recalled,
             "has_incumbent": bool(experience.incumbent(execution)),
             "can_run_scripts": self.runs_replay_scripts,
@@ -357,7 +361,11 @@ class Engine:
                     self.directory(state) / f"generate-{round_number}.json",
                 )
             ).model_dump(exclude_defaults=True)
-            plan = experience.compile_plan(content, recalled, files, literals)
+            existing = context.get("base_recipe", "")
+            plan = experience.compile_plan(
+                content, recalled, files, literals, constraints=constraints,
+                existing=existing["instructions"] if isinstance(existing, dict) else existing,
+            )
             if plan["no_action"]:
                 if not base:
                     raise ModelOutputError("no_action requires an existing Recipe")
@@ -410,13 +418,20 @@ class Engine:
             "round": round_number,
         }
 
+    def test_id(self, state):
+        key = f"test:{self.execution_id}:{state['input_revision']}:{state['round']}:{state['version_id']}"
+        return key + ":confirm" if state.get("confirmation") else key
+
     def test(self, state):
         execution = self.begin(state, "test", round_number=state["round"])
         # Test IDs are deterministic for graph-node replay; each attempt gets a fresh workspace.
-        test_id = f"test:{self.execution_id}:{state['input_revision']}:{state['round']}:{state['version_id']}"
-        previous = execution.get("rule_trials", {}).get(test_id) or next(
-            (t for t in execution["test_results"] if t["id"] == test_id), None
-        )
+        test_id = self.test_id(state)
+        if state.get("confirmation"):
+            previous = execution.get("confirmation_tests", {}).get(test_id)
+        else:
+            previous = execution.get("rule_trials", {}).get(test_id) or next(
+                (t for t in execution["test_results"] if t["id"] == test_id), None
+            )
         if previous:
             return {"test": previous}
         recipe = state.get("trial") or self.store.version(state["recipe_id"], state["version_id"])
@@ -486,11 +501,16 @@ class Engine:
                 },
             )
             host_limits = {} if self.runs_replay_scripts else {"no_code_execution": True}
+            constraints = experience.environment_constraints(
+                scripts=self.runs_replay_scripts, package=bool(package_files),
+                files=self.files(execution) if task.get("replay_current_case") else (),
+            )
             try:
                 executor_result = self.runtime.execute(
                     {
                         **host_limits,
                         "test_task": {"instruction": task["instruction"]},
+                        "environment_constraints": constraints,
                         "recipe": instructions,
                         "criteria": test_rubrics["criteria"],
                         **({"package_files": sorted(package_files)} if package_files else {}),
@@ -646,11 +666,12 @@ class Engine:
     def _save_test_result(self, state, result, attempt):
         if attempt is not None:
             atomic_json(attempt / "result.json", result)
-        if "trial" in state:
+        if "trial" in state or state.get("confirmation"):
             # Diagnostic variants must not change the Recipe catalogue or become the latest version.
             with self.store.transaction() as conn:
                 execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, state["input_revision"])
-                execution.setdefault("rule_trials", {})[result["id"]] = result
+                collection = "confirmation_tests" if state.get("confirmation") else "rule_trials"
+                execution.setdefault(collection, {})[result["id"]] = result
                 self.store.save(conn, execution)
         else:
             self.store.save_test(
@@ -725,10 +746,28 @@ class Engine:
             trials[rule["id"]] = reduced
             if (not experience.wins(full, base) and experience.wins(reduced, base)
                     and experience.wins(reduced, selected)):
-                selected, rescue = reduced, (trial, key, remaining)
+                selected, rescue = reduced, (trial, key, remaining, rule["id"])
+
+        promote = experience.wins(selected, base)
+        comparison = base or (full if rescue else None)
+        confirmed_removal = None
+        if promote and comparison and not experience.objective_gain(selected, comparison):
+            # Separate IDs keep fresh replays private and resumable without reusing the first scores.
+            winner_state = {**state, "version_id": selected["version_id"], "confirmation": True}
+            if rescue:
+                winner_state.update(trial=rescue[0], trial_base=version)
+            winner_again = self.test(winner_state)["test"]
+            other_again = self.test({
+                **state, "version_id": comparison["version_id"], "confirmation": True,
+            })["test"]
+            promote = experience.wins(winner_again, other_again)
+            if not promote:
+                selected, rescue = full, None
+            elif rescue and comparison is full:
+                confirmed_removal = rescue[3]
 
         if rescue:
-            trial, key, remaining = rescue
+            trial, key, remaining, _ = rescue
             self.store.publish_candidate(
                 self.execution_id, self.owner, self.fence, state["input_revision"],
                 content=trial["content"], version_id=trial["id"], recipe_id=state["recipe_id"],
@@ -737,12 +776,12 @@ class Engine:
             if not self.package_recipes:
                 stage_recipe_package_files(self._recipe_version_directory(trial), self._recipe_resources(version))
             self.store.save_test(self.execution_id, self.owner, self.fence, state["input_revision"], selected)
-        promote = experience.wins(selected, base)
         return {
             "test": selected, "version_id": selected["version_id"],
             "learning_decision": "promote" if promote else "keep",
             "learning_events": experience.events(
                 state, plan, promote, full, selected, trials, execution.get("episode_uuids"),
+                confirmed_removal=confirmed_removal,
             ),
         }
 

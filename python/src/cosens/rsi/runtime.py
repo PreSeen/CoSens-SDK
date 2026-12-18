@@ -220,6 +220,17 @@ _ANALYSIS_SHAPE = (
 )
 
 
+def _environment_guidance(codes):
+    guidance = ""
+    if "scripts_disabled" in codes:
+        guidance += " This host cannot run scripts. Produce outputs directly with the available tools."
+    if "package_read_only" in codes:
+        guidance += " Package files are read-only. Write deliverables to separate paths."
+    if "strict_json" in codes:
+        guidance += " Write valid JSON with exactly the required keys and types, without commentary."
+    return guidance
+
+
 class ChatRuntime:
     def __init__(self, client, owner, check_alive):
         self.client, self.owner, self.check_alive = client, owner, check_alive
@@ -533,8 +544,13 @@ class ChatRuntime:
                                 else:
                                     try:
                                         output = tool.invoke(args)
-                                    except ValidationError:
-                                        output = "Invalid arguments for this tool."
+                                    except ValidationError as error:
+                                        errors = error.errors(include_input=False, include_url=False, include_context=False)
+                                        invalid = {e["loc"][0] for e in errors if e["loc"]}
+                                        fields = sorted(invalid.intersection(tool.schema.model_fields))
+                                        output = "Invalid arguments for this tool. Follow the declared schema."
+                                        if fields:
+                                            output += " Correct fields: " + ", ".join(fields) + "."
                                     except (OSError, ValueError):
                                         self.check_alive()
                                         output = (
@@ -725,6 +741,11 @@ class ChatRuntime:
             "Use a fresh short label for a new pattern. Keep private details out of patterns. "
             "Write the core procedure in instructions. Put each proposed change ONLY in rules, "
             "with a narrow trigger and one operational instruction backed by source_pattern_ids. "
+            "Every rule must specify when and do_not_apply_when, a distinct concrete exclusion. "
+            "Keep old rendered '- When ' lines out of instructions. "
+            "Never copy host constraint codes or turn temporary limits into permanent rules. "
+            "Current requests and observed tool results override prior patterns and historical constraints. Narrow suspected_harmful rules and avoid "
+            "repeating harmful rules in the same situation. "
             "Order up to four rules by confidence, least certain last. The host appends them automatically. "
             "Keep experience identifiers, evidence, scores and notes out of executable content. "
             "If the existing version needs no change, set no_action=true with no rules. "
@@ -732,6 +753,7 @@ class ChatRuntime:
             "Return patterns and rules as top-level arrays of objects alongside name, description, instructions "
             "and the boolean no_action. Use arrays of strings for evidence_locators and source_pattern_ids."
         )
+        learning_instruction += _environment_guidance(context.get("experience_learning", {}).get("environment_constraints", ()))
         if any(file.get("verify_json_as") for file in files):
             learning_instruction += (
                 " For confirmed JSON deliverables, preserve the exact JSON field set required by the task. "
@@ -787,10 +809,13 @@ class ChatRuntime:
                 "produce the resulting deliverable files in the test workspace with the available tools. "
                 f"{file_instruction}"
                 f"{script_instruction}"
+                "Apply rules only within their scope, respecting exclusions. Current requests and observed tool "
+                "results take precedence over recipe assumptions. "
                 "Use only the authorized inputs and report actual results. "
                 "If a tool fails or is unavailable, use another permitted method if it satisfies the criteria. "
                 "Follow the supplied Rubric criteria. For every required check, execute it and report its observed result. "
                 "If these tools cannot perform the task, explain the missing capability. Claim completion only when the required work was executed successfully. No direct shell or network tools are available."
+                + _environment_guidance(context.get("environment_constraints", ()))
             ),
         )
 

@@ -3,9 +3,9 @@
 import asyncio
 import hashlib
 import os
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, TypeAdapter
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, TypeAdapter, model_validator
 
 from .. import memory
 from .models import BundledRecipeContent, Contract, ModelOutputError, RecipeContent
@@ -16,6 +16,17 @@ Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 Kind = Literal["failure_pattern", "success_pattern"]
 
 
+Constraint = Literal["scripts_disabled", "package_read_only", "strict_json"]
+
+
+class Attribution(BaseModel):
+    rule_id: Identifier
+    verdict: Literal["helpful", "harmful", "suspected_harmful", "neutral", "inconclusive"]
+    when: Text | None = None
+    do_not_apply_when: Text | None = None
+    instruction: Text | None = None
+
+
 class PatternState(BaseModel):
     kind: Kind
     root_cause: str
@@ -23,6 +34,8 @@ class PatternState(BaseModel):
     revision: int = Field(strict=True, gt=0)
     recurrence_count: int = Field(strict=True, ge=0)
     side_effect_notes: list[str]
+    attribution: list[Attribution] | None = Field(default=None, max_length=4)
+    environment_constraints: list[Constraint] | None = Field(default=None, max_length=3)
 
 
 class ContextEpisode(BaseModel):
@@ -62,8 +75,18 @@ class Pattern(Contract):
 class Rule(Contract):
     id: Identifier
     when: Text
+    do_not_apply_when: Text
     instruction: Text
     source_pattern_ids: list[Identifier] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def normalize_scope(self):
+        self.when = " ".join(self.when.split())
+        self.do_not_apply_when = " ".join(self.do_not_apply_when.split())
+        self.instruction = " ".join(self.instruction.split())
+        if self.when.casefold() == self.do_not_apply_when.casefold():
+            raise ValueError("Rule activation and exclusion must differ")
+        return self
 
 
 class LearningRecipe(RecipeContent):
@@ -130,12 +153,26 @@ def recall(store, criteria):
     return [item.model_dump(exclude_none=True) for item in sorted(active, key=order)[:8]]
 
 
+def environment_constraints(*, scripts, package, files):
+    codes = []
+    if not scripts:
+        codes.append("scripts_disabled")
+    if package:
+        codes.append("package_read_only")
+    if any(f.get("verify_json_as") for f in files):
+        codes.append("strict_json")
+    return codes
+
+
+def render_rule(rule):
+    return (f"- When {rule['when']}: {rule['instruction']} "
+            f"(Do not apply when: {rule['do_not_apply_when']})")
+
+
 def render(instructions, rules):
     if not rules:
         return instructions
-    return instructions.rstrip() + "\n\n" + "\n".join(
-        f"- When {rule['when']}: {rule['instruction']}" for rule in rules
-    )
+    return instructions.rstrip() + "\n\n" + "\n".join(map(render_rule, rules))
 
 
 def trial_indices(plan, existing, base):
@@ -146,7 +183,7 @@ def trial_indices(plan, existing, base):
     failures = {p["id"] for p in plan["patterns"] if p["kind"] == "failure_pattern"}
     ranked = []
     for index, rule in enumerate(plan["rules"]):
-        if render("", [rule]).strip() in lines:
+        if render_rule(rule) in lines:
             continue
         sources = rule["source_pattern_ids"]
         ranked.append((len(sources) != 1, failures.isdisjoint(sources), index))
@@ -159,7 +196,7 @@ _JSON_DELIVERY = (
 )
 
 
-def compile_plan(content, recalled, files, literals):
+def compile_plan(content, recalled, files, literals, *, existing="", constraints=()):
     patterns = content.pop("patterns")
     rules = content.pop("rules")
     no_action = content.pop("no_action")
@@ -171,8 +208,8 @@ def compile_plan(content, recalled, files, literals):
     ordinary = {item["experience_id"]: item for item in recalled if "pattern" not in item}
     locators = {f["locator"] for f in files if f["role"] != "recipe"}
     for pattern in patterns:
-        existing = ordinary.get(pattern["id"])
-        if existing and any(existing[k] != pattern[k] for k in ("situation", "action")):
+        original = ordinary.get(pattern["id"])
+        if original and any(original[k] != pattern[k] for k in ("situation", "action")):
             raise ModelOutputError("Learning cannot rewrite an ordinary experience")
         if not set(pattern["evidence_locators"]) <= locators:
             raise ModelOutputError("Pattern refers to unauthorized learning evidence")
@@ -181,6 +218,15 @@ def compile_plan(content, recalled, files, literals):
     for rule in rules:
         if not set(rule["source_pattern_ids"]) <= sources:
             raise ModelOutputError("Rule must cite a currently evidenced pattern")
+    # A copied rule in the common procedure would survive its own removal trial.
+    generated = {line.strip() for line in existing.splitlines() if line.strip().startswith("- When ")}
+    generated.update(map(render_rule, rules))
+    if generated:
+        content["instructions"] = "\n".join(
+            line for line in content["instructions"].splitlines() if line.strip() not in generated
+        ).strip()
+        if not no_action and not content["instructions"]:
+            raise ModelOutputError("A reusable core procedure is required apart from the rules")
     # Keep the host's output contract in the shared procedure, even when replay removes a rule.
     if not no_action and any(f.get("verify_json_as") for f in files) and _JSON_DELIVERY not in content["instructions"]:
         content["instructions"] = content["instructions"].rstrip() + "\n\n" + _JSON_DELIVERY
@@ -188,9 +234,9 @@ def compile_plan(content, recalled, files, literals):
     revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
     verified = [item["experience_id"] for item in recalled if item.get("pattern", {}).get("status") == "addressed"]
     plan = dict(patterns=patterns, rules=rules, revisions=revisions, verified=verified,
-                instructions=content["instructions"], no_action=no_action)
+                instructions=content["instructions"], no_action=no_action, environment_constraints=list(constraints))
     content["instructions"] = render(plan["instructions"], rules)
-    private = locators | {item["experience_id"] for item in recalled}
+    private = set(get_args(Constraint)) | locators | {item["experience_id"] for item in recalled}
     private.update(note for item in recalled if "pattern" in item for note in item["pattern"]["side_effect_notes"] if note)
     for item in recalled:
         if context := item.get("context"):
@@ -221,11 +267,20 @@ def wins(candidate, base):
     return base["status"] == "failed" or candidate["score"] > base["score"]
 
 
+def objective_gain(candidate, comparison):
+    """Only a matched, previously failing check can decide a promotion without a second pair."""
+    checks = candidate.get("checks", [])
+    other = comparison.get("checks", [])
+    return (len(checks) == len(other)
+            and all((a["kind"], a["path"]) == (b["kind"], b["path"]) for a, b in zip(checks, other))
+            and any(a["passed"] and not b["passed"] for a, b in zip(checks, other)))
+
+
 def _digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def contribution(full, trial):
+def contribution(full, trial, *, confirmed=False):
     """Require comparable observations. A score gain cannot hide a lost criterion."""
     if trial is None or any(t["status"] == "unverifiable" or t["score"] is None for t in (full, trial)):
         return "inconclusive"
@@ -242,13 +297,13 @@ def contribution(full, trial):
     if wins(full, trial):
         return "helpful"
     if wins(trial, full):
-        return "harmful"
+        return "harmful" if confirmed or objective_gain(trial, full) else "suspected_harmful"
     if a == b and checks == compared and full["score"] == trial["score"] and full["status"] == trial["status"]:
         return "neutral"
     return "inconclusive"
 
 
-def events(state, plan, promote, full, selected, trials, episode_uuids):
+def events(state, plan, promote, full, selected, trials, episode_uuids, *, confirmed_removal=None):
     origin = f"{state['execution_id']}:{state['input_revision']}"
     source = f"{origin}:{state['round']}"
     payloads = []
@@ -261,12 +316,14 @@ def events(state, plan, promote, full, selected, trials, episode_uuids):
             if key not in rule["source_pattern_ids"]:
                 continue
             trial = trials.get(rule["id"])
-            verdict = contribution(full, trial)
+            verdict = contribution(full, trial, confirmed=confirmed_removal == rule["id"])
             if trial and selected is not full and trial is not selected:
                 # The remaining rules have not been independently tested in the reduced winner.
                 verdict = "inconclusive"
             proof.append({
                 "rule_id": rule["id"], "verdict": verdict, "score": full["score"],
+                "when": rule["when"], "do_not_apply_when": rule["do_not_apply_when"],
+                "instruction": rule["instruction"],
                 "comparison_score": trial["score"] if trial else None,
                 **({"comparison_version_id": trial["version_id"]} if trial else {}),
             })
@@ -276,11 +333,14 @@ def events(state, plan, promote, full, selected, trials, episode_uuids):
         outcome, note = "observed", ""
         if "harmful" in direct and "helpful" not in direct:
             outcome, note = "harmful", "Removing a rule improved replay without a measured regression."
-        elif promote and selected is full and "helpful" in direct and "harmful" not in direct:
+        elif promote and selected is full and "helpful" in direct and not direct & {"harmful", "suspected_harmful"}:
             outcome = "accepted"
         elif key in plan.get("verified", ()):
             # An inconclusive trial, a tie, or a new candidate losing does not invalidate prior evidence.
             continue
+        elif "suspected_harmful" in direct and "helpful" not in direct:
+            outcome = "suspected_harmful"
+            note = "A single model comparison favored removal. Check the scope before reusing this rule."
         payloads.append({
             "experience_id": experience_id, "situation": pattern["situation"], "action": pattern["action"],
             "pattern": {
@@ -289,6 +349,8 @@ def events(state, plan, promote, full, selected, trials, episode_uuids):
                 "root_cause": pattern["root_cause"], "source_ref": source,
                 "recipe_id": state["recipe_id"], "recipe_version_id": full["version_id"],
                 "published": promote and selected is full, "attribution": proof,
+                **({"environment_constraints": plan["environment_constraints"]}
+                   if plan.get("environment_constraints") else {}),
                 **({"episode_uuids": episode_uuids} if episode_uuids else {}),
                 "outcome": outcome, "note": note,
             },

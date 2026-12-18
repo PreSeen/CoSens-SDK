@@ -104,10 +104,8 @@ export function parseStructured(
   let raw: unknown;
   try {
     raw = JSON.parse(argumentsText);
-  } catch (error) {
-    return {
-      problem: `The arguments are not valid JSON: ${(error as Error).message}.`,
-    };
+  } catch {
+    return { problem: 'The arguments are not valid JSON. Send one JSON object matching the current schema.' };
   }
   const direct = schema.safeParse(raw);
   if (direct.success) return { data: direct.data };
@@ -341,6 +339,7 @@ export class ChatRuntime implements Runtime {
       stage === 'analysis' && !context.recipe_name
         ? ' Read the task context and propose recipe_name, a short standalone title for the reusable capability in the language of the task. Leave out one-off dates, identifiers and learning filenames.'
         : '';
+    const constraints = Array.isArray(context.environment_constraints) ? context.environment_constraints : [];
     const stageGuidance: Partial<Record<keyof typeof stages, string>> = {
       analysis: ' Treat tools and languages used in past work as implementation choices. Express required outcomes and checks in the Rubric. Require a particular tool or language only when the task explicitly requires it.'
         + ' Identify the primary language of the user’s current task instructions. Read the catalog entry described as Current user request if available. Otherwise read the substantive user messages in the current conversation or the user request in the plain-text context.'
@@ -354,7 +353,10 @@ export class ChatRuntime implements Runtime {
             + 'Never add fields for supporting analysis. Put any required extra explanation in a separate file. '
             + 'Keep input-dependent keys dynamic and do not copy example values.'
           : ''),
-      execution: ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
+      execution: ' The current task and live tool capabilities take priority over Recipe rules. Apply a rule only if its trigger holds and its Do not apply when exclusion does not.'
+        + (constraints.includes('strict_json') ? ' Write raw JSON matching the required fields without Markdown.' : '')
+        + (constraints.includes('package_read_only') ? ' Keep staged files unchanged and write new files separately.' : '')
+        + ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
       assessment: ' When a criterion requires an operation to actually run, verify it from observed tool results and outputs in the executor trace. Credit a fallback method when its observed results meet the criterion. A skipped operation still applies if the requirement calls for it in this run. Score an observed failure of an applicable requirement as a failure and set verifiable=false when the required execution cannot be verified. A saved script or a model-authored claim does not establish execution.'
         + ' Write reason in context.task_language when present, otherwise in the language of the original task in the permitted inputs, or English if unclear. In one or two short, plain sentences, explain what the run produced and the most important requirement it missed or could not verify.'
         + ' Explain failed objective checks or required criteria below the threshold even if the average is high. State concrete expected and observed results when available. Avoid internal field names, raw logs and speculation.',

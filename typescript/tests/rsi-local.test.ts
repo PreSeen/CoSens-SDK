@@ -1608,7 +1608,7 @@ test('all clarification answers create one continuation and only the corrected v
           );
           assert.equal(
             (context.recipe as { instructions: string }).instructions,
-            replayCalls++ === 0 ? 'Write hexadecimal\n\n- When finished: Check the output' : 'Write hexadecimal',
+            replayCalls++ === 0 ? 'Write hexadecimal\n\n- When finished: Check the output (Do not apply when: only planning)' : 'Write hexadecimal',
           );
           writeFileSync(join(workspace, 'result.txt'), '0x2a');
         },

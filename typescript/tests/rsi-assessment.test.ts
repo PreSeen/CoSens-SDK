@@ -44,9 +44,9 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
   return {
     requests, model,
     trace: () => JSON.parse(readFileSync(trace, 'utf8')),
-    execute: () => {
+    execute: (context = {}) => {
       mkdirSync(workspace);
-      return runtime.execute({}, files, workspace, trace);
+      return runtime.execute(context, files, workspace, trace);
     },
     read: (args: object = {}): [string, object] => ['read_evidence', { locator: files[0].locator, ...args }],
     assess: () => runtime.assess({}, files, trace, () => true),
@@ -189,4 +189,25 @@ test('only a confirmed reference requires an exact JSON field set during generat
   await generate(true);
   assert.doesNotMatch(requests[0].messages[0].content, /exact JSON field set/);
   assert.match(requests[1].messages[0].content, /exact JSON field set/);
+});
+
+test('executor explains invalid tool fields without echoing their values', async (t) => {
+  const { model, requests, execute } = setup(t);
+  model(() => [['write_output', { content: { token: 'private-value' } }]]);
+  await execute();
+  const message = requests[1].messages.at(-1).content;
+  assert.match(message, /path/);
+  assert.match(message, /content/);
+  assert.doesNotMatch(message, /private-value|token/);
+  assert.match(requests[0].messages[0].content, /Do not apply when/i);
+  assert.doesNotMatch(requests[0].messages[0].content, /strict_json|package_read_only/);
+});
+
+test('current host constraints give the executor concrete JSON and package instructions', async (t) => {
+  const { model, requests, execute } = setup(t);
+  model(() => [write('done')]);
+  await execute({ environment_constraints: ['strict_json', 'package_read_only'] });
+  const prompt = requests[0].messages[0].content;
+  assert.match(prompt, /raw JSON/);
+  assert.match(prompt, /staged files unchanged/);
 });

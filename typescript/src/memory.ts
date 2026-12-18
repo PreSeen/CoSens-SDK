@@ -136,9 +136,14 @@ export function memoryExperienceSearch(options: MemoryEndpointOptions & VirtualU
   }, options, { baseUrl, apiKey });
 }
 
+export type EnvironmentConstraint = 'scripts_disabled' | 'strict_json' | 'package_read_only';
+
 export interface RuleAttribution {
   rule_id: string;
-  verdict: 'helpful' | 'harmful' | 'neutral' | 'inconclusive';
+  when?: string;
+  do_not_apply_when?: string;
+  instruction?: string;
+  verdict: 'helpful' | 'harmful' | 'suspected_harmful' | 'neutral' | 'inconclusive';
   comparison_version_id?: string;
   score: number | null;
   comparison_score: number | null;
@@ -147,13 +152,14 @@ export interface RuleAttribution {
 export type ExperiencePatternEvent = {
   published?: boolean;
   attribution?: RuleAttribution[];
+  environment_constraints?: EnvironmentConstraint[];
   episode_uuids?: string[];
   event_id: string;
   expected_revision: number;
   kind: 'failure_pattern' | 'success_pattern';
   root_cause: string;
   source_ref: string;
-  outcome: 'observed' | 'accepted' | 'rejected' | 'helpful' | 'harmful';
+  outcome: 'observed' | 'accepted' | 'rejected' | 'helpful' | 'harmful' | 'suspected_harmful';
   note?: string;
   merge_from?: { experience_id: string; revision: number }[];
 } & ({ recipe_id: string; recipe_version_id: string } | { recipe_id?: never; recipe_version_id?: never });

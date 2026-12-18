@@ -232,3 +232,21 @@ def test_executor_empty_searches_do_not_hide_new_pages(chat):
     ] + [[]], text="x" * (3 * n))
     assert len(requests) == 4
     assert not any("No new evidence or output" in m["content"] for m in requests[-1]["messages"] if m["role"] == "user")
+
+
+def test_replay_argument_error_names_only_declared_fields(chat):
+    requests, _ = chat("execute", [[("write_output", {"path": 77, "content": 1, "secret_key": "private"})], []])
+    diagnostic = requests[-1]["messages"][-1]["content"]
+    assert "path" in diagnostic and "content" in diagnostic
+    assert all(value not in diagnostic for value in ("secret_key", "private", "77"))
+
+
+def test_compiler_sees_current_constraints_and_scope(chat):
+    recipe = {"name": "Check", "description": "Inspect", "instructions": "Check", "patterns": [],
+              "rules": [], "no_action": True}
+    requests, _ = chat("generate", [[("RecipeContent", recipe)]], context={"experience_learning": {
+        "environment_constraints": ["scripts_disabled", "package_read_only"],
+    }})
+    fields, prompt = schema_and_prompt(requests[0])
+    assert "do_not_apply_when" in fields["rules"]["items"]["required"]
+    assert "do_not_apply_when" in prompt and "read-only" in prompt and "cannot run scripts" in prompt

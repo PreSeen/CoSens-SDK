@@ -399,6 +399,7 @@ export interface Execution extends ObjectMetadata {
   publication_base_version_id?: string | null;
   memory_region?: import('./cloud.js').CloudOptions['region'];
   rule_trials?: TestResult[];
+  confirmation_tests?: TestResult[];
   pending_publication?: { input_revision: number; version_id: string };
   learning_draft?: import('./experience.js').LearningDraft;
   runtime_config: LocalConfig;

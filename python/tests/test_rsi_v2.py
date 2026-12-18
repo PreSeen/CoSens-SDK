@@ -1914,7 +1914,7 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert completed["result"]["published"]
     content = client.store.version(completed["recipe_id"], completed["recipe_version_id"])["content"]
     assert content["description"] == "Write a fixed task answer"
-    assert content["instructions"] == "Write 42 into answer.txt\n\n- When saving output: Verify the deliverable"
+    assert content["instructions"] == "Write 42 into answer.txt\n\n- When saving output: Verify the deliverable (Do not apply when: no deliverable is requested)"
     assert content["resources"][1]["content"] == generic_contents
     assert len(feedbacks) == 1
     assert "fixed across executions" in prompts[0]

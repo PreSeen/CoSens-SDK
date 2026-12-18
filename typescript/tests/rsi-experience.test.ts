@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { RSIClient, memoryExperienceSearch, memoryExperienceUpsert } from '../src/index.js';
 import { RSIClient as WorkerClient } from '../src/rsi/client.js';
 import { digest, jsonChecks } from '../src/rsi/materials.js';
+import { parseProposal, renderProposal, trialIndices } from '../src/rsi/experience.js';
 import type { Runtime } from '../src/rsi/models.js';
 
 const content = { name: 'Order records', description: 'Preserve the order of records.', instructions: 'Copy the list.' };
@@ -14,7 +15,10 @@ const recalled = (experience_id: string, status: string) => ({
   context: { episodes: [{ uuid: 'ep-prior', text: 'Private recalled detail' }],
     entities: [{ uuid: 'ent-prior', name: 'Private customer' }], related_experience_ids: ['exp-related'] },
   pattern: { kind: 'failure_pattern', root_cause: 'Order lost', status, recurrence_count: 2,
-    revision: 3, side_effect_notes: ['Private caution'] },
+    revision: 3, environment_constraints: ['scripts_disabled'],
+    attribution: [{ rule_id: 'prior', verdict: 'suspected_harmful', score: 0.5, comparison_score: 1,
+      when: 'historical', instruction: 'Inspect', do_not_apply_when: 'incomplete' }],
+    side_effect_notes: ['Private caution'] },
 });
 
 function fixture(t: TestContext) {
@@ -83,8 +87,8 @@ function fixture(t: TestContext) {
           action: 'Verify position', evidence_locators,
         })),
         rules: [
-          { id: 'verify', when: 'ordered', instruction: 'Verify position', source_pattern_ids: ['exp_order'] },
-          { id: 'change', when: 'unsorted', instruction: 'Sort alphabetically', source_pattern_ids: ['sort'] },
+          { id: 'verify', when: 'ordered', do_not_apply_when: 'order is irrelevant', instruction: 'Verify position', source_pattern_ids: ['exp_order'] },
+          { id: 'change', when: 'unsorted', do_not_apply_when: 'input order matters', instruction: 'Sort alphabetically', source_pattern_ids: ['sort'] },
         ],
       };
     },
@@ -118,8 +122,14 @@ test('Experience Learning replays the baseline and removes a harmful rule before
   assert.equal(result.result?.published, true);
   assert.equal(result.result?.learning_decision, 'promote');
   assert.deepEqual(result.test_results.map(({ score }) => score), [0.3, 0.8, 1]);
-  assert.deepEqual(runs.slice(2), ['Copy the list.\n\n- When unsorted: Sort alphabetically', 'Copy the list.\n\n- When ordered: Verify position']);
-  assert.equal(runs.at(-1), 'Copy the list.\n\n- When ordered: Verify position');
+  assert.deepEqual(runs.slice(2, 4), ['Copy the list.\n\n- When unsorted: Sort alphabetically (Do not apply when: input order matters)', 'Copy the list.\n\n- When ordered: Verify position (Do not apply when: order is irrelevant)']);
+  assert.deepEqual(runs.slice(4), [runs[3], runs[1]]);
+  const confirmations = worker.execution_get(result.id).confirmation_tests!;
+  assert.equal(confirmations.length, 2);
+  assert.equal(new Set([...confirmations, ...result.test_results].map((row) => row.id)).size, 5);
+  assert.equal(new Set([...confirmations, ...result.test_results].map((row) => row.workspace)).size, 5);
+  assert.ok(confirmations.every((row) => row.rubrics_version_id === result.rubrics_version_id));
+  assert.doesNotMatch(JSON.stringify(result), /confirmation_tests|scripts_disabled/);
   assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
   assert.ok(calls.every(({ url, headers }) => url.startsWith('https://rsi-dev.cosens.ai/api/memory/experiences/')
     && headers.get('authorization') === 'Bearer test-secret' && !headers.has('x-virtual-user-id')));
@@ -138,11 +148,12 @@ test('Experience Learning replays the baseline and removes a harmful rule before
   assert.equal(removed.pattern.recipe_version_id, result.test_results[0].version_id);
   assert.match(removed.experience_id, /^exp_[a-f0-9]{64}$/);
   assert.equal(removed.pattern.expected_revision, 0);
-  assert.equal(removed.pattern.outcome, 'harmful');
+  assert.equal(removed.pattern.outcome, 'suspected_harmful');
   assert.equal(removed.pattern.source_ref, result.id + ':1:1');
   assert.equal(retained.pattern.published, false);
   assert.equal(removed.pattern.published, false);
-  assert.deepEqual(removed.pattern.attribution, [{ rule_id: 'change', verdict: 'harmful',
+  assert.deepEqual(removed.pattern.attribution, [{ rule_id: 'change', verdict: 'suspected_harmful',
+    when: 'unsorted', do_not_apply_when: 'input order matters', instruction: 'Sort alphabetically',
     comparison_version_id: result.recipe_version_id, score: 0.3, comparison_score: 1 }]);
   assert.doesNotMatch(JSON.stringify(result), /Private caution|source_pattern_ids/);
 });
@@ -321,14 +332,15 @@ test('a winning full candidate tests every changed rule privately and attributes
     scores: [{ criterion_id: 'order', score: runs.at(-1)!.includes('Verify') ? 1 : 0.8, evidence: 'result.txt' }] });
   const result = await run();
   assert.equal(result.result?.published, true);
-  assert.equal(runs.length, 4);
+  assert.equal(runs.length, 6);
   assert.equal(result.test_results.length, 2);
   assert.equal(worker.recipe_get(base.id).latest_version_id, result.recipe_version_id);
   const [proved, neutral] = batches.at(-1)!.body.items.map((row: any) => row.pattern);
   assert.equal(proved.outcome, 'accepted');
   assert.equal(neutral.outcome, 'observed');
   assert.equal(neutral.attribution[0].verdict, 'neutral');
-  assert.deepEqual(proved.attribution, [{ rule_id: 'verify', verdict: 'helpful', score: 1, comparison_score: 0.8,
+  assert.deepEqual(proved.attribution, [{ rule_id: 'verify', verdict: 'helpful',
+    when: 'ordered', do_not_apply_when: 'order is irrelevant', instruction: 'Verify position', score: 1, comparison_score: 0.8,
     comparison_version_id: proved.attribution[0].comparison_version_id }]);
   assert.notEqual(proved.attribution[0].comparison_version_id, result.recipe_version_id);
   assert.doesNotMatch(JSON.stringify(result), /rule_id|source_pattern_ids|rule_trials/);
@@ -345,7 +357,7 @@ test('the first rule can be removed and a reduced candidate can rescue a failed 
   const result = await run();
   assert.equal(result.result?.published, true);
   assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
-  assert.equal(batches.at(-1)!.body.items[1].pattern.outcome, 'harmful');
+  assert.equal(batches.at(-1)!.body.items[1].pattern.outcome, 'suspected_harmful');
 });
 
 test('unchanged rules skip trials and unproven observations cannot overwrite an addressed pattern', async (t) => {
@@ -354,7 +366,7 @@ test('unchanged rules skip trials and unproven observations cannot overwrite an 
   runtime.assess = async () => ({ verifiable: true, reason: 'Tie below the maximum',
     scores: [{ criterion_id: 'order', score: 0.9, evidence: 'result.txt' }] });
   worker.store.tx(() => {
-    const version = worker.store.append(base, { ...content, instructions: 'Copy the list.\n\n- When ordered: Verify position' });
+    const version = worker.store.append(base, { ...content, instructions: 'Copy the list.\n\n- When ordered: Verify position (Do not apply when: order is irrelevant)' });
     worker.store.publishRecipeVersion(base.id, version.id);
   });
   const generate = runtime.generate;
@@ -458,11 +470,11 @@ test('two trials prioritize single sources and leave untested and incomparable r
   const { runtime, run, worker, runs, batches } = fixture(t);
   const generate = runtime.generate;
   runtime.generate = async (...args) => {
-    const out = await generate(...args) as { rules: { id: string; when: string; instruction: string; source_pattern_ids: string[] }[] };
+    const out = await generate(...args) as { rules: { id: string; when: string; do_not_apply_when: string; instruction: string; source_pattern_ids: string[] }[] };
     out.rules[0].source_pattern_ids = ['exp_order', 'sort'];
     out.rules.push(
-      { id: 'check', when: 'done', instruction: 'Review', source_pattern_ids: ['sort'] },
-      { id: 'verify_names', when: 'ready', instruction: 'Verify spelling', source_pattern_ids: ['sort'] },
+      { id: 'check', when: 'done', do_not_apply_when: 'incomplete', instruction: 'Review', source_pattern_ids: ['sort'] },
+      { id: 'verify_names', when: 'ready', do_not_apply_when: 'drafting', instruction: 'Verify spelling', source_pattern_ids: ['sort'] },
     );
     return out;
   };
@@ -472,7 +484,7 @@ test('two trials prioritize single sources and leave untested and incomparable r
       { id: 'format', description: 'Format', source: 'agent_inference', required: false },
     ] } });
   runtime.assess = async () => {
-    const [order, format] = [[0.9, 1], [0.8, 0.8], [0.8, null], [1, 0.8]][runs.length - 1];
+    const [order, format] = [[0.9, 1], [0.8, 0.8], [0.8, null], [1, 0.8], [0.9, 1], [0.8, 0.8]][runs.length - 1];
     return { verifiable: true, reason: 'Rank', scores: [
       { criterion_id: 'order', score: order, evidence: 'result.txt' },
       { criterion_id: 'format', status: format === null ? 'unverified' : 'verified', score: format, evidence: 'result.txt' },
@@ -480,8 +492,8 @@ test('two trials prioritize single sources and leave untested and incomparable r
   };
   const result = await run();
   assert.equal(result.result?.published, true);
-  assert.equal(runs.length, 4);
-  assert.ok(runs.slice(2).every((text) => text.includes('Verify position') && text.includes('Verify spelling')));
+  assert.equal(runs.length, 6);
+  assert.ok(runs.slice(2, 4).every((text) => text.includes('Verify position') && text.includes('Verify spelling')));
   assert.equal(result.test_results.length, 2);
   assert.equal(worker.execution_get(result.id).rule_trials?.length, 2);
   const [first, second] = batches.at(-1)!.body.items.map((row: any) => row.pattern);
@@ -513,7 +525,7 @@ test('failed objective checks cannot turn an unverified required score into a co
 
 
 test('confirmed JSON gates perfect assessments without revealing the reference', async (t) => {
-  const { client, request, worker, runtime, runs } = fixture(t);
+  const { client, request, worker, runtime, runs, batches } = fixture(t);
   const path = join(worker.data_dir, 'confirmed.json');
   writeFileSync(path, '{"stale":["a","missed"],"amount":42}');
   const job = await client.execution_create({ ...request, evidence: { ...request.evidence,
@@ -521,7 +533,8 @@ test('confirmed JSON gates perfect assessments without revealing the reference',
   writeFileSync(path, '{}');
   runtime.execute = async (context, files, workspace) => {
     assert.equal(files.length, 0);
-    assert.doesNotMatch(JSON.stringify(context), /missed/);
+    assert.doesNotMatch(JSON.stringify(context), /missed|scripts_disabled/);
+    assert.deepEqual(context.environment_constraints, ['strict_json']);
     const instructions = (context.recipe as typeof content).instructions;
     assert.equal(instructions.includes('write only the raw JSON value'), runs.length === 0);
     assert.doesNotMatch(instructions, /confirmed\.json/);
@@ -540,6 +553,7 @@ test('confirmed JSON gates perfect assessments without revealing the reference',
   assert.equal(result.result?.published, false);
   assert.equal(runs.length, 2);
   assert.doesNotMatch(JSON.stringify(result.test_results[0].checks), /missed/);
+  assert.deepEqual(batches[0].body.items[0].pattern.environment_constraints, ['strict_json']);
 });
 
 
@@ -562,4 +576,129 @@ test('JSON reference comparison preserves precision, integer fields, unique keys
   assert.equal(passed('{"a":1,"b":9007199254740993,"c":12e-1}'), true);
   writeFileSync(ref.path, '{}');
   assert.throws(() => passed('{}'), /integrity/);
+});
+
+test('a provisional reduced winner that loses confirmation stays private and cannot verify patterns', async (t) => {
+  const { run, runtime, runs, worker, base, batches } = fixture(t);
+  const assess = runtime.assess;
+  runtime.assess = async (...args) => runs.length < 5 ? assess(...args)
+    : { verifiable: true, reason: 'Reversal', scores: [
+      { criterion_id: 'order', score: runs.at(-1)!.includes('Verify') ? 0.8 : 1, evidence: 'result.txt' },
+    ] };
+  const result = await run();
+  assert.equal(result.result?.learning_decision, 'keep');
+  assert.equal(result.recipe_version_id, result.test_results[0].version_id);
+  assert.equal(worker.recipe_get(base.id).latest_version_id, result.recipe_version_id);
+  assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
+  assert.equal(result.test_results.length, 2);
+  assert.equal(runs.length, 6);
+  assert.deepEqual(batches.map(({ body }) => body.validate_only), [false]);
+  assert.ok(batches[0].body.items.every(({ pattern }: any) => !pattern.published && pattern.outcome !== 'accepted'));
+});
+
+test('a first full winner skips confirmation', async (t) => {
+  const { client, request, worker, runtime, runs } = fixture(t);
+  const created = await client.execution_create({ evidence: request.evidence, idempotency_key: 'first' });
+  runtime.assess = async () => ({ verifiable: true, reason: 'Perfect',
+    scores: [{ criterion_id: 'order', score: 1, evidence: 'result.txt' }] });
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(created.id);
+  assert.equal(result.result?.learning_decision, 'promote');
+  assert.equal(runs.length, 3);
+});
+
+test('a first reduced winner confirms harm by beating the full version twice', async (t) => {
+  const { client, request, worker, runtime, runs, batches } = fixture(t);
+  const created = await client.execution_create({ evidence: request.evidence, idempotency_key: 'first' });
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(created.id);
+  assert.equal(result.result?.learning_decision, 'promote');
+  assert.equal(runs.length, 5);
+  assert.deepEqual(runs.slice(3), [runs[2], runs[0]]);
+  assert.equal(batches[0].body.items[1].pattern.outcome, 'harmful');
+});
+
+test('direct objective gain confirms harm and skips confirmation without a baseline', async (t) => {
+  const { client, request, worker, runtime, runs, batches } = fixture(t);
+  const created = await client.execution_create({ evidence: request.evidence, idempotency_key: 'first' });
+  worker.store.tx(() => {
+    const current = worker.execution_get(created.id);
+    current.policy.test_task!.checks = [{ kind: 'text_equals', path: 'result.txt', value: 'ordered' }];
+    worker.store.save(current);
+  });
+  const execute = runtime.execute;
+  runtime.execute = async (...args) => {
+    const reply = await execute(...args);
+    writeFileSync(join(args[2], 'result.txt'), runs.at(-1)!.includes('Sort') ? 'sorted' : 'ordered');
+    return reply;
+  };
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(created.id);
+  assert.equal(result.result?.learning_decision, 'promote');
+  assert.equal(runs.length, 3);
+  assert.equal(batches[0].body.items[1].pattern.outcome, 'harmful');
+});
+
+test('scope fields are separate, single-line, nonempty, private and part of rule identity', () => {
+  const rule = { id: 'rule', when: 'ordered', instruction: 'Check order', source_pattern_ids: ['pattern'] };
+  const proposal = { ...content, no_action: false, patterns: [{ id: 'pattern', kind: 'success_pattern',
+    situation: 'Ordered', action: 'Keep order', root_cause: 'Sequence matters', evidence_locators: ['material_input'] }] };
+  const parse = (fields: object) => parseProposal({ ...proposal, rules: [{ ...rule, ...fields }] }, [],
+    [{ role: 'context', locator: 'material_input' } as any], true);
+  for (const value of [undefined, '  ', 'x'.repeat(401), 'ORDERED', 'material_input'])
+    assert.throws(() => parse({ do_not_apply_when: value }), { code: 'invalid_model_output' });
+  assert.equal(parse({ do_not_apply_when: 'a\nb' }).rules[0].do_not_apply_when, 'a b');
+  const before = parse({ do_not_apply_when: 'optional' });
+  const lines = new Set(renderProposal(before).instructions.split('\n'));
+  assert.equal(trialIndices(before, lines).length, 0);
+  const after = parse({ do_not_apply_when: 'explicitly waived' });
+  assert.equal(trialIndices(after, lines).length, 1);
+  assert.equal(renderProposal(after, 0).instructions, content.instructions);
+});
+
+test('copied base rules stay out of shared instructions and historical constraints stay in generation', async (t) => {
+  const { runtime, worker, base, run, runs, batches } = fixture(t);
+  const old = '- When ordered: Verify position (Do not apply when: stale exclusion)';
+  runtime.assess = async () => ({ verifiable: true, reason: 'Comparable',
+    scores: [{ criterion_id: 'order', score: 0.9, evidence: 'result.txt' }] });
+  worker.store.tx(() => {
+    const version = worker.store.append(base, { ...content, instructions: content.instructions + '\n\n' + old });
+    worker.store.publishRecipeVersion(base.id, version.id);
+  });
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const learning = args[0].experience_learning as any;
+    assert.equal(learning.can_run_scripts, true);
+    assert.deepEqual(learning.environment_constraints, []);
+    assert.deepEqual(learning.recalled[0].pattern.environment_constraints, ['scripts_disabled']);
+    assert.equal(learning.recalled[0].pattern.attribution[0].verdict, 'suspected_harmful');
+    return { ...await generate(...args) as object, instructions: content.instructions + '\n\n' + old };
+  };
+  const result = await run();
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.doesNotMatch(runs[0], /stale exclusion|scripts_disabled/);
+  assert.doesNotMatch(runs[2], /Verify position|stale exclusion|order is irrelevant/);
+  assert.doesNotMatch(JSON.stringify(batches), /scripts_disabled/);
+});
+
+test('a tie on confirmation cannot verify a full winner or demote an addressed pattern', async (t) => {
+  const { run, runtime, runs, batches, worker, base } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const out = await generate(...args) as { patterns: { id: string }[]; rules: { source_pattern_ids: string[] }[] };
+    out.patterns[1].id = 'exp_solved';
+    out.rules[1].source_pattern_ids = ['exp_solved'];
+    return out;
+  };
+  runtime.assess = async () => ({ verifiable: true, reason: 'Compared',
+    scores: [{ criterion_id: 'order', score: [0.9, 0.8, 0.7, 1, 0.8, 0.8][runs.length - 1], evidence: 'result.txt' }] });
+  const result = await run();
+  assert.equal(result.result?.learning_decision, 'keep');
+  assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
+  assert.equal(runs.length, 6);
+  assert.equal(batches.length, 1);
+  const items = batches[0].body.items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].experience_id, 'exp_order');
+  assert.equal(items[0].pattern.outcome, 'observed');
 });

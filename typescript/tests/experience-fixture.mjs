@@ -32,6 +32,6 @@ export function proposalFields(files) {
       action: 'Check the output', root_cause: 'Verification prevents missed requirements',
       evidence_locators: [evidence.locator],
     }],
-    rules: [{ id: 'check', when: 'finished', instruction: 'Check the output', source_pattern_ids: ['verify'] }],
+    rules: [{ id: 'check', when: 'finished', do_not_apply_when: 'only planning', instruction: 'Check the output', source_pattern_ids: ['verify'] }],
   };
 }

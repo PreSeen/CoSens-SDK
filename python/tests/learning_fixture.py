@@ -11,7 +11,7 @@ def proposal(catalog):
             "evidence_locators": [source["locator"]],
         }],
         "rules": [{"id": "validate", "when": "saving output", "instruction": "Verify the deliverable",
-                   "source_pattern_ids": ["format"]}],
+                   "do_not_apply_when": "no deliverable is requested", "source_pattern_ids": ["format"]}],
     }
 
 

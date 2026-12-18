@@ -59,7 +59,7 @@ class LearningRuntime(FileRuntime):
             "id": "exp_format", "kind": "failure_pattern", "situation": "Numeric output",
             "root_cause": "Inconsistent serialization", "action": "Check decimal notation",
             "evidence_locators": [files[0]["locator"]],
-        }], rules=[{"id": "format", "when": "writing numbers",
+        }], rules=[{"id": "format", "when": "writing numbers", "do_not_apply_when": "writing labels",
                    "instruction": "Check decimal notation", "source_pattern_ids": ["exp_format"]}])
 
     def execute(self, context, files, workspace, trace_path):
@@ -290,7 +290,7 @@ def test_host_episode_ids_are_part_of_the_request_and_survive_restart(tmp_path, 
     assert events[0]["pattern"]["episode_uuids"] == ["host-ep"]
 
 
-@pytest.mark.parametrize("private", ["Private recalled detail", "Private customer", "ep-prior", "ent-prior", "exp-related"])
+@pytest.mark.parametrize("private", ["Private recalled detail", "Private customer", "ep-prior", "ent-prior", "exp-related", "scripts_disabled", "strict_json"])
 def test_recalled_context_cannot_be_copied_into_recipe(client, tmp_path, events, private):
     class Leaking(LearningRuntime):
         def generate(self, *args):
@@ -396,7 +396,7 @@ def test_shared_rule_gain_does_not_verify_each_source_or_erase_past_success():
     state = dict(execution_id="execution", recipe_id="recipe", input_revision=1, round=1)
     plan = dict(patterns=[dict(id=k, kind="failure_pattern", situation="formatting", action="check",
                                root_cause="inconsistent output") for k in ("old", "new")],
-                rules=[dict(id="r", source_pattern_ids=["old", "new"])],
+                rules=[dict(id="r", when="a", do_not_apply_when="b", instruction="c", source_pattern_ids=["old", "new"])],
                 verified=["old"], revisions={"old": 3})
     event, = feedback(state, plan, True, full, full, {"r": trial}, None)
     assert event["experience_id"] != "old"
@@ -428,6 +428,7 @@ def test_host_json_verification_overrides_perfect_model(client, tmp_path, events
             instructions = context["recipe"]["instructions"]
             assert instructions.count("write only the raw JSON value") == 1
             assert "confirmed.json" not in instructions
+            assert "strict_json" in context["environment_constraints"]
             return super().execute(context, *args)
 
     runtime = JsonRuntime(output=output)
@@ -448,10 +449,10 @@ def test_trial_budget_prioritizes_independent_failures_and_skips_unbeatable_base
     from cosens.rsi.experience import trial_indices
     plan = dict(patterns=[dict(id=k, kind=kind+"_pattern") for k, kind in
                           [("a", "success"), ("b", "failure"), ("c", "failure")]],
-                rules=[dict(id=str(i), when="ready", instruction=str(i), source_pattern_ids=ids)
+                rules=[dict(id=str(i), when="ready", do_not_apply_when="archived", instruction=str(i), source_pattern_ids=ids)
                        for i, ids in enumerate([["a", "b"], ["a"], ["b"], ["c"]])])
     assert trial_indices(plan, "", None) == [2, 3]
-    assert trial_indices(plan, "- When ready: 2", None) == [3, 1]
+    assert trial_indices(plan, "- When ready: 2 (Do not apply when: archived)", None) == [3, 1]
     assert trial_indices(plan, "", {"score": 1, "status": "passed"}) == []
 
 
@@ -486,3 +487,109 @@ def test_json_verification_preserves_types_precision_and_snapshot_integrity(tmp_
     (tmp_path / "verified").write_text("{}")
     with pytest.raises(ValueError, match="integrity"):
         json_checks([reference], [output])
+
+
+@pytest.mark.parametrize("boundary", [None, "  ", "writing numbers"])
+def test_exclusion_must_be_explicit_and_distinct(boundary):
+    from pydantic import ValidationError
+    from cosens.rsi.experience import Rule
+
+    data = dict(id="r", when="writing numbers", instruction="Check", source_pattern_ids=["p"])
+    if boundary is not None:
+        data["do_not_apply_when"] = boundary
+    with pytest.raises(ValidationError):
+        Rule.model_validate(data)
+
+
+def test_boundary_only_update_is_a_real_edit_and_ablation_removes_it(client, tmp_path, events):
+    seen = []
+
+    class Change(LearningRuntime):
+        def generate(self, context, *args):
+            output = super().generate(context, *args)
+            output["instructions"] = context["base_recipe"]["instructions"]
+            output["rules"][0]["do_not_apply_when"] = "amounts are estimates"
+            return output
+
+        def execute(self, context, *args):
+            seen.append(context["recipe"]["instructions"])
+            return super().execute(context, *args)
+
+        def assess(self, *args):
+            result = super().assess(*args)
+            result["scores"][0]["score"] = .9
+            return result
+
+    base = learn(client, tmp_path, LearningRuntime())
+    update = learn(client, tmp_path, Change(), base["recipe_version_id"])
+    assert update["status"] == "completed", update["error"]
+    assert len(seen) == 3
+    assert "amounts are estimates" in seen[0] and "writing labels" not in seen[0]
+    assert "writing labels" in seen[1]
+    assert all(t not in seen[2] for t in ("writing labels", "amounts are estimates", "Check decimal notation"))
+    row = events[-1]["pattern"]["attribution"][0]
+    assert (row["when"], row["do_not_apply_when"], row["instruction"]) == (
+        "writing numbers", "amounts are estimates", "Check decimal notation",
+    )
+
+
+@pytest.mark.parametrize("second, published", [((.95, .85), True), ((.85, .85), False), ((.8, .95), False)])
+def test_model_only_promotion_needs_a_fresh_private_pair(client, tmp_path, events, second, published):
+    base = learn(client, tmp_path, LearningRuntime())
+    scores = iter([1, .85, *second])
+
+    class Improve(LearningRuntime):
+        def generate(self, *args):
+            return dict(super().generate(*args), instructions="Write carefully.")
+
+        def assess(self, *args):
+            result = super().assess(*args)
+            result["scores"][0]["score"] = next(scores)
+            return result
+
+    changed = learn(client, tmp_path, Improve(), base["recipe_version_id"])
+    assert changed["status"] == "completed", changed["error"]
+    assert changed["result"]["published"] is published
+    assert len(changed["test_results"]) == 2
+    confirmations = list(changed["confirmation_tests"].values())
+    assert {t["version_id"]: t["score"] for t in confirmations} == {
+        changed["recipe_version_id"]: second[0], base["recipe_version_id"]: second[1],
+    }
+    assert len({t["trace_path"] for t in confirmations + changed["test_results"]}) == 4
+    assert {t["rubrics_version_id"] for t in confirmations} == {changed["rubrics_version_id"]}
+    assert events[-1]["pattern"]["published"] is published
+    active = client.recipe_get(base["recipe_id"])["active_version_id"]
+    assert active == (changed if published else base)["recipe_version_id"]
+
+
+@pytest.mark.parametrize("second, outcome, published", [
+    ((1, .4), "harmful", True), ((.9, .9), "suspected_harmful", False),
+])
+def test_unconfirmed_model_regression_is_only_a_caution(client, tmp_path, events, second, outcome, published):
+    scores = iter([.4, 1, *second])
+
+    class Weak(LearningRuntime):
+        def assess(self, *args):
+            result = super().assess(*args)
+            result["scores"][0]["score"] = next(scores)
+            return result
+
+    result = learn(client, tmp_path, Weak())
+    assert result["status"] == "completed", result["error"]
+    assert result["result"]["published"] is published
+    assert len(result["test_results"]) == (2 if published else 1)
+    pattern = events[0]["pattern"]
+    assert pattern["outcome"] == pattern["attribution"][0]["verdict"] == outcome
+    assert pattern["note"]
+
+
+def test_unconfirmed_preference_never_demotes_verified_pattern():
+    from cosens.rsi.experience import events as feedback
+
+    full = dict(version_id="a", status="failed", score=.5, checks=[], scores=[])
+    trial = {**full, "version_id": "b", "status": "passed", "score": .9}
+    plan = dict(patterns=[dict(id="p", kind="failure_pattern", situation="s", root_cause="c", action="a")],
+                rules=[dict(id="r", when="a", do_not_apply_when="b", instruction="i", source_pattern_ids=["p"])],
+                revisions={"p": 3}, verified=["p"])
+    state = dict(execution_id="e", recipe_id="r", input_revision=1, round=1)
+    assert feedback(state, plan, False, full, full, {"r": trial}, None) == []

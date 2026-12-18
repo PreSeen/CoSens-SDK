@@ -53,6 +53,7 @@ test('local update keeps Recipe resources through generation, testing, and the f
       },
       async generate(context, files) {
         assert.deepEqual(context.base_recipe, content);
+        assert.deepEqual((context.experience_learning as any).environment_constraints, ['package_read_only']);
         assert.deepEqual(context.base_recipe_resources, [
           { path: 'assets/data.bin', size: 2 },
           { path: 'scripts/report.py', size: 17, text: 'print("fixture")\n' },
@@ -61,6 +62,7 @@ test('local update keeps Recipe resources through generation, testing, and the f
         return { ...proposalFields(files), ...content, instructions: 'Create answer.txt from the template.' };
       },
       async execute(context, _files, workspace, trace) {
+        assert.deepEqual(context.environment_constraints, ['package_read_only']);
         assert.deepEqual(context.package_files, [...resources.keys()]);
         assert.deepEqual(readFileSync(join(dirname(workspace), 'scripts/report.py')), resources.get('scripts/report.py'));
         assert.deepEqual(readFileSync(join(workspace, 'templates/example.txt')), resources.get('templates/example.txt'));

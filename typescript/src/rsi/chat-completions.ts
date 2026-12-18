@@ -70,9 +70,11 @@ export function defineTool<S extends z.ZodType>(
     },
     invoke(args) {
       const parsed = schema.safeParse(args);
-      return parsed.success
-        ? run(parsed.data)
-        : 'Invalid arguments for this tool.';
+      if (parsed.success) return run(parsed.data);
+      const fields = schema instanceof z.ZodObject ? Object.keys(schema.shape) : [];
+      const invalid = fields.filter((field) => parsed.error.issues.some((issue) => issue.path[0] === field));
+      const hint = invalid.length ? ' Correct these fields: ' + invalid.join(', ') + '.' : '';
+      return 'Use JSON arguments matching the current ' + name + ' schema.' + hint;
     },
   };
 }

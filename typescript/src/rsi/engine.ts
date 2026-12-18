@@ -1,6 +1,6 @@
 import { compactAnalysis } from './execution-data.js';
 import {
-  improves, parseProposal, recallExperiences, renderProposal, trialIndices, sendEvents, experienceEvents, type LearningDraft,
+  environmentConstraints, objectiveGain, improves, parseProposal, recallExperiences, renderProposal, trialIndices, sendEvents, experienceEvents, type LearningDraft,
 } from './experience.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
@@ -398,7 +398,10 @@ export class Engine {
     const reuseRecipe = () => !!this.availableRecipe(this.guard(state.revision));
     const recalled = await recallExperiences(execution,
       state.analysis!.rubrics.criteria.map(({ description }) => description).join('\n'));
-    context.experience_learning = { recalled, has_incumbent: !!execution.publication_base_version_id, can_run_scripts: true };
+    const environment_constraints = environmentConstraints(files, resources.size > 0);
+    context.experience_learning = {
+      recalled, has_incumbent: !!execution.publication_base_version_id, can_run_scripts: true, environment_constraints,
+    };
     let draft: LearningDraft;
     let content: RecipeContent;
     for (let attempt = 0; ; attempt++) {
@@ -408,9 +411,9 @@ export class Engine {
         join(this.directory(state.revision), `generate-${round}.json`),
         reuseRecipe,
       );
-      const proposal = parseProposal(generated, recalled, files, !!base);
+      const proposal = parseProposal(generated, recalled, files, !!base, base?.content.instructions);
       draft = {
-        source_ref, proposal,
+        source_ref, proposal, environment_constraints,
         revisions: recalled.map((row) => [row.experience_id, row.pattern?.revision ?? 0]),
         verified: recalled.filter((row) => row.pattern?.status === 'addressed').map((row) => row.experience_id),
       };
@@ -494,27 +497,44 @@ export class Engine {
     const trials = new Map<string, TestResult>();
     const wins = improves(full, base);
     let selected = full;
+    let removal: Trial | undefined;
     for (const { index, rule } of trialIndices(draft.proposal, existing, base)) {
       const version_id = trialId(original.id, index);
       const trial = (await this.test({ ...state, candidate: { ...candidate, version_id } }, { original, index })).test;
       trials.set(rule.id, trial);
-      if (!wins && improves(trial, base) && improves(trial, selected)) selected = trial;
+      if (!wins && improves(trial, base) && improves(trial, selected)) {
+        selected = trial;
+        removal = { original, index };
+      }
     }
-    const promote = improves(selected, base);
+    let promote = improves(selected, base);
+    const comparison = base ?? (removal ? full : undefined);
+    let confirmedRemoval: string | undefined;
+    if (promote && comparison && !objectiveGain(selected, comparison)) {
+      const repeat = (version_id: string, trial?: Trial) =>
+        this.test({ ...state, candidate: { ...candidate, version_id } }, trial, true);
+      const winner = await repeat(selected.version_id, removal);
+      const other = await repeat(comparison.version_id);
+      promote = improves(winner.test, other.test);
+      if (!promote) selected = full;
+      // A repeated win over the incumbent tells us nothing more about the omitted rule.
+      else if (removal && comparison === full) confirmedRemoval = draft.proposal.rules[removal.index].id;
+    }
     return {
       candidate: { ...candidate, version_id: selected.version_id }, test: selected,
-      promote, experience_events: experienceEvents(draft, promote, full, selected, trials, execution.episode_uuids),
+      promote, experience_events: experienceEvents(draft, promote, full, selected, trials, execution.episode_uuids, confirmedRemoval),
     };
   }
 
-  private async test(state: State, trial?: Trial): Promise<{ test: TestResult }> {
+  private async test(state: State, trial?: Trial, confirmation = false): Promise<{ test: TestResult }> {
     const candidate = state.candidate!;
     const { round } = candidate;
     const recipe_id = this.store.resolveRecipeId(candidate.recipe_id);
     const version_id = this.store.resolveVersionId(candidate.version_id);
     const execution = this.inStage(state.revision, 'test', round);
-    const id = `test:${this.id}:${state.revision}:${round}:${candidate.version_id}`;
-    const results = trial ? execution.rule_trials ?? [] : execution.test_results;
+    const id = `test:${this.id}:${state.revision}:${round}:${candidate.version_id}` + (confirmation ? ':confirm' : '');
+    const collection = confirmation ? 'confirmation_tests' : trial ? 'rule_trials' : 'test_results';
+    const results = execution[collection] ?? [];
     const previous = results.find((test) => test.id === id || (
       test.input_revision === state.revision && test.round === round
       && test.recipe_id === recipe_id && test.version_id === version_id
@@ -543,8 +563,7 @@ export class Engine {
       const current = this.guard(state.revision);
       this.store.save({
         ...current,
-        ...(trial ? { rule_trials: [...current.rule_trials ?? [], result] }
-          : { test_results: [...current.test_results, result] }),
+        [collection]: [...current[collection] ?? [], result],
       });
     });
     return { test: result };
@@ -643,9 +662,11 @@ export class Engine {
       rubrics_version_id: state.rubric,
     });
     const reuseRecipe = () => !execution.test_request;
+    const referenceFiles = task.replay_current_case ? this.evidence(execution) : [];
     const replay = await this.replayStep(state, execution, result, () => this.runtime.execute(
       {
         recipe: recipe.content,
+        environment_constraints: environmentConstraints(referenceFiles, resources.size > 0),
         test_task: { instruction: testTask.instruction },
         criteria: testRubrics.criteria,
         ...(resources.size ? {
@@ -676,7 +697,7 @@ export class Engine {
           'Actual Recipe test output',
         ),
       );
-    const references = task.replay_current_case ? jsonChecks(this.evidence(execution), result.artifacts) : [];
+    const references = jsonChecks(referenceFiles, result.artifacts);
     if (!result.artifacts.length) {
       result.checks = references;
       result.reason = state.analysis?.task_presentation?.no_output
