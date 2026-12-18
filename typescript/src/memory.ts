@@ -6,7 +6,7 @@ import { rejectVirtualUser, selectedVirtualUser, type VirtualUserSelection } fro
 const SERVICE_URL = 'https://rsi.cosens.ai/api/memory';
 const FILE_SERVICE_URL = 'https://api.cosens.ai';
 
-export interface MemoryEndpointOptions { baseUrl?: string; apiKey?: string }
+export interface MemoryEndpointOptions { baseUrl?: string; apiKey?: string; signal?: AbortSignal }
 
 export interface MemoryIngest extends MemoryEndpointOptions, VirtualUserSelection {
   content: string;
@@ -47,7 +47,10 @@ export interface EpisodeSource {
   extra?: Record<string, unknown>;
 }
 export interface DocumentUpload extends MemoryEndpointOptions, VirtualUserSelection {
-  fileIds: string[];
+  fileIds?: string[];
+  fileId?: string;
+  path?: string;
+  fileBaseUrl?: string;
   threadId?: string;
   source?: EpisodeSource;
   /** `personal` (default), `company` or `team:<team_id>`. */
@@ -70,6 +73,24 @@ export interface DocumentBatch extends Record<string, unknown> {
   files_total: number;
   files: Record<string, unknown>[];
 }
+/** A file upload failed without a reliable storage result. */
+export class UploadOutcomeError extends Error {
+  readonly uploadStatus = 'unknown';
+  constructor(cause: unknown) {
+    super('File upload outcome is unknown', {cause});
+    this.name = cause instanceof Error && cause.name === 'AbortError' ? 'AbortError' : 'UploadOutcomeError';
+  }
+}
+
+/** A submission failure after the file was stored; its acceptance may be unknown. */
+export class DocumentSubmissionError extends Error {
+  readonly submissionStatus = 'unknown';
+  constructor(readonly fileId: string, cause: unknown) {
+    super('Document submission failed after the file was uploaded', {cause});
+    this.name = 'DocumentSubmissionError';
+  }
+}
+
 export class MemoryError extends Error {
   constructor(
     message: string,
@@ -103,11 +124,63 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
   query: string;
   tokenBudget?: number;
 }) {
-  const { query, tokenBudget = 1000, baseUrl, apiKey } = options;
+  const { query, tokenBudget = 1000, baseUrl, apiKey, signal } = options;
   return request<MemoryRecallResult>('POST', '/recall', {
     query,
     token_budget: boundedInteger(tokenBudget, 'tokenBudget', 1, 8000),
-  }, options, { baseUrl, apiKey });
+  }, options, { baseUrl, apiKey, signal });
+}
+
+
+function rejectIdentityOptions(options: object) {
+  for (const key of ['user_id', 'userId', 'graph_id', 'graphId', 'graph_ids', 'graphIds'])
+    if (Object.hasOwn(options, key)) throw new TypeError(`Unsupported identity option: ${key}`);
+}
+type AgentOptions = MemoryEndpointOptions & VirtualUserSelection;
+export type RecallFeedbackItem = {recall_id: string; uuid: string; verdict: 'used' | 'not_relevant'};
+export function agentMemoryRecall(options: AgentOptions & {query:string; threadId?:string; validAt?:string; sortBy?:'latest'|'earliest'|'relevance'; startTime?:string; endTime?:string; limit?:number; detailed?:boolean}) {
+  rejectIdentityOptions(options);
+  const {query,threadId,validAt,sortBy,startTime,endTime,limit,detailed} = options;
+  return request('POST', '/sdk/memory_recall', {query,thread_id:threadId,valid_at:validAt,sort_by:sortBy,start_time:startTime,end_time:endTime,limit,detailed}, options, options);
+}
+export function memoryGet(options: AgentOptions & {uuid:string; objectType?:'entity'|'edge'|'episode'|'thread'|'community'|'document'; hops?:number; limit?:number}) {
+  rejectIdentityOptions(options);
+  const {uuid,objectType,hops,limit} = options;
+  return request('POST', '/sdk/memory_get', {uuid,object_type:objectType,hops,limit}, options, options);
+}
+export function timelineGet(options: AgentOptions & {threadId:string; startTime?:string; endTime?:string; limit?:number; order?:'asc'|'desc'; includeSummary?:boolean; includeEpisodes?:boolean}) {
+  rejectIdentityOptions(options);
+  const {threadId,startTime,endTime,limit,order,includeSummary,includeEpisodes} = options;
+  return request('POST', '/sdk/timeline_get', {thread_id:threadId,start_time:startTime,end_time:endTime,limit,order,include_summary:includeSummary,include_episodes:includeEpisodes}, options, options);
+}
+export function recallFeedback(options: AgentOptions & {items:RecallFeedbackItem[]}) {
+  rejectIdentityOptions(options);
+  return request('POST', '/sdk/recall_feedback', {items:options.items}, options, options);
+}
+
+export function memoryWrite(options: MemoryEndpointOptions & VirtualUserSelection & {data: string; createdAt?: string}) {
+  if (typeof options.data !== 'string' || !options.data.trim() || Buffer.byteLength(options.data, 'utf8') > 30000) throw new TypeError('data must be nonempty and at most 30000 UTF-8 bytes');
+  return request('POST', '/write', {data:options.data, ...(options.createdAt === undefined ? {} : {created_at:options.createdAt})}, options, options);
+}
+export function memoryDelete(options: MemoryEndpointOptions & VirtualUserSelection & {uuid: string; targetType: 'episode' | 'entity' | 'edge' | 'document'}) {
+  if (typeof options.uuid !== 'string' || !options.uuid.trim()) throw new TypeError('uuid must be a nonempty string');
+  if (!['episode','entity','edge','document'].includes(options.targetType)) throw new TypeError('invalid targetType');
+  return request('POST', '/delete', {uuid:options.uuid, target_type:options.targetType}, options, options);
+}
+
+/** Reads the selected user's profile; private memories are excluded by default. */
+export function userGet(options: MemoryEndpointOptions & VirtualUserSelection & {
+  query?: string;
+  includePrivate?: boolean;
+} = {}) {
+  const { query, includePrivate = false, baseUrl, apiKey } = options;
+  if (typeof includePrivate !== 'boolean') throw new TypeError('includePrivate must be a boolean');
+  if (query !== undefined && (typeof query !== 'string' || !query.trim()))
+    throw new TypeError('query must be a nonempty string');
+  return request('POST', '/user/get', {
+    include_private: includePrivate,
+    ...(query === undefined ? {} : { query }),
+  }, options, { baseUrl, apiKey, signal: options.signal });
 }
 
 export function memoryIngest(options: MemoryIngest) {
@@ -178,13 +251,26 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
     await openAsBlob(path, mimeType === undefined ? undefined : { type: mimeType }),
     filename ?? basename(path),
   );
-  const payload = await request<{ data?: StoredFile | UnpackedFiles }>(
-    'POST', '/v1/files', form, options, { baseUrl, apiKey },
-    { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
-  );
-  if (!payload?.data || typeof payload.data !== 'object')
-    throw new MemoryError('CoSens file service returned an unexpected response');
-  return payload.data;
+  let payload: { data?: StoredFile | UnpackedFiles };
+  try {
+    payload = await request<{ data?: StoredFile | UnpackedFiles }>(
+      'POST', '/v1/files', form, options, { baseUrl, apiKey, signal: options.signal },
+      { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
+    );
+    if (!payload?.data || typeof payload.data !== 'object' || (!unpack && (typeof payload.data.file_id !== 'string' || !payload.data.file_id)))
+      throw new MemoryError('CoSens file service returned an unexpected response');
+  } catch (error) {
+    if (error instanceof MemoryError || (error instanceof Error && error.name === 'AbortError')) {
+      if (Object.isExtensible(error)) {
+        const rejected = error instanceof MemoryError && [400,401,403,404,405,413,415,422].includes(error.status ?? 0);
+        Object.assign(error, {uploadStatus: rejected ? 'rejected' : 'unknown'});
+        throw error;
+      }
+      throw new UploadOutcomeError(error);
+    }
+    throw error;
+  }
+  return payload.data!;
 }
 
 /**
@@ -203,11 +289,33 @@ export async function uploadFile(options: FileUpload): Promise<StoredFile | Unpa
  * its `error` (`code`, `message`, `retryable`). When the request itself is
  * invalid, `MemoryError.details.errors` lists the refused fields.
  */
-export function documentUpload(options: DocumentUpload) {
-  const { fileIds, waitSeconds, baseUrl, apiKey } = options;
+export function documentUpload(options: DocumentUpload): Promise<DocumentUploadResult> {
+  const { waitSeconds, baseUrl, apiKey } = options;
+  if ([options.fileIds, options.fileId, options.path].filter(value => value !== undefined).length !== 1)
+    throw new TypeError('provide exactly one of fileIds, fileId or path');
+  if (options.path !== undefined) {
+    selectedVirtualUser(options);
+    if ((baseUrl === undefined) !== (apiKey === undefined)) throw new TypeError('baseUrl and apiKey must be supplied together');
+    if (baseUrl !== undefined) serviceUrl(baseUrl);
+    if (baseUrl !== undefined && options.fileBaseUrl === undefined) throw new TypeError('fileBaseUrl is required with a custom Memory baseUrl');
+    if (options.fileBaseUrl !== undefined && apiKey === undefined) throw new TypeError('apiKey is required with fileBaseUrl');
+  } else if (options.fileBaseUrl !== undefined) throw new TypeError('fileBaseUrl requires path');
+  if (waitSeconds !== undefined) boundedInteger(waitSeconds, 'waitSeconds', 0, 3600);
+  if (options.path !== undefined) return uploadFile({path:options.path, virtualUserId:options.virtualUserId, baseUrl:options.fileBaseUrl, apiKey:options.fileBaseUrl === undefined ? undefined : apiKey, signal:options.signal}).then(async stored => {
+    try {
+      return await documentUpload({...options, path:undefined, fileBaseUrl:undefined, fileIds:[stored.file_id]});
+    } catch (error) {
+      // Keep the original error and its cause, including AbortError semantics.
+      if (error instanceof Error && Object.isExtensible(error)) {
+        Object.assign(error, {fileId: stored.file_id, submissionStatus: 'unknown'});
+        throw error;
+      }
+      throw new DocumentSubmissionError(stored.file_id, error);
+    }
+  });
+  const fileIds = options.fileId === undefined ? options.fileIds : [options.fileId];
   if (!Array.isArray(fileIds) || !fileIds.length || !fileIds.every((id) => typeof id === 'string' && id))
     throw new TypeError('fileIds must be a nonempty array of file IDs');
-  if (waitSeconds !== undefined) boundedInteger(waitSeconds, 'waitSeconds', 0, 3600);
   return request<DocumentUploadResult>('POST', '/document/upload', {
     file_ids: fileIds,
     thread_id: options.threadId,
@@ -219,7 +327,7 @@ export function documentUpload(options: DocumentUpload) {
     background: options.background,
     created_at: options.createdAt,
     wait_seconds: waitSeconds,
-  }, options, { baseUrl, apiKey }, { timeoutMs: 120_000 + (waitSeconds ?? 0) * 1000 });
+  }, options, { baseUrl, apiKey, signal: options.signal }, { timeoutMs: 120_000 + (waitSeconds ?? 0) * 1000 });
 }
 
 /** Reads the processing status of an upload batch and of each of its files. */
@@ -327,9 +435,10 @@ async function request<T = Record<string, unknown>>(
       headers,
       body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
   } catch {
+    if (options.signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     throw new MemoryError('CoSens Memory request failed');
   }
   const header = response.headers.get('x-request-id');

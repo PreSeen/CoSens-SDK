@@ -1,7 +1,13 @@
 export * from './rsi/index.js';
 export {
   MemoryError,
+  DocumentSubmissionError,
+  UploadOutcomeError,
   memoryRecall,
+  agentMemoryRecall, memoryGet, timelineGet, recallFeedback,
+  memoryWrite,
+  memoryDelete,
+  userGet,
   memoryIngest,
   getMemoryItems,
   getMemoryJob,
@@ -14,6 +20,7 @@ export {
 export type {
   MemoryIngest,
   MemoryRecallResult,
+  RecallFeedbackItem,
   FileUpload,
   StoredFile,
   UnpackedFiles,
@@ -22,3 +29,9 @@ export type {
   DocumentUploadResult,
   DocumentBatch,
 } from './memory.js';
+
+export { cosens, COSENS_SCOPE } from "./wrapper.js";
+export type { CoSensOptions, Scope, WrappedClient, CoSensStreamError, CoSensStreamRunner } from "./wrapper.js";
+
+export { ToolBatchError, ToolCancelled, ToolHandoff } from './tools.js';
+export type { ToolReceipt } from './tools.js';

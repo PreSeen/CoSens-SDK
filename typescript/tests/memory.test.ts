@@ -351,3 +351,109 @@ test('a batch is read by its id and invalid fields are kept', async (t) => {
     return true;
   });
 });
+
+test('userGet selects Virtual User and excludes private memories by default', async (t) => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, '/api/memory/user/get');
+    assert.equal(new Headers(init?.headers).get('X-Virtual-User-Id'), 'vu-test');
+    assert.deepEqual(JSON.parse(String(init?.body)), { include_private: false });
+    return Response.json({ profile: [] });
+  });
+  assert.deepEqual(await userGet({ virtualUserId: 'vu-test' }), { profile: [] });
+});
+
+test('userGet contract keeps identity and explicit service scoped to each call', async (t) => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  const seen: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const headers = new Headers(init?.headers);
+    seen.push([String(url), headers.get('authorization'), headers.get('x-virtual-user-id'), JSON.parse(String(init?.body))]);
+    return Response.json({ profile: [] });
+  });
+  await userGet({ query: 'work', includePrivate: true, virtualUserId: 'vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    baseUrl: 'https://region.example/api/memory', apiKey: 'regional-key' });
+  await userGet();
+  assert.deepEqual(seen, [
+    ['https://region.example/api/memory/user/get', 'Bearer regional-key', 'vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', { query: 'work', include_private: true }],
+    ['https://rsi.cosens.ai/api/memory/user/get', 'Bearer fixture-key', null, { include_private: false }],
+  ]);
+  await assert.rejects(userGet({ baseUrl: 'https://region.example/api/memory' }));
+  assert.throws(() => userGet({ query: ' ' }));
+  assert.throws(() => userGet({ includePrivate: 'false' as any }));
+  assert.equal(seen.length, 2);
+});
+
+test('userGet propagates gateway failures', async (t) => {
+  const { userGet } = await import('../src/index.js');
+  useFixtureKey(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { code: 'DENIED', message: 'access denied' } }, { status: 403 }));
+  await assert.rejects(userGet(), (error: unknown) => error instanceof MemoryError && error.status === 403 && error.code === 'DENIED');
+});
+
+test('one-call document upload preserves regional identity and rejects ambiguous sources', async t => {
+  const requests: Array<{url:string; headers:Headers; body:any}> = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({url:String(url), headers:new Headers(init?.headers), body:init?.body});
+    return Response.json(String(url).endsWith('/v1/files') ? {data:{file_id:'file_1'}} : {batch_id:'batch_1'});
+  });
+  const path = fixtureFile(t, 'report.txt', 'content');
+  for (const region of ['cn','us']) {
+    const result = await documentUpload({path, baseUrl:`https://${region}.example/memory`, fileBaseUrl:`https://${region}.example/files`, apiKey:'key', virtualUserId:'vu_1'});
+    assert.equal(result.batch_id, 'batch_1');
+  }
+  await documentUpload({fileId:'existing', baseUrl:'https://cn.example/memory', apiKey:'key'});
+  assert.throws(() => documentUpload({path, baseUrl:'https://cn.example/memory', apiKey:'key'}));
+  assert.throws(() => documentUpload({path, fileId:'existing'}));
+  assert.deepEqual(requests.map(r => r.url), ['https://cn.example/files/v1/files','https://cn.example/memory/document/upload','https://us.example/files/v1/files','https://us.example/memory/document/upload','https://cn.example/memory/document/upload']);
+  for (const request of requests.slice(0,4)) assert.equal(request.headers.get('X-Virtual-User-Id'), 'vu_1');
+  assert.deepEqual(JSON.parse(requests[1].body), {file_ids:['file_1']});
+  assert.deepEqual(JSON.parse(requests[4].body), {file_ids:['existing']});
+});
+
+test('one-call submission failure and abort retain uploaded file and original error', async t => {
+  useFixtureKey(t);
+  const path = fixtureFile(t, 'report.txt', 'content');
+  const controller = new AbortController();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls++;
+    if (String(url).endsWith('/v1/files')) return Response.json({data:{file_id:'file_123'}});
+    if (calls === 4) controller.abort();
+    throw new Error('network timeout');
+  });
+  await assert.rejects(documentUpload({path}), (error:any) => error instanceof MemoryError && error.fileId === 'file_123' && error.submissionStatus === 'unknown');
+  await assert.rejects(documentUpload({path, signal:controller.signal}), (error:any) => error.name === 'AbortError' && error.fileId === 'file_123' && error.submissionStatus === 'unknown');
+  assert.equal(calls, 4);
+});
+
+test('file upload lost response reports unknown without inventing an id or submitting', async t => {
+  useFixtureKey(t);
+  const path = fixtureFile(t, 'report.txt', 'content');
+  const controller = new AbortController();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (calls === 2) controller.abort();
+    throw new Error('lost response');
+  });
+  await assert.rejects(documentUpload({path}), (error:any) => error instanceof MemoryError && error.uploadStatus === 'unknown' && !('fileId' in error));
+  await assert.rejects(documentUpload({path, signal:controller.signal}), (error:any) => error.name === 'AbortError' && error.uploadStatus === 'unknown' && !('fileId' in error));
+  assert.equal(calls, 2);
+});
+
+test('userGet forwards cancellation and 413 upload has a known outcome', async t => {
+  const {userGet} = await import('../src/index.js');
+  const controller = new AbortController();
+  const original = globalThis.fetch;
+  t.after(() => {globalThis.fetch = original;});
+  globalThis.fetch = async (_, init) => {
+    if (init?.signal?.aborted) throw new DOMException('Cancelled','AbortError');
+    return new Response('{}', {status:413});
+  };
+  controller.abort();
+  await assert.rejects(userGet({baseUrl:'https://example.test',apiKey:'key',signal:controller.signal}), {name:'AbortError'});
+  await assert.rejects(uploadFile({path:fixtureFile(t,'small.txt','hello'),apiKey:'key',baseUrl:'https://example.test'}), {uploadStatus:'rejected'});
+});

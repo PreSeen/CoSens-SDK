@@ -50,6 +50,54 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
     )
 
 
+
+async def agent_memory_recall(*, query, thread_id=None, valid_at=None, sort_by=None, start_time=None, end_time=None, limit=None, detailed=None, virtual_user_id=None, base_url=None, api_key=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
+    return await _request("POST", "/sdk/memory_recall", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def memory_get(*, uuid, object_type=None, hops=None, limit=None, virtual_user_id=None, base_url=None, api_key=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
+    return await _request("POST", "/sdk/memory_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def timeline_get(*, thread_id, start_time=None, end_time=None, limit=None, order=None, include_summary=None, include_episodes=None, virtual_user_id=None, base_url=None, api_key=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
+    return await _request("POST", "/sdk/timeline_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def recall_feedback(*, items, virtual_user_id=None, base_url=None, api_key=None):
+    return await _request("POST", "/sdk/recall_feedback", {"items": items}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+async def memory_write(*, data, created_at=None, virtual_user_id=None, base_url=None, api_key=None):
+    if not isinstance(data, str) or not data.strip() or len(data.encode("utf-8")) > 30000:
+        raise ValueError("data must be nonempty and at most 30000 UTF-8 bytes")
+    body = {"data": data}
+    if created_at is not None:
+        body["created_at"] = created_at
+    return await _request("POST", "/write", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def memory_delete(*, uuid, target_type, virtual_user_id=None, base_url=None, api_key=None):
+    if not isinstance(uuid, str) or not uuid.strip():
+        raise ValueError("uuid must be a nonempty string")
+    if target_type not in ("episode", "entity", "edge", "document"):
+        raise ValueError("invalid target_type")
+    return await _request("POST", "/delete", {"uuid": uuid, "target_type": target_type}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
+async def user_get(*, query=None, include_private=False, virtual_user_id=None, base_url=None, api_key=None):
+    """Read the selected user's profile; private memories are excluded by default."""
+    if not isinstance(include_private, bool):
+        raise ValueError("include_private must be a boolean")
+    if query is not None and (not isinstance(query, str) or not query.strip()):
+        raise ValueError("query must be a nonempty string")
+    body = {"include_private": include_private}
+    if query is not None:
+        body["query"] = query
+    return await _request("POST", "/user/get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+
+
 async def memory_ingest(
     *,
     content,
@@ -107,23 +155,33 @@ async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virt
             raise ValueError("filename must be a nonempty string")
         name = form["filename"] = filename
     with source.open("rb") as content:
-        payload = await _request(
-            "POST",
-            "/v1/files",
-            form=form,
-            files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
-            default_url=_FILE_SERVICE_URL,
-            timeout=300.0,
-            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
-        )
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-        raise MemoryError("CoSens file service returned an unexpected response")
+        try:
+            payload = await _request(
+                "POST",
+                "/v1/files",
+                form=form,
+                files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
+                default_url=_FILE_SERVICE_URL,
+                timeout=300.0,
+                virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+            )
+            if (not isinstance(payload, dict) or not isinstance(payload.get("data"), dict)
+                    or (not unpack and (not isinstance(payload["data"].get("file_id"), str) or not payload["data"]["file_id"]))):
+                raise MemoryError("CoSens file service returned an unexpected response")
+        except (MemoryError, OSError, asyncio.CancelledError) as error:
+            # The server may have stored the bytes even if its response was lost.
+            rejected = isinstance(error, MemoryError) and error.status in (400, 401, 403, 404, 405, 413, 415, 422)
+            error.upload_status = "rejected" if rejected else "unknown"
+            raise
     return payload["data"]
 
 
 async def document_upload(
     *,
-    file_ids,
+    file_ids=None,
+    file_id=None,
+    path=None,
+    file_base_url=None,
     thread_id=None,
     source=None,
     scope=None,
@@ -154,14 +212,34 @@ async def document_upload(
     with its ``error`` (``code``, ``message``, ``retryable``). When the request itself
     is invalid, ``MemoryError.details["errors"]`` lists the refused fields.
     """
+    if sum(value is not None for value in (file_ids, file_id, path)) != 1:
+        raise ValueError("provide exactly one of file_ids, file_id or path")
+    if file_id is not None:
+        file_ids = [file_id]
+    if path is not None:
+        if (base_url is None) != (api_key is None):
+            raise ValueError("base_url and api_key must be supplied together")
+        if base_url is not None:
+            _service_url(base_url)
+        if virtual_user_id is not None and (not isinstance(virtual_user_id, str) or not virtual_user_id or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in virtual_user_id)):
+            raise ValueError("virtual_user_id must be a nonempty header value")
+        if base_url is not None and file_base_url is None:
+            raise ValueError("file_base_url is required with a custom Memory base_url")
+        if file_base_url is not None and api_key is None:
+            raise ValueError("api_key is required with file_base_url")
+    elif file_base_url is not None:
+        raise ValueError("file_base_url requires path")
+    if wait_seconds is not None:
+        _bounded_integer(wait_seconds, "wait_seconds", 0, 3600)
+    if path is not None:
+        stored = await upload_file(path=path, virtual_user_id=virtual_user_id, base_url=file_base_url, api_key=api_key if file_base_url is not None else None)
+        file_ids = [stored.get("file_id")]
     if (
         not isinstance(file_ids, (list, tuple))
         or not file_ids
         or not all(isinstance(item, str) and item for item in file_ids)
     ):
         raise ValueError("file_ids must be a nonempty list of file IDs")
-    if wait_seconds is not None:
-        _bounded_integer(wait_seconds, "wait_seconds", 0, 3600)
     optional = {
         "thread_id": thread_id,
         "source": source,
@@ -174,13 +252,21 @@ async def document_upload(
         "wait_seconds": wait_seconds,
     }
     body = {"file_ids": list(file_ids), **{key: value for key, value in optional.items() if value is not None}}
-    return await _request(
-        "POST",
-        "/document/upload",
-        body,
-        timeout=120.0 + (wait_seconds or 0),
-        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
-    )
+    try:
+        return await _request(
+            "POST",
+            "/document/upload",
+            body,
+            timeout=120.0 + (wait_seconds or 0),
+            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+        )
+    except (Exception, asyncio.CancelledError) as error:
+        if path is not None:
+            # Preserve both the original exception (including cancellation) and the
+            # uploaded file so callers can investigate before attempting a retry.
+            error.file_id = file_ids[0]
+            error.submission_status = "unknown"
+        raise
 
 
 async def get_document_batch(batch_id, *, virtual_user_id=None, base_url=None, api_key=None):

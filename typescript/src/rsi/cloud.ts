@@ -268,13 +268,14 @@ export class CloudClient {
     method: string,
     path: string,
     {
-      body, params, multipart, idempotency_key, binary,
+      body, params, multipart, idempotency_key, binary, signal,
     }: {
       body?: unknown;
       params?: Record<string, string>;
       multipart?: FormData;
       idempotency_key?: string;
       binary?: boolean;
+      signal?: AbortSignal;
     } = {},
   ): Promise<any> {
     const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -291,6 +292,7 @@ export class CloudClient {
     const headers = new Headers(this.#headers);
     if (payload !== undefined) headers.set('Content-Type', 'application/json');
     if (idempotency_key !== undefined) headers.set('Idempotency-Key', idempotency_key);
+    if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     let response: Response;
     try {
       response = await fetch(url, {
@@ -298,16 +300,23 @@ export class CloudClient {
         headers,
         body: multipart ?? payload,
         redirect: 'error',
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(this.#timeoutMs)]) : AbortSignal.timeout(this.#timeoutMs),
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
       throw new RSIError(
         'service_unavailable',
         'CoSens RSI service could not be reached',
       );
     }
-    if (response.ok && binary) return new Uint8Array(await response.arrayBuffer());
+    if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+    if (response.ok && binary) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+      return bytes;
+    }
     const answer = await response.json().catch(() => undefined);
+    if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     if (response.ok) return answer;
     const detail = (answer as { error?: { code?: string; message?: string; issues?: unknown[] } })
       ?.error;
@@ -328,12 +337,14 @@ export class CloudClient {
     idempotency_key: string;
     recipe_reference?: RecipeReference;
     clarification_mode?: 'required' | 'unattended';
-  }) {
+  }, signal?: AbortSignal) {
     if (!request?.idempotency_key)
       throw new TypeError('idempotency_key must be a nonempty string');
     const clarificationMode = z.enum(['required', 'unattended']).default('required').parse(request.clarification_mode);
     const inputText = TaskInputTextSchema.optional().parse(request.evidence?.input_text);
+    if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     const evidence = await evidenceBody(request.evidence, request.recipe_reference);
+    if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     if (inputText !== undefined) {
       evidence.files.push({
         name: TASK_INPUT_FILENAME,
@@ -343,6 +354,7 @@ export class CloudClient {
       });
     }
     return this.request('POST', '/executions', {
+      signal,
       body: {
         idempotency_key: request.idempotency_key,
         ...(clarificationMode === 'unattended' ? { clarification_mode: clarificationMode } : {}),
@@ -351,8 +363,8 @@ export class CloudClient {
     });
   }
 
-  execution_get(id: string) {
-    return this.request('GET', `/executions/${segment(id)}`);
+  execution_get(id: string, signal?: AbortSignal) {
+    return this.request('GET', `/executions/${segment(id)}`, {signal});
   }
 
   async execution_list(query?: { execution_ids: string[] }) {
@@ -371,8 +383,8 @@ export class CloudClient {
     });
   }
 
-  execution_cancel(id: string) {
-    return this.request('POST', `/executions/${segment(id)}/cancel`);
+  execution_cancel(id: string, signal?: AbortSignal) {
+    return this.request('POST', `/executions/${segment(id)}/cancel`, {signal});
   }
 
   execution_clarification_answer(
@@ -382,9 +394,10 @@ export class CloudClient {
       question_revision: number;
       answer: string | string[];
     },
+    signal?: AbortSignal,
   ) {
     return this.request('POST', `/executions/${segment(id)}/clarifications`, {
-      body: response,
+      body: response, signal,
     });
   }
 

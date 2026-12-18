@@ -1,6 +1,6 @@
 {
   "name": "cosens",
-  "version": "0.10.8",
+  "version": "0.11.0",
   "description": "CoSens TypeScript SDK for cloud and local RSI, reusable Recipes and Memory",
   "keywords": [
     "cosens",
@@ -67,6 +67,7 @@
   },
   "devDependencies": {
     "@types/node": "22.19.15",
+    "openai": "^7.77.0",
     "tsx": "4.20.6",
     "typescript": "6.0.3"
   },
