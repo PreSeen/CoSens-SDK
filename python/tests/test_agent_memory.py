@@ -32,3 +32,19 @@ async def test_agent_requests_and_feedback_loop(monkeypatch):
     with pytest.raises(ValueError): validate('cosens_recall_feedback', {'items':[{'recall_id':'r','uuid':'u','verdict':'bad'}]})
     with pytest.raises(TypeError): await memory_get(uuid='u', graph_id='victim')
     assert {x['name'] for x in definitions(True,False)} >= {'cosens_memory_get','cosens_timeline_get','cosens_recall_feedback'}
+
+@pytest.mark.asyncio
+async def test_feedback_failure_is_reported_without_aborting_agent(monkeypatch):
+    from cosens.memory import MemoryError
+    def missing(req):
+        return httpx.Response(404, json={'detail':'private server message'})
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(missing)))
+    monkeypatch.setenv('COSENS_API_KEY', 'key')
+    scope = SimpleNamespace(region='US', virtual_user_id='vu_a', memory=True, recipes=False)
+    items = [{'recall_id':'r','uuid':'u','verdict':'used'}]
+    assert await dispatch('cosens_recall_feedback', {'items':items}, scope) == {
+        'ok':False, 'error':'feedback_unconfirmed', 'status':404, 'retry':False}
+    with pytest.raises(MemoryError):
+        await recall_feedback(items=items)
+    with pytest.raises(MemoryError):
+        await dispatch('cosens_memory_get', {'uuid':'u'}, scope)

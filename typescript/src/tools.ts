@@ -98,11 +98,11 @@ export function definitions(memory: boolean, recipes: boolean, learning = false,
   const result: any[] = [];
   if (memory) result.push(...structuredClone(AGENT_MEMORY_DEFINITIONS));
   if (memory) result.push(
-    {name:'cosens_memory_write', description:'Save durable memory when appropriate.', parameters:{type:'object',properties:{data:{type:'string'},created_at:{type:'string'}},required:['data'],additionalProperties:false}},
+    {name:'cosens_memory_write', description:'Save durable facts and preferences. For a correction to a deliverable or a reusable procedure, deliver the revision first and skip this tool unless the user explicitly asks to save a memory. This tool does not train a Recipe.', parameters:{type:'object',properties:{data:{type:'string'},created_at:{type:'string'}},required:['data'],additionalProperties:false}},
     {name:'cosens_memory_delete', description:'Only on explicit user request, delete the known UUID. Episode deletes the memory source; document deletes the file but derived memories remain. Entity and edge repair the graph and do not forget their source.', parameters:{type:'object',properties:{uuid:{type:'string'},target_type:{type:'string',enum:['episode','entity','edge','document']}},required:['uuid','target_type'],additionalProperties:false}},
   );
   if (memory && documentUpload) result.push({name:'cosens_document_upload', description:'Upload a document only after the user explicitly asks. Provide the opaque reference supplied by the host; never provide a filesystem path. Accepted processing is not necessarily searchable; check recall_ready.', parameters:{type:'object',properties:{file_ref:{type:'string',description:'Opaque host-authorized file reference'}},required:['file_ref'],additionalProperties:false}});
-  if (recipes) result.push({name:'cosens_recipe_get', description:'Read the active version of a recipe by ID.', parameters:{type:'object',properties:{recipe_id:{type:'string'}},required:['recipe_id'],additionalProperties:false}});
+  if (recipes) result.push({name:'cosens_recipe_get', description:'Read the active version of a recipe by ID. When applying it, follow its output format unless the user asks otherwise. For a ready-to-send deliverable, return only the requested content without commentary, attribution, or extra Markdown fences.', parameters:{type:'object',properties:{recipe_id:{type:'string'}},required:['recipe_id'],additionalProperties:false}});
   const statusGuidance = 'Report the exact status in the receipt. queued means only accepted; running means learning is still in progress. For queued or running, do not claim learning is completed or published. Do not promise automatic adoption. Do not promise proactive notification or automatic tracking. completed does not mean published. Future use depends on the Agent. Query the execution when needed for the current task or when asked about its status.';
   if (learning) for (const [name, description, properties, required] of [
     ['create','Only after explicit user approval submit minimal evidence. Exclude secrets and full conversations. Specify recipe_id only if actually followed after reading it.',{task_summary:{type:'string'}, input_text:{type:'string'}, artifact:{type:'string'}, feedback:{type:'string'}, recipe_id:{type:'string'}},['task_summary','input_text','artifact']],
@@ -190,7 +190,12 @@ export async function dispatch(name: string, args: any, scope: {region: string; 
     if (name === 'cosens_memory_recall') return m.agentMemoryRecall({...common, query:args.query, threadId:args.thread_id, validAt:args.valid_at, sortBy:args.sort_by, startTime:args.start_time, endTime:args.end_time, limit:args.limit, detailed:args.detailed});
     if (name === 'cosens_memory_get') return m.memoryGet({...common, uuid:args.uuid, objectType:args.object_type, hops:args.hops, limit:args.limit});
     if (name === 'cosens_timeline_get') return m.timelineGet({...common, threadId:args.thread_id, startTime:args.start_time, endTime:args.end_time, limit:args.limit, order:args.order, includeSummary:args.include_summary, includeEpisodes:args.include_episodes});
-    return m.recallFeedback({...common, items:args.items});
+    try {
+      return await m.recallFeedback({...common, items:args.items});
+    } catch (error) {
+      if (!(error instanceof m.MemoryError)) throw error;
+      return {ok:false, error:'feedback_unconfirmed', status:error.status ?? null, retry:false};
+    }
   }
   if ((name === 'cosens_memory_write' || name === 'cosens_memory_delete') && scope.memory) {
     const allowed = name === 'cosens_memory_write' ? ['data','created_at'] : ['uuid','target_type'];

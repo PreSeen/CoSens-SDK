@@ -27,3 +27,14 @@ test('agent tools preserve identity and carry real recall results into feedback'
   assert.throws(()=>memoryGet({uuid:'x',graph_id:'victim'} as never));
   assert.ok(definitions(true,false).some(x=>x.name === 'cosens_recall_feedback'));
 });
+
+test('feedback failure is visible without aborting the agent', async t => {
+  const { recallFeedback, MemoryError } = await import('../src/memory.js');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({detail:'private server message'}, {status:404}));
+  const scope = {region:'US',virtualUserId:'vu_a',memory:true,recipes:false};
+  const items = [{recall_id:'r',uuid:'u',verdict:'used' as const}];
+  assert.deepEqual(await dispatch('cosens_recall_feedback',{items},scope,'key'),
+    {ok:false,error:'feedback_unconfirmed',status:404,retry:false});
+  await assert.rejects(recallFeedback({items,baseUrl:'https://example.test',apiKey:'key'}),MemoryError);
+  await assert.rejects(dispatch('cosens_memory_get',{uuid:'u'},scope,'key'),MemoryError);
+});

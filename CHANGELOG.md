@@ -4,6 +4,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (`cosens` on npm) are versioned sep
 
 ## Unreleased
 
+- Agent recall feedback reports an unconfirmed result on Memory service errors so the model can continue the task. Direct feedback API calls still raise errors. Clarify the distinction between saving preferences and learning a Recipe, and preserve the requested format when using a Recipe.
+
 ## Python 0.12.0 and TypeScript 0.11.0
 
 - Wrap OpenAI clients to retrieve relevant Memory and Recipe context, expose CoSens tools and remind the Agent to seek explicit user consent before learning. The host can enforce an independent learning authorization check.
