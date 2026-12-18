@@ -52,7 +52,7 @@ def chat(tmp_path, monkeypatch):
         client.model_slot = nullcontext
         args = [] if method == "extract_feedback" else [context or {}]
         if method == "execute":
-            result = client.execute({"no_code_execution": True}, files, tmp_path / "work", trace)
+            result = client.execute({"no_code_execution": True, **(context or {})}, files, tmp_path / "work", trace)
         else:
             result = getattr(client, method)(*args, files, trace)
         return requests, result
@@ -250,3 +250,8 @@ def test_compiler_sees_current_constraints_and_scope(chat):
     fields, prompt = schema_and_prompt(requests[0])
     assert "do_not_apply_when" in fields["rules"]["items"]["required"]
     assert "do_not_apply_when" in prompt and "read-only" in prompt and "cannot run scripts" in prompt
+
+def test_strict_json_keeps_extra_analysis_in_separate_files(chat):
+    requests, _ = chat("execute", [[]], context={"environment_constraints": ["strict_json"]})
+    prompt = requests[0]["messages"][0]["content"]
+    assert "separate file" in prompt and "additional fields" in prompt

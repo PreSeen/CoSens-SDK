@@ -209,5 +209,6 @@ test('current host constraints give the executor concrete JSON and package instr
   await execute({ environment_constraints: ['strict_json', 'package_read_only'] });
   const prompt = requests[0].messages[0].content;
   assert.match(prompt, /raw JSON/);
+  assert.match(prompt, /separate file/);
   assert.match(prompt, /staged files unchanged/);
 });

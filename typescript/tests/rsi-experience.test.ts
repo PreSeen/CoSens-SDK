@@ -537,6 +537,7 @@ test('confirmed JSON gates perfect assessments without revealing the reference',
     assert.deepEqual(context.environment_constraints, ['strict_json']);
     const instructions = (context.recipe as typeof content).instructions;
     assert.equal(instructions.includes('write only the raw JSON value'), runs.length === 0);
+    assert.equal(instructions.includes('separate file'), runs.length === 0);
     assert.doesNotMatch(instructions, /confirmed\.json/);
     const output = runs.length ? '{"amount":42, "stale":["a","missed"]}' : '{"stale":["a"],"amount":42}';
     runs.push(output);

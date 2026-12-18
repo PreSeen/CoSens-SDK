@@ -1,4 +1,4 @@
-import { LearningProposalSchema, learningGuidance } from './experience.js';
+import { LearningProposalSchema, jsonDelivery, learningGuidance } from './experience.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -349,12 +349,10 @@ export class ChatRuntime implements Runtime {
         + ' Submit Analysis in one tool call using native JSON types for nested values. Top-level task_presentation and attribution are siblings of rubrics. Cite sources in rubrics.criteria[].evidence and attribution.possible_causes[].evidence_refs. Use JSON null for an absent hypothesis. Keep criteria concise.',
       generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + learningGuidance
         + (files.some((file) => file.verify_json_as)
-          ? ' For confirmed JSON deliverables, preserve the exact JSON field set required by the task. '
-            + 'Never add fields for supporting analysis. Put any required extra explanation in a separate file. '
-            + 'Keep input-dependent keys dynamic and do not copy example values.'
+          ? ' ' + jsonDelivery + ' Keep supporting work separate throughout the procedure. Do not copy example values.'
           : ''),
       execution: ' The current task and live tool capabilities take priority over Recipe rules. Apply a rule only if its trigger holds and its Do not apply when exclusion does not.'
-        + (constraints.includes('strict_json') ? ' Write raw JSON matching the required fields without Markdown.' : '')
+        + (constraints.includes('strict_json') ? ' ' + jsonDelivery : '')
         + (constraints.includes('package_read_only') ? ' Keep staged files unchanged and write new files separately.' : '')
         + ' If a script fits the task, save it under scripts/ with write_output and use run_python or run_typescript. Read catalog input_path values relative to the working output directory and write deliverables there. Report failed or unavailable runs and use another valid method if it satisfies the task.',
       assessment: ' When a criterion requires an operation to actually run, verify it from observed tool results and outputs in the executor trace. Credit a fallback method when its observed results meet the criterion. A skipped operation still applies if the requirement calls for it in this run. Score an observed failure of an applicable requirement as a failure and set verifiable=false when the required execution cannot be verified. A saved script or a model-authored claim does not establish execution.'

@@ -12,7 +12,7 @@ from typing import Annotated, Protocol
 from pydantic import Field, StrictStr, ValidationError
 
 from .chat_completions import Tool, function_definition, request_completion
-from .experience import LearningBundle, LearningRecipe
+from .experience import JSON_DELIVERY, LearningBundle, LearningRecipe
 from .materials import (
     EVIDENCE_PAGE_CHARS,
     atomic_json,
@@ -227,7 +227,7 @@ def _environment_guidance(codes):
     if "package_read_only" in codes:
         guidance += " Package files are read-only. Write deliverables to separate paths."
     if "strict_json" in codes:
-        guidance += " Write valid JSON with exactly the required keys and types, without commentary."
+        guidance += " " + JSON_DELIVERY
     return guidance
 
 
@@ -753,13 +753,12 @@ class ChatRuntime:
             "Return patterns and rules as top-level arrays of objects alongside name, description, instructions "
             "and the boolean no_action. Use arrays of strings for evidence_locators and source_pattern_ids."
         )
-        learning_instruction += _environment_guidance(context.get("experience_learning", {}).get("environment_constraints", ()))
+        constraints = context.get("experience_learning", {}).get("environment_constraints", ())
+        learning_instruction += _environment_guidance(constraints)
         if any(file.get("verify_json_as") for file in files):
-            learning_instruction += (
-                " For confirmed JSON deliverables, preserve the exact JSON field set required by the task. "
-                "Never add fields for supporting analysis. Put any required extra explanation in a separate file. "
-                "Keep input-dependent keys dynamic and do not copy example values."
-            )
+            if "strict_json" not in constraints:
+                learning_instruction += " " + JSON_DELIVERY
+            learning_instruction += " Keep supporting work separate throughout the procedure. Do not copy example values."
         return self._call(
             stage="recipe generation",
             context=context,

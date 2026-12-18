@@ -427,6 +427,7 @@ def test_host_json_verification_overrides_perfect_model(client, tmp_path, events
         def execute(self, context, *args):
             instructions = context["recipe"]["instructions"]
             assert instructions.count("write only the raw JSON value") == 1
+            assert "separate file" in instructions
             assert "confirmed.json" not in instructions
             assert "strict_json" in context["environment_constraints"]
             return super().execute(context, *args)

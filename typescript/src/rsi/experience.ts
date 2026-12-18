@@ -87,8 +87,10 @@ export async function recallExperiences(execution: Execution, query: string) {
     .slice(0, 8);
 }
 
-const jsonDelivery = 'For JSON deliverables, write only the raw JSON value. ' +
-  'Do not wrap it in Markdown code fences or add explanatory text.';
+export const jsonDelivery = 'For JSON deliverables, write only the raw JSON value. ' +
+  'Use the exact JSON field set and types specified by the task. No Markdown or additional fields. ' +
+  'If supporting analysis is required, write it to a separate file, even if other steps suggest adding fields. ' +
+  'Keep input-dependent keys dynamic.';
 
 export function parseProposal(
   value: unknown, recalled: RecalledExperience[], files: EvidenceFile[], hasBase: boolean,

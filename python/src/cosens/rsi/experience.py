@@ -190,9 +190,11 @@ def trial_indices(plan, existing, base):
     return [index for _, _, index in sorted(ranked)[:2]]
 
 
-_JSON_DELIVERY = (
+JSON_DELIVERY = (
     "For JSON deliverables, write only the raw JSON value. "
-    "Do not wrap it in Markdown code fences or add explanatory text."
+    "Use the exact JSON field set and types specified by the task. No Markdown or additional fields. "
+    "If supporting analysis is required, write it to a separate file, even if other steps suggest adding fields. "
+    "Keep input-dependent keys dynamic."
 )
 
 
@@ -228,8 +230,8 @@ def compile_plan(content, recalled, files, literals, *, existing="", constraints
         if not no_action and not content["instructions"]:
             raise ModelOutputError("A reusable core procedure is required apart from the rules")
     # Keep the host's output contract in the shared procedure, even when replay removes a rule.
-    if not no_action and any(f.get("verify_json_as") for f in files) and _JSON_DELIVERY not in content["instructions"]:
-        content["instructions"] = content["instructions"].rstrip() + "\n\n" + _JSON_DELIVERY
+    if not no_action and any(f.get("verify_json_as") for f in files) and JSON_DELIVERY not in content["instructions"]:
+        content["instructions"] = content["instructions"].rstrip() + "\n\n" + JSON_DELIVERY
     # Retain version references for the later write, without copying Memory into the queue.
     revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
     verified = [item["experience_id"] for item in recalled if item.get("pattern", {}).get("status") == "addressed"]
