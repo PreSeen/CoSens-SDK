@@ -1,6 +1,36 @@
 # CoSens Python RSI SDK
 
-Install with `pip install --upgrade cosens-sdk`.
+Use Python **3.10 or newer**. Run `python3 --version` first. If macOS selects Python 3.9, use a newer interpreter such as `python3.12` for both installation and execution.
+
+Install the official [cosens-sdk distribution](https://pypi.org/project/cosens-sdk/) with `python3 -m pip install --upgrade cosens-sdk`. Import it as `cosens`.
+
+Set a key from the CoSens Console for this terminal session. Keep it out of source files and shell history.
+
+```bash
+# macOS or Linux, in Bash
+read -r -s -p "CoSens API key: " COSENS_API_KEY
+export COSENS_API_KEY
+```
+
+```powershell
+# Windows PowerShell
+$secret = Read-Host 'CoSens API key' -AsSecureString
+$env:COSENS_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+```
+
+Choose the region for your account. For US accounts, a read-only check is
+
+```python
+from cosens.rsi import RSIClient
+
+client = RSIClient(region="US")
+try:
+    print(len(client.recipe_list()))
+finally:
+    client.close()
+```
+
+The US REST list endpoints are `https://rsi.cosens.ai/api/rsi/recipes` and `https://rsi.cosens.ai/api/rsi/executions`. For raw `urllib` requests, identify your application with a User-Agent such as `example-client/1.0`. The SDK supplies its own.
 
 Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region="US"` for `https://rsi.cosens.ai/api/rsi`, `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`, or `region="US-dev"` for `https://rsi-dev.cosens.ai/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway address or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1`, or `/v1`. Routes such as `/executions` are relative to the mount.
 

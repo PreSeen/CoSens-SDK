@@ -8,6 +8,29 @@ npm install cosens
 
 The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
 
+Set a key from the CoSens Console for this terminal session. Keep it out of source files and shell history.
+
+```bash
+# macOS or Linux, in Bash
+read -r -s -p "CoSens API key: " COSENS_API_KEY
+export COSENS_API_KEY
+```
+
+```powershell
+# Windows PowerShell
+$secret = Read-Host 'CoSens API key' -AsSecureString
+$env:COSENS_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+```
+
+Choose the region for your account. For US accounts, a read-only check is
+
+```ts
+import { RSIClient } from 'cosens/rsi';
+
+const client = new RSIClient({region: 'US'});
+console.log((await client.recipe_list()).length);
+```
+
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
