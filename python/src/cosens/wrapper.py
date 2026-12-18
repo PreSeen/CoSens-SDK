@@ -644,6 +644,22 @@ class _Proxy:
                 if _unsupported_input(request):
                     self._scope.last_diagnostic = "CoSens skipped enhancement: input iterable cannot be safely inspected; pass a list or tuple to enable enhancement"
                     return value(*args, **kwargs)
+                if (name == "stream" and not self._raw_response and not self._streaming_response
+                        and getattr(value, "__module__", "").startswith("openai.")
+                        and getattr(self._scope.execute, "__func__", None) is Scope.execute):
+                    # OpenAI's stream manager captures the resource's create method.
+                    # Bind it on a shallow copy so concurrent native clients are untouched.
+                    import openai
+                    omit_type = getattr(openai, "Omit", ())
+                    resource = copy(self._target)
+                    create = _Proxy(self._target, self._scope, self._path, async_client=self._async_client).create
+                    def scoped_create(*call_args, **call_kwargs):
+                        return create(*call_args, **{k: v for k, v in call_kwargs.items() if not isinstance(v, omit_type)})
+                    resource.create = scoped_create
+                    manager = value.__func__(resource, *args, **kwargs)
+                    if self._path == ("responses",) and isinstance(request.get("response_id"), str):
+                        self._scope.last_diagnostic = "CoSens skipped enhancement: responses.stream retrieve uses the native retrieval path"
+                    return manager
                 return invoke(*args, **kwargs)
             if inspect.iscoroutinefunction(value) and hasattr(inspect, "markcoroutinefunction"):
                 inspect.markcoroutinefunction(guarded)
