@@ -303,12 +303,13 @@ class Scope:
         # Scope changes whenever the caller changes credentials, region or virtual user.
         identity = hashlib.sha256((self.region + "\0" + (self.virtual_user_id or "") + "\0" + key).encode()).hexdigest()
         with self._scope_lock:
-            if self._identity != identity:
-                if self._retrieval_scope is not None:
-                    self._retrieval_scope.invalidate()
-                self._identity = identity
-                self._retrieval_scope = ContextScope(identity)
-            return self._retrieval_scope
+            if self._scope_state['identity'] != identity:
+                previous = self._scope_state['retrieval']
+                if previous is not None:
+                    previous.invalidate()
+                self._scope_state['identity'] = identity
+                self._scope_state['retrieval'] = ContextScope(identity)
+            return self._scope_state['retrieval']
 
     async def _prepare(self, args, kwargs, turn):
         if turn.continuation:
@@ -722,6 +723,5 @@ def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True,
     scope._context_store = _ContextStore()
     scope._recipe_store = _ContextStore()
     scope._handoff_store = _HandoffStore()
-    scope._identity = None
-    scope._retrieval_scope = None
+    scope._scope_state = {'identity': None, 'retrieval': None}
     return _ClientProxy(client, scope, async_client=async_client)

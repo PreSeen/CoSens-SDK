@@ -534,3 +534,36 @@ def test_wrapper_concurrent_profile_and_warm_latency(monkeypatch):
         assert cold - warm > .05
         await native.close()
     asyncio.run(run())
+
+
+def test_old_handoff_write_invalidates_returned_identity_cache(monkeypatch):
+    captured, profiles = [], []
+    state = {'version': 'old'}
+    write = {'type':'function_call','id':'f','call_id':'write','name':'cosens_memory_write','arguments':'{"data":"saved"}','status':'completed'}
+    business = {'type':'function_call','id':'b','call_id':'business','name':'business','arguments':'{}','status':'completed'}
+    def model(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': 'r'+str(len(captured)), 'object':'response', 'created_at':1, 'model':'m', 'status':'completed', 'output':[write, business] if len(captured)==1 else []})
+    native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    original = httpx.AsyncClient
+    async def service(request):
+        if request.url.path.endswith('/user/get'):
+            profiles.append(request.headers['authorization'])
+            return httpx.Response(200, json={'profile':state['version']})
+        if request.url.path.endswith('/write'):
+            state['version'] = 'new'
+            return httpx.Response(200, json={'ok':True})
+        return httpx.Response(200, json={'items':[]})
+    monkeypatch.setenv('COSENS_API_KEY', 'account-a')
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(service), **kw))
+    wrapped = cosens(native, region='US', recipes=False)
+    wrapped.responses.create(model='m',input='first')
+    monkeypatch.setenv('COSENS_API_KEY', 'account-b')
+    wrapped.responses.create(model='m',input='second')
+    monkeypatch.setenv('COSENS_API_KEY', 'account-a')
+    wrapped.responses.create(model='m',input='third')
+    asyncio.run(wrapped.cosens.handle_tool_call('r1',write))
+    wrapped.responses.create(model='m',input='after write')
+    assert len(profiles)==4
+    assert json.loads(captured[-1]['input'][-1]['output'].split('\n', 1)[1])['profile']['profile'] == 'new'
+    native.close()

@@ -329,3 +329,27 @@ for (const failure of ['timeout', 'cancel'] as const) test(`uncertain ${failure}
     assert.equal(profiles,2);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
+
+test('in-flight response cannot restore stale profile after a memory write', async () => {
+  const original=globalThis.fetch, old=process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let entered!:()=>void, release!:()=>void;
+  const enteredPromise=new Promise<void>(r=>entered=r), blocked=new Promise<void>(r=>release=r);
+  const requests:any[]=[]; let wrote=false;
+  globalThis.fetch=async input => String(input).endsWith('/user/get') ? Response.json({profile:'old-profile'}) : Response.json({items:[]});
+  const native=new OpenAI({apiKey:'model',fetch:async (_url,init) => {
+    const body=JSON.parse(String(init?.body)); requests.push(body);
+    const text=JSON.stringify(body.input);
+    if(text.includes('slow-input')) { entered(); await blocked; return Response.json({id:'slow-response',object:'response',status:'completed',output:[{id:'f-host',type:'function_call',call_id:'host',name:'business',arguments:'{}',status:'completed'}]}); }
+    if(text.includes('write-input') && !wrote) { wrote=true; return Response.json({id:'write-response',object:'response',status:'completed',output:[{id:'f',type:'function_call',call_id:'write',name:'cosens_memory_write',arguments:'{"data":"saved"}',status:'completed'}]}); }
+    return Response.json({id:'done',object:'response',status:'completed',output:[]});
+  }});
+  try {
+    const wrapped=cosens(native,{region:'US',recipes:false});
+    const slow=Promise.resolve(wrapped.responses.create({model:'m',input:'slow-input'}));
+    await enteredPromise;
+    await wrapped.responses.create({model:'m',input:'write-input'});
+    release(); await slow;
+    await wrapped.responses.create({model:'m',previous_response_id:'slow-response',input:[{type:'function_call_output',call_id:'host',output:'ok'}]});
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)),/old-profile|cosens_retrieved_context/);
+  } finally {release(); globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
+});

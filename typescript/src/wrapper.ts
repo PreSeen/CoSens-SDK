@@ -65,9 +65,10 @@ export type CoSensStreamError = ToolHandoff | ToolBatchError | ToolCancelled;
 export interface CoSensStreamRunner { readonly cosens?: { readonly error?: CoSensStreamError } }
 export type WrappedClient<T> = T & {cosens: {handle_tool_call(responseId: string, call: unknown): Promise<unknown>}};
 export function cosens<T extends object>(client: T, options: CoSensOptions = {}): WrappedClient<T> {
-  return wrapClient(client, options, new Map()) as WrappedClient<T>;
+  return wrapClient(client, options, {entries: new Map(), revision: 0}) as WrappedClient<T>;
 }
-function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: Map<string, Saved | null>): T {
+function wrapClient<T extends object>(client: T, options: CoSensOptions, savedState: {entries: Map<string, Saved | null>; revision: number}): T {
+  const saved = savedState.entries;
   if ((client as any)[COSENS_SCOPE]) throw new TypeError('client is already wrapped by CoSens');
   const region = options.region ?? process.env.COSENS_REGION;
   if (!['CN', 'CN-dev', 'US', 'US-dev'].includes(region ?? '')) throw new TypeError('region must be CN, CN-dev, US or US-dev');
@@ -106,6 +107,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
   const invalidateMutation = (name: string, identity: string) => {
     if (name !== 'cosens_memory_write' && name !== 'cosens_memory_delete') return;
     if (profileScope?.identity === identity) profileScope.invalidate();
+    savedState.revision++;
     for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
   };
   const handleHandoff = async (responseId:string, call:any) => {
@@ -185,6 +187,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       const priorRecipe = recipeMatches[0];
       if (priorRecipe && priorRecipe.expires > Date.now() && recipeMatches.every(value => value === priorRecipe)) toolScope.readRecipe = priorRecipe.recipe;
       if (toolScope.readRecipe) toolScope.readRecipeExpires = priorRecipe!.expires;
+      const generation = savedState.revision;
       const ids = requestIds(request);
       let previous: Saved | null | undefined;
       if (turn.continuation) {
@@ -260,6 +263,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
           learningToolAvailable = false;
         }
         if (result.diagnostics.recall === 'authentication_failed') {
+          savedState.revision++;
           for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
           return {native: create(request, ...args.slice(1)), context: undefined};
         }
@@ -278,7 +282,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       const remember = (data: any, context?: Record<string, unknown>) => {
         if (remembered) return data;
         remembered = true;
-        if (context) {
+        if (context && generation === savedState.revision) {
           const entry: Saved = { context, query, expires };
           for (const [k,v] of saved) if (v && v.expires <= Date.now()) saved.delete(k);
           for (const id of responseIds(data)) {
@@ -394,7 +398,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       if (!path.length && key === COSENS_SCOPE) return activeScope;
       if (!path.length && key === 'cosens') return {handle_tool_call: handleHandoff};
       const value = Reflect.get(obj, key, obj);
-      if (!path.length && key === 'withOptions' && typeof value === 'function') return (...args: any[]) => { const clone: any = wrapClient(value.apply(obj, args), { ...activeScope }, saved); if (activeScope.execute !== defaultExecute) clone[COSENS_SCOPE].execute = activeScope.execute; return clone; };
+      if (!path.length && key === 'withOptions' && typeof value === 'function') return (...args: any[]) => { const clone: any = wrapClient(value.apply(obj, args), { ...activeScope }, savedState); if (activeScope.execute !== defaultExecute) clone[COSENS_SCOPE].execute = activeScope.execute; return clone; };
       const next = [...path, String(key)];
       if (next.join('.') === 'responses' || next.join('.') === 'chat' || next.join('.') === 'chat.completions') return value == null ? value : wrap(value, next, activeScope);
       if ((key === 'create' || key === 'stream') && (path.join('.') === 'responses' || path.join('.') === 'chat.completions')) return (...args: any[]) => {
