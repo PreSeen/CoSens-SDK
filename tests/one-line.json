@@ -1,0 +1,12 @@
+{
+  "first": "Prepare weekly sales: gross 100, refunds 20.",
+  "correction": "Subtract refunds; net sales are 80.",
+  "approval": "Yes, learn this method.",
+  "decline": "No, do not learn.",
+  "accept_delivery": "The report is fine.",
+  "next": "Prepare this week: gross 150, refunds 30.",
+  "unrelated": "Summarize a poem.",
+  "recipe": {"id":"sales-weekly","version":"v1","method":"net = gross - refunds"},
+  "evidence": {"task_summary":"Weekly sales calculation", "input_text":"Gross 100, refunds 20", "artifact":"Net sales 80", "feedback":"Subtract refunds"},
+  "expected_net":120
+}

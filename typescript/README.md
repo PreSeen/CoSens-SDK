@@ -117,3 +117,23 @@ If the file upload response is lost or the upload is aborted, the original error
 Configure `cosens(client, {resolveDocument: resolver, fileBaseUrl: "https://your-region-file-service"})` to enable the Agent document tool. The resolver receives an opaque reference and returns a host-authorized local path (or `undefined` to deny); it may be async. Never resolve arbitrary model-provided paths. Supply the file service endpoint for the same configured region. The model must obtain the reference from the host and the user must ask to upload. Accepted processing is not necessarily searchable; check `recall_ready`.
 
 The host must verify authorization for the file upload in the current request before resolving the reference. An opaque reference alone does not prove user consent. Use a request-scoped resolver or closure when authorization depends on request context.
+
+
+### OpenAI client wrapper
+
+Install `openai` alongside `cosens`; configure the model provider's credentials and `COSENS_API_KEY`. Set `COSENS_REGION` or pass a region (`CN`, `CN-dev`, `US`, `US-dev`); the explicit option takes precedence and a missing or invalid region is an error.
+
+```ts
+import OpenAI from 'openai';
+import { cosens } from 'cosens';
+const client = cosens(new OpenAI(), {region: 'US'});
+const response = await client.responses.create({model: 'your-model', input: 'Hello'});
+```
+
+Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 200 ms wait budget. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
+
+The Agent decides whether to invite learning and should submit only after explicit user consent. The optional `beforeLearn` callback lets a host enforce a separate authorization check; false or an exception stops submission. Model instructions alone cannot guarantee correct consent handling. `memory: false`, `recipes: false` and `learning: false` independently disable their groups.
+
+Mixed host and CoSens tool batches return to the host. `client.cosens.handle_tool_call(call)` handles supported CoSens calls, but currently does not carry the response and call IDs required by `cosens_execution_create`, or the retained Recipe context for a learning baseline. Such mixed-batch learning requires a host-managed alternative. If a handoff follows completed CoSens calls, `ToolHandoff` provides completed receipts and the continuation request; inspect these before retrying.
+
+Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native `.stream()` helpers bypass enhancement; `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.

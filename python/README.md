@@ -54,6 +54,19 @@ Use `rsi.task_list()` for local task cards and `rsi.task_get(task_id)` for clari
 
 ### Automatic context in wrapped model calls
 
+Install `cosens-sdk` and `openai` separately. Set the model provider's credentials, `COSENS_API_KEY`, and either `COSENS_REGION` or an explicit `region` (`CN`, `CN-dev`, `US`, `US-dev`):
+
+```python
+from openai import OpenAI
+from cosens import cosens
+client = cosens(OpenAI(), region="US")
+response = client.responses.create(model="your-model", input="Hello")
+```
+
+The wrapper supports Responses and Chat Completions `create`. The host supplies business tools, history and UI. The Agent decides whether to invite learning; it should only submit after the user explicitly consents. The optional `before_learn` callback provides a host-enforced check when needed; false or an exception prevents submission. This is not a guarantee that a model will ask or understand consent correctly. A queued execution is not a published Recipe. The SDK sends retrieved context to the model and selected learning evidence to RSI; pure CoSens tool continuations may incur additional model calls and cost.
+
+Mixed CoSens and host tool batches return to the host. The host can call `await client.cosens.handle_tool_call(call)` for supported CoSens calls. The current handler does not carry the response and call IDs required for `cosens_execution_create`, nor the retained Recipe context for a learning baseline, so those mixed-batch learning flows need a host-managed alternative. Check the return and any completed receipts before continuing or retrying.
+
 When `cosens(client, region=...)` receives a new user prompt, it fetches the selected identity's Memory profile and recall and the RSI Recipe catalogue concurrently, with a shared 200 ms budget. Configure `COSENS_API_KEY` separately from the model client's API key. `virtual_user_id` selects the identity, and `memory=False` or `recipes=False` disables the corresponding requests. Retrieved data is labeled untrusted and the original request is not mutated. It travels in a synthetic tool result paired with a synthetic function call; this lowers the instruction priority of retrieved data but does not guarantee that a model will resist prompt injection. Applications must enforce their own tool and confirmation boundaries. A timeout, authentication failure, or other retrieval error is exposed in `client._cosens_scope.last_diagnostic`; successful sources are still included.
 
 Tool continuations can reuse the context retrieved for the same user prompt through matching response and tool-call IDs, in a bounded in-process association lasting at most five minutes from the original retrieval. Streamed host handoffs also expose IDs to this association when the stream is consumed; raw responses and the stream helper do not. Unknown or expired IDs produce a diagnostic and the original request continues. The association is scoped to region, API key and virtual user. Continuations do not re-fetch context, so changes or access revocation may not be detected until the next new user prompt; a 401 or 403 observed on a new retrieval clears stored context for that identity. Provider-side history referenced by `previous_response_id` cannot be retracted and may retain earlier data.
