@@ -33,7 +33,8 @@ def response_events():
 
 
 @pytest.mark.parametrize('mode', ['responses', 'chat'])
-def test_split_tool_arguments_continue_with_native_stream(monkeypatch, mode):
+@pytest.mark.parametrize('early_close', [True, False])
+def test_split_tool_arguments_continue_with_native_stream(monkeypatch, mode, early_close):
     monkeypatch.setenv('COSENS_API_KEY', 'test-key')
     async def prepare(self, args, kwargs, turn):
         return args, kwargs, None
@@ -62,10 +63,11 @@ def test_split_tool_arguments_continue_with_native_stream(monkeypatch, mode):
     client = cosens(native, region='US')
     if mode == 'responses':
         stream = client.responses.create(model='test', input='hello', stream=True)
-        result = list(stream)
-        assert stream.completed[0]['call_id'] == 'call-1'
     else:
-        result = list(client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True))
+        stream = client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
+    result = [next(stream)] if early_close else list(stream)
+    stream.close()
+    assert stream.completed[0]['call_id'] == 'call-1'
     assert dispatched == [('cosens_recipe_get', {'recipe_id': 'r'}, 'resp-1', 'call-1')]
     assert len(requests) == 2
     if mode == 'responses':
@@ -302,7 +304,8 @@ def test_incomplete_final_stream_after_emitted_text_hands_back_receipts(monkeypa
     assert caught.value.completed[0]['call_id'] == 'call-1'
 
 @pytest.mark.parametrize('mode', ['responses', 'chat'])
-def test_async_native_stream_continues_and_preserves_scope(monkeypatch, mode):
+@pytest.mark.parametrize('early_close', [True, False])
+def test_async_native_stream_continues_and_preserves_scope(monkeypatch, mode, early_close):
     import asyncio
     from openai import AsyncOpenAI
     monkeypatch.setenv('COSENS_API_KEY', 'test-key')
@@ -326,7 +329,7 @@ def test_async_native_stream_continues_and_preserves_scope(monkeypatch, mode):
         native = AsyncOpenAI(api_key='test', http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
         client = cosens(native, region='US')
         stream = await (client.responses.create(model='test', input='hello', stream=True) if mode == 'responses' else client.chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True))
-        events = [event async for event in stream]
+        events = [await anext(stream)] if early_close else [event async for event in stream]
         await stream.close()
         assert stream.completed[0]['call_id'] == 'call-1'
         await native.close()
@@ -335,7 +338,11 @@ def test_async_native_stream_continues_and_preserves_scope(monkeypatch, mode):
         assert (requests[1]['input'][-1]['call_id'] if mode == 'responses' else requests[1]['messages'][-1]['tool_call_id']) == 'call-1'
         assert any((getattr(event, 'delta', None) if mode == 'responses' else event.choices[0].delta.content) == 'done' for event in events)
         identity = client._cosens_scope._context_scope('test-key').identity
-        assert client._cosens_scope._context_store.get(identity, ['next' if mode == 'responses' else 'resp-1'])[0] == 'context'
+        restored = client._cosens_scope._context_store.get(identity, ['next' if mode == 'responses' else 'resp-1'])
+        if early_close:
+            assert restored is None
+        else:
+            assert restored[0] == 'context'
     asyncio.run(run())
 
 
@@ -365,9 +372,13 @@ def test_async_task_cancel_during_dispatch_preserves_receipt_and_stops(monkeypat
         task = asyncio.create_task(consume())
         await started.wait()
         task.cancel()
-        with pytest.raises(ToolCancelled) as caught: await task
-        assert caught.value.completed == [{'call_id': 'call-0', 'output': '{"ok": true}'}]
-        assert caught.value.unknown_call_id == 'call-1'
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        # CPython 3.10 wraps cancellation subclasses at task boundaries.
+        error = caught.value if isinstance(caught.value, ToolCancelled) else caught.value.__context__
+        assert isinstance(error, ToolCancelled)
+        assert error.completed == [{'call_id': 'call-0', 'output': '{"ok": true}'}]
+        assert error.unknown_call_id == 'call-1'
         assert calls == ['call-0', 'call-1'] and len(requests) == 1
         await stream.close()
         await native.close()
@@ -521,7 +532,11 @@ def test_async_close_while_dispatch_running_can_be_retried(monkeypatch):
         assert not stream._closed
         task.cancel()
         from cosens.tools import ToolCancelled
-        with pytest.raises(ToolCancelled): await task
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await task
+        # CPython 3.10 wraps cancellation subclasses at task boundaries.
+        error = caught.value if isinstance(caught.value, ToolCancelled) else caught.value.__context__
+        assert isinstance(error, ToolCancelled)
         await stream.close()
         assert stream._closed
         await native.close()
@@ -831,8 +846,9 @@ def test_sync_handoff_with_empty_remaining_stream(monkeypatch):
     caught.value.response.close()
 
 
-def test_chain_remembers_each_response_once():
+def test_handoff_remembers_each_identifier_once():
     from cosens.stream import _sync_chain
-    ids = []
-    list(_sync_chain([{'id':'one'},{'id':'one'},{'id':'two'}], None, lambda e: ids.append(e.id)))
-    assert ids == ['one','two']
+    seen = []
+    events = [{"id":"a"}, {"id":"a"}, {"id":"b"}]
+    assert list(_sync_chain(events, None, lambda item: seen.append(item.id))) == events
+    assert seen == ["a", "b"]

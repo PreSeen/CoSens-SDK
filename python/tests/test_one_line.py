@@ -362,3 +362,25 @@ async def test_retry_cancelled_read_handoff(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await store.handle('resp',call)
     assert await store.handle('resp',call) == 'ok'
+
+
+def test_memory_delete_returns_to_host_even_with_learning_approval(monkeypatch):
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    async def empty(**kwargs):
+        return {}
+    monkeypatch.setattr('cosens.wrapper.memory_recall', empty)
+    monkeypatch.setattr('cosens.wrapper.user_get', empty)
+    calls = []
+    async def delete(**kwargs):
+        calls.append(kwargs)
+    monkeypatch.setattr('cosens.memory.memory_delete', delete)
+    def model(req):
+        call = dict(type='function_call', id='item', call_id='call', name='cosens_memory_delete',
+                    arguments=json.dumps(dict(uuid='id', target_type='episode')))
+        return httpx.Response(200, json=dict(id='resp', object='response', created_at=1,
+                                             model='m', status='completed', output=[call]))
+    with openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))) as native:
+        client = cosens(native, region='US', recipes=False, before_learn=lambda _: True)
+        response = client.responses.create(model='m', input='show my notes')
+        assert response.output[0].name == 'cosens_memory_delete'
+        assert calls == []

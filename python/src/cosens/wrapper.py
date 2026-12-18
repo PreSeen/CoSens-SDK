@@ -425,6 +425,7 @@ class Scope:
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             automatic = {d['name'] for d in defs}
+            automatic.discard('cosens_memory_delete')
             if not callable(self.before_learn):
                 automatic.discard('cosens_execution_create')
             if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)

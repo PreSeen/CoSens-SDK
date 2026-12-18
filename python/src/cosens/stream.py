@@ -40,7 +40,7 @@ def _remember_event(event, remember, seen):
             if _get(call, 'id'):
                 ids.append(_get(call, 'id'))
     for identifier in ids:
-        if identifier not in seen:
+        if isinstance(identifier, str) and identifier not in seen:
             seen.add(identifier)
             remember(SimpleNamespace(id=identifier))
 

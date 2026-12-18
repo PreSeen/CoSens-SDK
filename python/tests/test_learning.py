@@ -232,8 +232,12 @@ async def test_cancelled_learning_reports_unknown_call_id(monkeypatch):
     task.cancel()
     await asyncio.sleep(.02)
     release.set()
-    with pytest.raises(ToolCancelled) as error: await task
-    assert error.value.unknown_call_id == 'call-1'
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await task
+    # CPython 3.10 wraps cancellation subclasses at task boundaries.
+    error = caught.value if isinstance(caught.value, ToolCancelled) else caught.value.__context__
+    assert isinstance(error, ToolCancelled)
+    assert error.unknown_call_id == 'call-1'
 
 @pytest.mark.asyncio
 async def test_same_batch_recipe_read_and_learning_preflight_rejects_before_any_call():

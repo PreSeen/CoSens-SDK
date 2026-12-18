@@ -357,3 +357,23 @@ test('the default client hands learning back until a host callback approves the 
   await client.cosens.handle_tool_call(response.id, call, e => e.artifact === c.evidence.artifact);
   assert.equal(submitted,1);
 });
+
+test('memory deletion is handed to the host even with learning approval', async t => {
+  const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    globalThis.fetch = original;
+    if (key === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = key;
+  });
+  const urls:string[] = [];
+  globalThis.fetch = async url => {urls.push(String(url)); return Response.json({});};
+  const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_memory_delete',arguments:JSON.stringify({uuid:'id',target_type:'episode'})};
+  const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
+    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:[call],
+  })});
+  const client = cosens(native, {region:'US',recipes:false,beforeLearn:()=>true});
+  const response = await client.responses.create({model:'m',input:'show my notes'});
+  assert.equal(response.output[0].type, 'function_call');
+  assert.ok(!urls.some(url=>url.includes('memory_delete')));
+});

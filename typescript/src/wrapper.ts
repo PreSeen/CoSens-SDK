@@ -189,7 +189,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       let registeredRequest: any;
       let defs = definitions(scope.memory, scope.recipes, scope.learning, !!scope.resolveDocument);
       const automatic = () => new Set(defs.map(d => d.name).filter(name =>
-        name !== 'cosens_execution_create' || typeof scope.beforeLearn === 'function'));
+        name !== 'cosens_memory_delete' && (name !== 'cosens_execution_create' || typeof scope.beforeLearn === 'function')));
       let learningToolAvailable = scope.learning && (request.tool_choice == null || request.tool_choice === 'auto') && defs.some(d => d.name === 'cosens_execution_create');
       const toolScope: Scope & {readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; pendingRecipeCallId?: string; recipeCallId?: string; readRecipeExpires?: number} = {...scope};
       const identity = createHash('sha256').update([scope.region, scope.virtualUserId ?? '', key].join('\0')).digest('hex');

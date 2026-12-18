@@ -127,7 +127,7 @@ flowchart TD
 | `memory_recall` 搜索记忆 | 提供 | 自动＋工具 | 工具 |
 | `memory_get` 读取原始证据 | 提供 | 工具 | 工具 |
 | `memory_write` 保存记忆 | 提供 | 工具 | 工具 |
-| `memory_delete` 按明确要求遗忘 | 提供 | 工具 | 工具 |
+| `memory_delete` 交回宿主核实目标后执行 | 提供 | 工具 | 工具 |
 | `timeline_get` 查看会话时间线 | 提供 | 工具 | 工具 |
 | `recall_feedback` 报告实际采用情况 | 提供 | 工具 | 工具 |
 | `upload_file` 上传原始文件 | 提供 | — | 工具 |
