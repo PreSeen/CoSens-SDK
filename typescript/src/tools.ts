@@ -52,10 +52,10 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     if (chat && choices.length !== 1) return handoff(response);
     const message = chat ? choices[0].message : undefined;
     const output = response.output ?? [];
-    if (!chat && output.some((x: any) => !['function_call','reasoning','message'].includes(x.type))) return handoff(response);
     const calls = chat ? (message?.tool_calls ?? []) : output.filter((x: any) => x.type === 'function_call');
-    if (chat && calls.some((x: any) => x.type !== 'function')) return handoff(response);
     const parsed = calls.map((x: any) => chat ? [x.id, x.function?.name, x.function?.arguments] : [x.call_id, x.name, x.arguments]);
+    if (parsed.some((x:any[]) => usedIds.has(x[0]))) throw new Error('duplicate tool call ID across turns');
+    if ((chat && calls.some((x:any) => x.type !== 'function')) || (!chat && output.some((x:any) => !['function_call','reasoning','message'].includes(x.type)))) return handoff(response);
     if (!parsed.length) {
       if (completed.length && ((chat && choices[0].finish_reason !== 'stop') || (!chat && response.status !== 'completed'))) return handoff(response);
       return response;
@@ -65,7 +65,6 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     if (turn === 4) throw new Error('CoSens tool limit exceeded: 4 turns');
     const ids = parsed.map((x: any[]) => x[0]);
     if (ids.some((x: any) => typeof x !== 'string' || !x) || new Set(ids).size !== ids.length) throw new Error('invalid or duplicate tool call ID');
-    if (ids.some((id: string) => usedIds.has(id))) throw new Error('duplicate tool call ID across turns');
     const args = parsed.map((x: any[]) => JSON.parse(x[2]));
     if (args.some((x: any) => !x || typeof x !== 'object' || Array.isArray(x))) throw new Error('tool arguments must be JSON objects');
     if (validate) parsed.forEach((x: any[], i: number) => validate(x[1], args[i]));

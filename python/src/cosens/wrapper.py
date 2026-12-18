@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import threading
+from concurrent.futures import Future
 import time
 import uuid
 
@@ -87,6 +88,104 @@ class _ContextStore:
                 return None
             context = values[0][1]
             return (context, min(value[0] for value in values)) if all(value[1] is context for value in values) else None
+
+
+class _HandoffStore:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.entries = {}
+        self.clock = time.monotonic
+
+    def observe(self, response):
+        response_id = _get_tool_value(response, 'id')
+        if not isinstance(response_id, str) or not response_id:
+            return False
+        with self.lock:
+            now = self.clock()
+            self.entries = {k: v for k, v in self.entries.items()
+                            if v[0] > now or any(f is not None and not f.done() for _, _, f in v[2].values())}
+            previous = self.entries.get(response_id)
+            if previous is not None:
+                previous[3] = True
+                return True
+        return False
+
+    def remember(self, response, scope, key, enabled, chat):
+        response_id = _get_tool_value(response, 'id')
+        if not isinstance(response_id, str) or not response_id:
+            return
+        if self.observe(response):
+            return True
+        if chat:
+            choices = _get_tool_value(response, 'choices') or []
+            if len(choices) != 1 or _get_tool_value(choices[0], 'finish_reason') != 'tool_calls':
+                return
+            calls = _get_tool_value(_get_tool_value(choices[0], 'message'), 'tool_calls') or []
+        else:
+            if _get_tool_value(response, 'status') != 'completed':
+                return
+            calls = [item for item in (_get_tool_value(response, 'output') or []) if _get_tool_value(item, 'type') == 'function_call']
+        parsed = []
+        for call in calls:
+            fn = _get_tool_value(call, 'function') if chat else call
+            call_id = _get_tool_value(call, 'id' if chat else 'call_id')
+            name, raw = _get_tool_value(fn, 'name'), _get_tool_value(fn, 'arguments')
+            if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not isinstance(raw, str):
+                return
+            parsed.append((call_id, name, raw))
+        if not parsed or len({x[0] for x in parsed}) != len(parsed):
+            return
+        captured = copy(scope)
+        captured._tool_api_key = key
+        entries = {cid: (name, raw, None) for cid, name, raw in parsed if name in enabled}
+        with self.lock:
+            now = self.clock()
+            self.entries = {k: v for k, v in self.entries.items()
+                            if v[0] > now or any(f is not None and not f.done() for _, _, f in v[2].values())}
+            previous = self.entries.get(response_id)
+            if previous is not None:
+                previous[3] = True
+                return True
+            if len(self.entries) >= 512:
+                return False
+            self.entries[response_id] = [now + 300, captured, entries, False]
+            return True
+
+    async def handle(self, response_id, call):
+        fn = _get_tool_value(call, 'function') or call
+        call_id = _get_tool_value(call, 'id') if fn is not call else _get_tool_value(call, 'call_id')
+        name, raw = _get_tool_value(fn, 'name'), _get_tool_value(fn, 'arguments')
+        with self.lock:
+            entry = self.entries.get(response_id) if isinstance(response_id, str) else None
+            if not entry or entry[3] or entry[0] <= self.clock() or call_id not in entry[2]:
+                raise ValueError('unknown or expired tool handoff')
+            expected_name, expected_raw, future = entry[2][call_id]
+            if name != expected_name or raw != expected_raw:
+                raise ValueError('tool handoff does not match original call')
+            args = json.loads(raw)
+            if not isinstance(args, dict):
+                raise ValueError('tool arguments must be JSON objects')
+            validate(name, args)
+            owner = future is None
+            if owner:
+                future = Future()
+                entry[2][call_id] = (name, raw, future)
+            scope = copy(entry[1])
+        if owner:
+            try:
+                scope._response_id, scope._call_id = response_id, call_id
+                generation = scope._recipe_store.generation()
+                result = await dispatch(name, args, scope)
+                if name == 'cosens_recipe_get' and getattr(scope, '_pending_recipe', None):
+                    identity = scope._context_scope(scope._tool_api_key).identity
+                    scope._recipe_store.put(identity, [response_id, call_id], scope._pending_recipe, generation)
+            except BaseException as exc:
+                future.set_exception(exc)
+                raise
+            else:
+                future.set_result(result)
+                return result
+        return await asyncio.shield(asyncio.wrap_future(future))
 
 
 def _response_ids(response):
@@ -368,6 +467,7 @@ class Scope:
                         req = remind(req, parse_turn(req), self, learning_tool_available=learning_available)
                         value = create(req, *call_args[1:], **call_kwargs) if call_args and isinstance(call_args[0], dict) else create(*call_args, **req)
                         result = await value if inspect.isawaitable(value) else value
+                        self._handoff_store.observe(result)
                         if tool_scope._pending_recipe:
                             tool_scope._read_recipe = tool_scope._pending_recipe
                             tool_scope._read_recipe_expires = self._recipe_store.clock() + 300
@@ -396,12 +496,23 @@ class Scope:
                         self._recipe_store.put(identity, ids, recipe, recipe_generation, expires=tool_scope._read_recipe_expires)
                     elif identity and prior_recipe and recipe is prior_recipe[0]:
                         self._recipe_store.put(identity, _response_ids(result), recipe, recipe_generation, expires=prior_recipe[1])
+                    if self._handoff_store.remember(result, tool_scope, key, {d['name'] for d in defs}, chat) is False:
+                        self.last_diagnostic = 'CoSens tool handoff capacity full; this response was not registered'
                     if handoff:
                         raise handoff
                     return result
                 response = run_tools() if getattr(create, "_cosens_async_create", False) else await run_tools()
             else:
                 response = create(*call_args, **call_kwargs)
+                if not request.get('stream') and not getattr(create, '_cosens_raw', False) and not getattr(create, '_cosens_async_stream', False):
+                    if inspect.isawaitable(response):
+                        async def observed(value):
+                            result = await value
+                            self._handoff_store.observe(result)
+                            return result
+                        response = observed(response)
+                    else:
+                        self._handoff_store.observe(response)
             return response, call_args, call_kwargs, identity, generation, context_text
         def remember(response, call_args, call_kwargs, identity, generation, context_text):
             request = call_args[0] if call_args and isinstance(call_args[0], dict) else call_kwargs
@@ -546,11 +657,8 @@ class _ClientProxy(_Proxy):
     def cosens(self):
         scope = self._scope
         class Handler:
-            async def handle_tool_call(self, call):
-                fn = _get_tool_value(call, "function")
-                name = _get_tool_value(fn, "name") if fn else _get_tool_value(call, "name")
-                raw = _get_tool_value(fn, "arguments") if fn else _get_tool_value(call, "arguments")
-                return await dispatch(name, json.loads(raw), scope)
+            async def handle_tool_call(self, response_id, call):
+                return await scope._handoff_store.handle(response_id, call)
         return Handler()
 
     @property
@@ -578,6 +686,7 @@ def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True,
     scope._scope_lock = threading.Lock()
     scope._context_store = _ContextStore()
     scope._recipe_store = _ContextStore()
+    scope._handoff_store = _HandoffStore()
     scope._identity = None
     scope._retrieval_scope = None
     return _ClientProxy(client, scope, async_client=async_client)

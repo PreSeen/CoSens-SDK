@@ -282,3 +282,18 @@ def test_document_tool_host_authorization(monkeypatch):
     assert not any(x["name"] == "cosens_document_upload" for x in definitions(True,False))
     assert any(x["name"] == "cosens_document_upload" for x in definitions(True,False,False,True))
     assert not any(x["name"] == "cosens_document_upload" for x in definitions(False,False,False,True))
+
+
+@pytest.mark.asyncio
+async def test_mixed_handoff_rejects_id_already_executed():
+    from cosens.tools import ToolBatchError
+    count = 0
+    async def create(_):
+        nonlocal count
+        count += 1
+        return reply(('same', 'cosens_recipe_get')) if count == 1 else reply(('same','cosens_recipe_get'), ('host','host_tool'))
+    async def dispatch(*_): return {'ok':True}
+    with pytest.raises(ToolBatchError) as caught:
+        await drive({'input':'hello'}, create, dispatch, {'cosens_recipe_get'})
+    assert caught.value.completed[0]['call_id'] == 'same'
+    assert str(caught.value.__cause__) == 'duplicate tool call ID across turns'

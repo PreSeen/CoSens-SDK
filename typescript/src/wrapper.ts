@@ -3,7 +3,7 @@ import { remind } from './reminder.js';
 import { parseTurn, type Turn } from './turn-boundary.js';
 import { ContextEnricher, ContextScope } from './context-retrieval.js';
 import { regionBaseUrl } from './rsi/cloud.js';
-import { definitions, registerTools, drive, dispatch, validate } from './tools.js';
+import { definitions, registerTools, drive, dispatch, validate, ToolHandoff } from './tools.js';
 import { wrapStream } from './stream.js';
 
 export type Region = 'CN' | 'CN-dev' | 'US' | 'US-dev';
@@ -61,7 +61,7 @@ function inject(request: any, context: Record<string, unknown>): any | undefined
     : { ...request, input: [...items, ...pair], instructions: [request.instructions, rule].filter(Boolean).join('\n') };
 }
 
-export type WrappedClient<T> = T & {cosens: {handle_tool_call(call: unknown): Promise<unknown>}};
+export type WrappedClient<T> = T & {cosens: {handle_tool_call(responseId: string, call: unknown): Promise<unknown>}};
 export function cosens<T extends object>(client: T, options: CoSensOptions = {}): WrappedClient<T> {
   return wrapClient(client, options, new Map()) as WrappedClient<T>;
 }
@@ -73,13 +73,83 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
   if (virtualUserId !== undefined && (typeof virtualUserId !== 'string' || !virtualUserId || /[\s\x00-\x1f\x7f]/.test(virtualUserId))) throw new TypeError('virtualUserId must be a nonempty header value');
   if (options.resolveDocument !== undefined && (typeof options.resolveDocument !== 'function' || typeof options.fileBaseUrl !== 'string' || !options.fileBaseUrl.trim())) throw new TypeError('resolveDocument requires a callback and an explicit regional fileBaseUrl');
   const recipeSaved = new Map<string, {recipe: {id:string; text:string; versionId:string}; expires:number} | null>();
+  type Handoff = {expires:number; scope:Scope; key:string; ambiguous:boolean; calls:Map<string, {name:string; raw:string; result?:Promise<any>; pending?:boolean}>};
+  const handoffs = new Map<string,Handoff>();
+  const observeHandoff = (response:any) => {
+    if (typeof response?.id !== 'string' || !response.id) return false;
+    for (const [id,entry] of handoffs) if (entry.expires <= Date.now() && ![...entry.calls.values()].some(call => call.pending)) handoffs.delete(id);
+    const prior = handoffs.get(response.id);
+    if (prior) { prior.ambiguous = true; return true; }
+    return false;
+  };
+  const rememberHandoff = (response:any, captured:Scope, key:string, enabled:Set<string>, chat:boolean) => {
+    if (typeof response?.id !== 'string' || !response.id) return;
+    if (observeHandoff(response)) return true;
+    let calls:any[];
+    if (chat) {
+      if (response.choices?.length !== 1 || response.choices[0].finish_reason !== 'tool_calls') return;
+      calls = response.choices[0].message?.tool_calls ?? [];
+    } else {
+      if (response.status !== 'completed') return;
+      calls = (response.output ?? []).filter((c:any) => c.type === 'function_call');
+    }
+    const parsed = calls.map(c => ({id:chat ? c.id : c.call_id, name:chat ? c.function?.name : c.name, raw:chat ? c.function?.arguments : c.arguments}));
+    if (!parsed.length || parsed.some(c => typeof c.id !== 'string' || !c.id || typeof c.name !== 'string' || typeof c.raw !== 'string') || new Set(parsed.map(c => c.id)).size !== parsed.length) return;
+    if (handoffs.size >= 512) return false;
+    const entry:Handoff = {expires:Date.now()+300_000, scope:{...captured}, key, ambiguous:false, calls:new Map(parsed.filter(c => enabled.has(c.name)).map(c => [c.id,{name:c.name,raw:c.raw}]))};
+    handoffs.set(response.id, entry);
+    return true;
+  };
+  const handleHandoff = async (responseId:string, call:any) => {
+    const entry = handoffs.get(responseId), fn = call?.function ?? call;
+    const callId = call?.function ? call.id : call?.call_id;
+    const captured = entry && !entry.ambiguous && entry.expires > Date.now() ? entry.calls.get(callId) : undefined;
+    if (!captured) throw new Error('unknown or expired tool handoff');
+    if (fn?.name !== captured.name || fn?.arguments !== captured.raw) throw new Error('tool handoff does not match original call');
+    const args = JSON.parse(captured.raw);
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('tool arguments must be JSON objects');
+    validate(captured.name,args);
+    if (captured.result) return captured.result;
+    captured.pending = true;
+    captured.result = Promise.resolve().then(async () => {
+      const callScope:Scope & {pendingRecipe?:{id:string; text:string; versionId:string}} = {...entry!.scope};
+      const result = await dispatch(captured.name,args,callScope,entry!.key,undefined,responseId,callId);
+      if (captured.name === 'cosens_recipe_get' && callScope.pendingRecipe) {
+        const identity = createHash('sha256').update([callScope.region,callScope.virtualUserId ?? '',entry!.key].join('\0')).digest('hex');
+        const recipeEntry = {recipe:callScope.pendingRecipe, expires:Date.now()+300_000};
+        for (const id of [responseId,callId]) {
+          const key = identity + '\0' + id;
+          recipeSaved.set(key, recipeSaved.has(key) ? null : recipeEntry);
+        }
+        while (recipeSaved.size > 512) recipeSaved.delete(recipeSaved.keys().next().value!);
+      }
+      return result;
+    }).finally(() => { captured.pending = false; });
+    return captured.result;
+  };
+  const observeNative = (native:any, stream:boolean) => {
+        if (stream || !native || typeof native.then !== 'function') return native;
+        let observed = false;
+        const note = (data:any) => { if (!observed) { observed = true; observeHandoff(data); } return data; };
+        return new Proxy(native, {get(target, property) {
+          if (property === 'then') return (resolve:any, reject:any) => target.then((data:any) => {
+            data = note(data);
+            return typeof resolve === 'function' ? resolve(data) : data;
+          }, reject);
+          if (property === 'catch') return (reject:any) => target.then(note).catch(reject);
+          if (property === 'finally') return (callback:any) => target.then(note).finally(callback);
+          if (property === 'withResponse' && typeof target.withResponse === 'function') return (...options:any[]) => target.withResponse(...options).then((result:any) => {note(result.data); return result;});
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }});
+  };
   const scope: Scope = {
     region: region as Region, virtualUserId, memory: options.memory ?? true, recipes: options.recipes ?? true,
     learning: options.learning ?? true, beforeLearn: options.beforeLearn, resolveDocument: options.resolveDocument, fileBaseUrl: options.fileBaseUrl,
     execute(create, args, turn) {
       scope.lastDiagnostic = undefined;
       const request = args[0];
-      if (!turn.text && !turn.continuation) return create(...args);
+      if (!turn.text && !turn.continuation) return observeNative(create(...args), !!request.stream);
       if (!scope.memory && !scope.recipes && !scope.learning) {
         if (request.previous_response_id) scope.lastDiagnostic = 'CoSens sources disabled; model provider history may retain earlier context and cannot be retracted';
         return create(...args);
@@ -88,7 +158,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       if (!key || /[\s\x00-\x1f\x7f]/.test(key)) {
         scope.lastDiagnostic = 'CoSens context unavailable: set COSENS_API_KEY to a valid key';
         if (request.previous_response_id) scope.lastDiagnostic += '; model provider history may retain earlier context and cannot be retracted';
-        return create(...args);
+        return observeNative(create(...args), !!request.stream);
       }
       const nativeCreate = create;
       let registeredRequest: any;
@@ -203,7 +273,11 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
       };
       let parsed: Promise<any> | undefined;
       const parse = () => parsed ??= prepare(true).then(async ({native, context}) => {
-        if (!registeredRequest) return remember(await native, context);
+        if (!registeredRequest) {
+          const data = await native;
+          if (!request.stream) observeHandoff(data);
+          return remember(data, context);
+        }
         if (request.stream) {
           const firstStream = await native;
           const streamSignal: AbortSignal | undefined = firstStream.controller?.signal
@@ -238,8 +312,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
           }, streamSignal);
         }
         let first = true;
-        const data = await drive(registeredRequest, async (req) => {
+        let data:any; let handoff:ToolHandoff | undefined;
+        try { data = await drive(registeredRequest, async (req) => {
           const result = await (first ? (first = false, native) : nativeCreate(remind(req, parseTurn(req), scope, learningToolAvailable), ...args.slice(1)));
+          observeHandoff(result);
           if (toolScope.pendingRecipe) {
             toolScope.readRecipe = toolScope.pendingRecipe;
             toolScope.readRecipeExpires = Date.now()+300_000;
@@ -252,7 +328,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
           const result = await dispatch(name, toolArgs, toolScope, key, callerSignal, responseId, callId);
           if (name === 'cosens_recipe_get' && toolScope.pendingRecipe) toolScope.pendingRecipeCallId = callId;
           return result;
-        }, new Set(defs.map(d => d.name)), validate, callerSignal);
+        }, new Set(defs.map(d => d.name)), validate, callerSignal); } catch (error) {
+          if (!(error instanceof ToolHandoff)) throw error;
+          handoff = error; data = error.response;
+        }
         const entry = toolScope.recipeCallId && toolScope.readRecipe
           ? {recipe:toolScope.readRecipe, expires:toolScope.readRecipeExpires!}
           : priorRecipe && toolScope.readRecipe === priorRecipe.recipe ? priorRecipe : undefined;
@@ -264,7 +343,11 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
           }
           while (recipeSaved.size > 512) recipeSaved.delete(recipeSaved.keys().next().value!);
         }
-        return remember(data, context);
+        if (rememberHandoff(data, toolScope, key, new Set(defs.map(d => d.name)), 'messages' in registeredRequest) === false)
+          scope.lastDiagnostic = 'CoSens tool handoff capacity full; this response was not registered';
+        remember(data, context);
+        if (handoff) throw handoff;
+        return data;
       });
       class DeferredPromise extends Promise<any> {
         constructor() { super(resolve => resolve(null)); }
@@ -282,7 +365,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, saved: 
   const wrap = (target: any, path: string[], activeScope: Scope = scope): any => new Proxy(target, {
     get(obj, key) {
       if (!path.length && key === COSENS_SCOPE) return activeScope;
-      if (!path.length && key === 'cosens') return {handle_tool_call: (call: any) => dispatch(call.function?.name ?? call.name, JSON.parse(call.function?.arguments ?? call.arguments), activeScope)};
+      if (!path.length && key === 'cosens') return {handle_tool_call: handleHandoff};
       const value = Reflect.get(obj, key, obj);
       if (!path.length && key === 'withOptions' && typeof value === 'function') return (...args: any[]) => { const clone: any = wrapClient(value.apply(obj, args), { ...activeScope }, saved); if (activeScope.execute !== defaultExecute) clone[COSENS_SCOPE].execute = activeScope.execute; return clone; };
       const next = [...path, String(key)];

@@ -91,14 +91,15 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
             message = _get(choices[0], 'message')
             calls = _get(message, 'tool_calls', []) or []
             parsed = [(_get(c, 'id'), _get(_get(c, 'function'), 'name'), _get(_get(c, 'function'), 'arguments')) for c in calls]
-            if any(_get(c, 'type') != 'function' for c in calls):
-                return handoff(response)
         else:
             output = _get(response, 'output', []) or []
             calls = [x for x in output if _get(x, 'type') == 'function_call']
-            if any(_get(x, 'type') not in ('function_call', 'reasoning', 'message') for x in output):
-                return handoff(response)
             parsed = [(_get(c, 'call_id'), _get(c, 'name'), _get(c, 'arguments')) for c in calls]
+        if any(id in used_ids for id, _, _ in parsed):
+            raise ValueError('duplicate tool call ID across turns')
+        if ((chat and any(_get(c, 'type') != 'function' for c in calls)) or
+                (not chat and any(_get(x, 'type') not in ('function_call', 'reasoning', 'message') for x in output))):
+            return handoff(response)
         if not parsed:
             if completed and ((chat and _get(choices[0], 'finish_reason') != 'stop') or (not chat and _get(response, 'status') != 'completed')):
                 return handoff(response)
@@ -111,8 +112,6 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
             raise RuntimeError('CoSens tool limit exceeded: 4 turns')
         if any(not isinstance(id, str) or not id for id, _, _ in parsed) or len({x[0] for x in parsed}) != len(parsed):
             raise ValueError('invalid or duplicate tool call ID')
-        if any(id in used_ids for id, _, _ in parsed):
-            raise ValueError('duplicate tool call ID across turns')
         arguments = [json.loads(raw) for _, _, raw in parsed]
         if any(not isinstance(arg, dict) for arg in arguments):
             raise ValueError('tool arguments must be JSON objects')

@@ -204,3 +204,11 @@ test('document tool requires an authorized opaque reference', async (t) => {
   assert.equal(definitions(true,false,false,true).some(x => x.name === 'cosens_document_upload'), true);
   assert.equal(definitions(false,false,false,true).some(x => x.name === 'cosens_document_upload'), false);
 });
+
+
+test('mixed handoff rejects an ID already executed', async () => {
+ let count=0;
+ await assert.rejects(drive({input:'hello'}, async () => ++count===1 ? reply(['same','cosens_recipe_get']) : reply(['same','cosens_recipe_get'],['host','host_tool']), async () => ({ok:true}), new Set(['cosens_recipe_get'])), (e:any) => {
+   assert.equal(e.completed[0].call_id,'same'); assert.equal(e.cause.message,'duplicate tool call ID across turns'); return true;
+ });
+});
