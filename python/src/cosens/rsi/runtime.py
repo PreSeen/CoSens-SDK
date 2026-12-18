@@ -90,7 +90,7 @@ def _decode_nested(value, *, literal_fields=()):
                 return _decode_nested(
                     json.loads(text, strict=False), literal_fields=literal_fields
                 )
-            except ValueError:
+            except (ValueError, RecursionError):
                 return value
     return value
 
@@ -110,7 +110,7 @@ def _split_analysis_parameters(data):
             continue
         try:
             first, second = json.loads(left), json.loads(right)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(first, (dict, list)) and isinstance(second, (dict, list)):
             result[key], result[name] = first, second

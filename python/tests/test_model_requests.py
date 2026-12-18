@@ -221,3 +221,20 @@ def test_analysis_preserves_joined_tool_parameters():
         dict(questions=joined + " trailing"),
     ):
         assert parse_structured(NamedAnalysis, json.dumps({**base, **bad}))[0] is None
+
+
+def test_analysis_attribution_boundary_and_ambiguous_input():
+    from cosens.rsi.models import Analysis
+
+    material = "material_" + "a" * 32
+    cause = dict(observed_issue="Missing line", reason="Formatting", uncertainty="Low",
+                 evidence_refs=[dict(material_id=material, locator=material + "/1")])
+    rubrics = {"criteria": [{"id": "one", "description": "Two lines", "source": "task"}]}
+    marker = '\n<parameter name="attribution">'
+    joined = json.dumps(rubrics) + marker + json.dumps({"possible_causes": [cause]})
+    def parse(value):
+        return parse_structured(Analysis, json.dumps(dict(sufficient_information=True, rubrics=value)))
+
+    assert parse(joined)[0].attribution.possible_causes[0].reason == "Formatting"
+    assert parse(joined + marker + "{}")[0] is None
+    assert parse(json.dumps(rubrics) + marker + "[" * 20000)[0] is None
