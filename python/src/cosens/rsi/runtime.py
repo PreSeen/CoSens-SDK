@@ -565,7 +565,7 @@ class ChatRuntime:
                                 call.function.name == "read_evidence"
                                 and isinstance(output, dict)
                                 and output["total_chars"] > EVIDENCE_PAGE_CHARS
-                                and (evaluation is None or output.get("text"))
+                                and output.get("text")
                             ):
                                 long_page_messages[call.id] = _omitted_page(output)
                             tool_message(

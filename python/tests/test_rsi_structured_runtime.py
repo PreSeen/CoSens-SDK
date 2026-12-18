@@ -218,3 +218,12 @@ def test_executor_does_not_count_hidden_pages_as_already_read(chat):
     ], text="x" * (4 * n))
     assert len(requests) == 4
     assert not any("No new evidence or output" in m["content"] for m in requests[-1]["messages"] if m["role"] == "user")
+
+
+def test_executor_empty_searches_do_not_hide_new_pages(chat):
+    n = runtime.EVIDENCE_PAGE_CHARS
+    requests, _ = chat("execute", [
+        [read(offset=i * n), read(query="absent"), read(query="missing")] for i in range(3)
+    ] + [[]], text="x" * (3 * n))
+    assert len(requests) == 4
+    assert not any("No new evidence or output" in m["content"] for m in requests[-1]["messages"] if m["role"] == "user")
