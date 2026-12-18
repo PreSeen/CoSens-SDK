@@ -42,11 +42,17 @@ def chat(tmp_path, monkeypatch):
         monkeypatch.setattr(OpenerDirector, "open", respond)
         monkeypatch.setattr(runtime, "model_headers", lambda _: {})
         monkeypatch.delenv("COSENS_RSI_WEB_SEARCH_API_KEY", raising=False)
-        config = SimpleNamespace(model=ModelConfig(model="fixture"), recursion_limit=limit)
+        config = SimpleNamespace(
+            model=ModelConfig(model="fixture"), recursion_limit=limit,
+            max_file_bytes=1024, max_bundle_bytes=4096,
+        )
         client = runtime.ChatRuntime(SimpleNamespace(config=config), "owner", lambda: None)
         client.model_slot = nullcontext
         args = [] if method == "extract_feedback" else [context or {}]
-        result = getattr(client, method)(*args, files, trace)
+        if method == "execute":
+            result = client.execute({"no_code_execution": True}, files, tmp_path / "work", trace)
+        else:
+            result = getattr(client, method)(*args, files, trace)
         return requests, result
 
     return run
@@ -176,3 +182,39 @@ def test_mixed_long_batch_counts_only_delivered_evidence(chat):
     assert pages[5]["text_omitted"] and pages[6]["text_omitted"]
     assert requests[2]["messages"][-1]["role"] == "tool"
     assert requests[3]["tool_choice"] == "auto"
+
+
+def test_executor_stops_alternating_duplicate_results_without_claiming_completion(chat, tmp_path):
+    write = ("write_output", {"path": "report.json", "content": "{}"})
+    inspect = ("read_output", {"path": "report.json"})
+    requests, result = chat("execute", [[write], [inspect], [write], [inspect], []])
+    assert len(requests) == 4
+    assert "No new evidence or output" in requests[-1]["messages"][-1]["content"]
+    assert "completion was not confirmed" in result["summary"]
+    assert (tmp_path / "work/report.json").read_text() == "{}"
+    trace = json.loads((tmp_path / "trace.json").read_text())
+    assert trace["stop_reason"] == "repeated_tool_results"
+    assert trace["messages"][-1]["role"] == "tool"
+
+
+def test_executor_new_content_or_path_resets_whole_turn_counter(chat, tmp_path):
+    def write(path, text):
+        return "write_output", {"path": path, "content": text}
+
+    a, b, c = write("a", "one"), write("a", "two"), write("b", "two")
+    requests, _ = chat("execute", [[a], [a], [a, b], [b], [c], [c], [read()], [read()], []])
+    assert len(requests) == 9
+    assert (tmp_path / "work/a").read_text() == (tmp_path / "work/b").read_text() == "two"
+    assert "stop_reason" not in json.loads((tmp_path / "trace.json").read_text())
+    warnings = [m for m in requests[-1]["messages"] if m["role"] == "user" and "No new evidence" in m["content"]]
+    assert len(warnings) == 4
+
+
+def test_executor_does_not_count_hidden_pages_as_already_read(chat):
+    n = runtime.EVIDENCE_PAGE_CHARS
+    requests, _ = chat("execute", [
+        [read(offset=i * n) for i in range(4)],
+        [read(offset=0)], [read(offset=n)], [],
+    ], text="x" * (4 * n))
+    assert len(requests) == 4
+    assert not any("No new evidence or output" in m["content"] for m in requests[-1]["messages"] if m["role"] == "user")

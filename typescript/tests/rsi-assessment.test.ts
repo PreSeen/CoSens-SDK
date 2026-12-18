@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -40,8 +40,14 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
   }
   const runtime = new ChatRuntime(client, 'fixture', () => {});
   const trace = join(data_dir, 'trace.json');
+  const workspace = join(data_dir, 'outputs');
   return {
     requests, model,
+    trace: () => JSON.parse(readFileSync(trace, 'utf8')),
+    execute: () => {
+      mkdirSync(workspace);
+      return runtime.execute({}, files, workspace, trace);
+    },
     read: (args: object = {}): [string, object] => ['read_evidence', { locator: files[0].locator, ...args }],
     assess: () => runtime.assess({}, files, trace, () => true),
     analyze: () => runtime.analyze({}, files, trace),
@@ -66,8 +72,27 @@ test('Analysis exposes inline evidence fields and rejects misplaced citations an
 });
 
 const assessment = { verifiable: false, reason: 'Missing evidence', scores: [] };
+const write = (content: string): [string, object] => ['write_output', { path: 'answer.txt', content }];
+const readOutput: [string, object] = ['read_output', { path: 'answer.txt' }];
+const stoppedSummary = 'Stopped after repeated tool results. Evaluate the existing files and trace; completion was not confirmed.';
 
 for (const responses of [false, true]) {
+  test('executor stops alternating repeated reads and writes (' + (responses ? 'Responses' : 'Chat') + ')', async (t) => {
+    const { model, requests, read, execute, trace } = setup(t, responses, 5);
+    model((turn) => turn === 1 ? [write('answer'), readOutput, read()]
+      : turn % 2 === 0 ? [write('answer')] : [readOutput, read()]);
+    const result = await execute();
+    assert.equal(requests.length, 3);
+    assert.deepEqual((requests[2].messages ?? requests[2].input).at(-1), {
+      role: 'user',
+      content: 'No new evidence or output was produced. Finish with a summary now, or use a tool only to inspect new evidence or correct a deliverable.',
+    });
+    const recorded = trace();
+    assert.equal(recorded.stop_reason, 'repeated_tool_results');
+    assert.equal(recorded.reads.length, 2);
+    assert.deepEqual(result, { summary: stoppedSummary, reads: recorded.reads });
+  });
+
   test('two stale evaluator turns force Assessment only, including equivalent reads (' + (responses ? 'Responses' : 'Chat') + ')', async (t) => {
     const { model, requests, read, assess } = setup(t, responses);
     model((turn, names) => names.length === 1 ? [['Assessment', assessment]]
@@ -82,6 +107,47 @@ for (const responses of [false, true]) {
     assert.equal(JSON.stringify(last).split('unique trace text').length, 1);
   });
 }
+
+test('one new result anywhere in a tool turn resets executor repetition', async (t) => {
+  const { model, requests, execute, trace } = setup(t, false, 8);
+  model((turn) => turn <= 2 ? [write('a'), readOutput]
+    : turn === 3 ? [write('a'), write('b')]
+    : turn === 4 ? [write('b')] : [readOutput]);
+  await execute();
+  assert.equal(requests.length, 7);
+  assert.deepEqual(requests.slice(1).map((request) => request.messages.at(-1).role),
+    ['tool', 'user', 'tool', 'user', 'tool', 'user']);
+  assert.equal(trace().messages.at(-1).content, 'b');
+});
+
+test('scripts and unknown tools clear executor result history and preserve run receipts', async (t) => {
+  const { model, requests, execute, trace } = setup(t, false, 10);
+  model((turn) => turn === 3 ? [['run_typescript', { path: 'scripts/missing.ts' }]]
+    : turn === 6 ? [['unknown', {}]] : [write('a')]);
+  const result = await execute();
+  assert.equal(requests.length, 9);
+  const recorded = trace();
+  assert.equal(recorded.typescript_runs[0].status, 'rejected');
+  assert.deepEqual(result, { summary: stoppedSummary, reads: [], typescript_runs: recorded.typescript_runs });
+});
+
+test('executor can revisit long pages hidden before first delivery', async (t) => {
+  const { model, requests, read, execute } = setup(t, false, 6, 'first' + 'x'.repeat(9000));
+  model((turn) => turn === 1 ? [read({ limit: 5 }), read({ offset: 5, limit: 5 }), read({ offset: 10, limit: 5 })]
+    : [read({ limit: 5 })]);
+  await execute();
+  assert.equal(requests.length, 4);
+  assert.equal(JSON.parse(requests[1].messages.at(-3).content).text_omitted, true);
+  assert.equal(JSON.parse(requests[2].messages.at(-1).content).text, 'first');
+});
+
+test('novel executor results retain the existing tool budget', async (t) => {
+  const { model, requests, execute, trace } = setup(t, false, 4);
+  model((turn) => [write(String(turn))]);
+  await assert.rejects(execute(), { code: 'invalid_model_output' });
+  assert.equal(requests.length, 4);
+  assert.equal(trace().stop_reason, 'model_tool_limit');
+});
 
 test('new evaluator ranges reset stale turns and the final budget slot is reserved', async (t) => {
   const { model, requests, read, assess } = setup(t, false, 6);

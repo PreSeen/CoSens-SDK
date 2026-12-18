@@ -142,6 +142,26 @@ class RunScriptArgs(Contract):
     )
 
 
+def _replay_progress(results, seen, long_pages):
+    """Count new tool results by turn, excluding pages compacted before delivery."""
+    visible = set(list(long_pages)[-2:])
+    progressed = False
+    for name, path, message in results:
+        if name not in ("read_evidence", "read_output", "write_output"):
+            # A script can change files even if its stdout is identical.
+            seen.clear()
+            progressed = True
+            continue
+        call_id = message["tool_call_id"]
+        if call_id in long_pages and call_id not in visible:
+            continue
+        key = (name, path, digest(message["content"].encode()))
+        if key not in seen:
+            seen.add(key)
+            progressed = True
+    return progressed
+
+
 class _EvaluationReads:
     """Track visible character ranges, independent of how the evaluator searched."""
 
@@ -248,6 +268,8 @@ class ChatRuntime:
         observer = _feedback_observer.get() if observe_feedback_reads else None
         pending_pages, delivered_pages = {}, []
         evaluation = _EvaluationReads() if schema is Assessment else None
+        seen_results = set()
+        repeated_turns = 0
 
         def read_evidence(locator, offset, limit, query):
             """Read a page by exact catalog locator. Use next_offset to continue. Set query to locate the next exact, case-sensitive match from offset."""
@@ -497,6 +519,7 @@ class ChatRuntime:
                             )
                     elif calls:
                         evaluation_pages = []
+                        replay_results = []
                         for call in calls:
                             self.check_alive()
                             tool = by_name.get(call.function.name)
@@ -551,6 +574,11 @@ class ChatRuntime:
                                 if isinstance(output, str)
                                 else json.dumps(output, ensure_ascii=False),
                             )
+                            if workspace is not None:
+                                path = args.get("path") if isinstance(args, dict) else None
+                                replay_results.append((
+                                    call.function.name, path if isinstance(path, str) else "", messages[-1],
+                                ))
                             if evaluation is not None and isinstance(output, dict) and output.get("text"):
                                 evaluation_pages.append((output, messages[-1]))
                         if evaluation is not None:
@@ -561,13 +589,26 @@ class ChatRuntime:
                                     "content": "No new evidence was found. Submit Assessment using what you have, "
                                     "or read an unseen range only if essential to judge a criterion.",
                                 })
-                    elif schema is None:
+                        if workspace is not None:
+                            progressed = _replay_progress(replay_results, seen_results, long_page_messages)
+                            repeated_turns = 0 if progressed else repeated_turns + 1
+                            if repeated_turns == 1:
+                                messages.append({
+                                    "role": "user",
+                                    "content": "No new evidence or output was produced. Finish with a summary now, "
+                                    "or use a tool only to inspect new evidence or correct a deliverable.",
+                                })
+                    if schema is None and (not calls or repeated_turns >= 2):
                         return {
-                            "summary": reply.content or "",
+                            "summary": (
+                                "Stopped after repeated tool results. Evaluate the existing files and trace; "
+                                "completion was not confirmed."
+                                if repeated_turns >= 2 else reply.content or ""
+                            ),
                             "reads": reads,
                             **{label: runs for label, runs in script_runs.values() if runs},
                         }
-                    else:
+                    elif not calls:
                         correct()
                         messages.append(
                             {
@@ -587,6 +628,7 @@ class ChatRuntime:
                         "reads": reads,
                         **{label: runs for label, runs in script_runs.values() if runs},
                         "structured_output_attempts": min(corrections + 1, 3),
+                        **({"stop_reason": "repeated_tool_results"} if repeated_turns >= 2 else {}),
                         "messages": [
                             {
                                 k: v

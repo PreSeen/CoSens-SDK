@@ -139,6 +139,13 @@ function addCoverage(ranges: [number, number][], start: number, end: number) {
   return true;
 }
 
+function executorResultKey(name: string, args: unknown, content: string) {
+  if (name !== 'read_evidence' && name !== 'read_output' && name !== 'write_output') return undefined;
+  const path = args && typeof args === 'object' && 'path' in args && typeof args.path === 'string'
+    ? args.path : '';
+  return JSON.stringify([name, path, digest(Buffer.from(content))]);
+}
+
 export class ChatRuntime implements Runtime {
   constructor(
     private client: RSIClient,
@@ -201,11 +208,19 @@ export class ChatRuntime implements Runtime {
     const byLocator = new Map(files.map((file) => [file.locator, file]));
     type ReadMetadata = Omit<ReturnType<typeof evidencePage>, 'text'> & { locator: string; sha256: string };
     const reads: ReadMetadata[] = [];
+    const executionRecords = () => ({
+      reads,
+      ...(pythonRuns.length ? { python_runs: pythonRuns } : {}),
+      ...(typescriptRuns.length ? { typescript_runs: typescriptRuns } : {}),
+    });
+    const executorResults = workspace ? new Set<string>() : undefined;
+    let repeatedTurns = 0;
     const evaluating = stage === 'assessment';
     const coverage = new Map<string, [number, number][]>();
     let staleTurns = 0;
     let lastFile: { locator: string; text: string } | undefined;
     const longPageMessages = new Map<string, string>();
+    const recentLongPages = () => new Set([...longPageMessages.keys()].slice(-2));
     const read = defineTool(
       ({ locator, offset, limit, query }) => {
         this.checkAlive();
@@ -367,7 +382,7 @@ export class ChatRuntime implements Runtime {
     if (finalTool) definitions.push(finalTool);
 
     let corrections = 0;
-    let reachedToolLimit = false;
+    let stopReason: 'model_tool_limit' | 'repeated_tool_results' | undefined;
     const correct = () => {
       if (++corrections > 2)
         fail('invalid_model_output', 'model output failed verification');
@@ -385,7 +400,7 @@ export class ChatRuntime implements Runtime {
             ? 'Submit Assessment alone now using the evidence already read. If evidence is insufficient, set verifiable=false and mark unsupported criteria unverified with score=null.'
             : `The tool budget is exhausted. Using the evidence you have, submit the final result now by calling ${submit.name} alone.`,
         });
-        const recentPages = new Set([...longPageMessages.keys()].slice(-2));
+        const recentPages = recentLongPages();
         const modelMessages = messages.map((message) => {
           if (message.role !== 'tool' || recentPages.has(message.tool_call_id)) return message;
           const compacted = longPageMessages.get(message.tool_call_id);
@@ -434,6 +449,7 @@ export class ChatRuntime implements Runtime {
             messages.push({ role: 'tool', tool_call_id: call.id, content: 'Only Assessment is available.' });
         } else if (calls.length) {
           const pages: { page: ReadMetadata; message: Extract<Message, { role: 'tool' }> }[] = [];
+          const resultKeys = new Map<string, string | undefined>();
           for (const call of calls) {
             this.checkAlive();
             const tool = byName.get(call.function.name);
@@ -456,6 +472,8 @@ export class ChatRuntime implements Runtime {
               content: typeof output === 'string' ? output : JSON.stringify(output),
             };
             messages.push(message);
+            if (executorResults)
+              resultKeys.set(call.id, executorResultKey(call.function.name, args, message.content));
             if (call.function.name === 'read_evidence' && output && typeof output === 'object' && 'total_chars' in output) {
               const { text, ...page } = output as ReadMetadata & { text: string };
               if (text && page.total_chars > EVIDENCE_PAGE_CHARS)
@@ -486,14 +504,35 @@ export class ChatRuntime implements Runtime {
               role: 'user',
               content: 'This turn returned no new evidence. Read an unseen range only if necessary, otherwise submit Assessment now.',
             });
+          } else if (executorResults) {
+            // Only count results visible to the model on its next turn.
+            const visible = recentLongPages();
+            let executorProgress = false;
+            for (const [id, key] of resultKeys) {
+              if (key === undefined) {
+                // Scripts and other tools may change files outside the recorded writes.
+                executorResults.clear();
+                executorProgress = true;
+              } else if ((!longPageMessages.has(id) || visible.has(id)) && !executorResults.has(key)) {
+                executorResults.add(key);
+                executorProgress = true;
+              }
+            }
+            repeatedTurns = executorProgress ? 0 : repeatedTurns + 1;
+            if (repeatedTurns === 1) messages.push({
+              role: 'user',
+              content: 'No new evidence or output was produced. Finish with a summary now, or use a tool only to inspect new evidence or correct a deliverable.',
+            });
+            if (repeatedTurns >= 2) {
+              stopReason = 'repeated_tool_results';
+              return {
+                summary: 'Stopped after repeated tool results. Evaluate the existing files and trace; completion was not confirmed.',
+                ...executionRecords(),
+              };
+            }
           }
         } else if (!schema) {
-          return {
-            summary: reply.content ?? '',
-            reads,
-            ...(pythonRuns.length ? { python_runs: pythonRuns } : {}),
-            ...(typescriptRuns.length ? { typescript_runs: typescriptRuns } : {}),
-          };
+          return { summary: reply.content ?? '', ...executionRecords() };
         } else {
           correct();
           messages.push({
@@ -502,7 +541,7 @@ export class ChatRuntime implements Runtime {
           });
         }
       }
-      reachedToolLimit = true;
+      stopReason = 'model_tool_limit';
       throw new ModelToolLimitError();
     } finally {
       try {
@@ -511,11 +550,9 @@ export class ChatRuntime implements Runtime {
           stage: spec.name,
           model: config.model.model,
           system_prompt: systemPrompt,
-          reads,
-          ...(pythonRuns.length ? { python_runs: pythonRuns } : {}),
-          ...(typescriptRuns.length ? { typescript_runs: typescriptRuns } : {}),
+          ...executionRecords(),
           structured_output_attempts: Math.min(corrections + 1, 3),
-          ...(reachedToolLimit ? { stop_reason: 'model_tool_limit' } : {}),
+          ...(stopReason ? { stop_reason: stopReason } : {}),
           messages: messages.map((message) => {
             if (message.role !== 'assistant') return message;
             const { reasoning_content, ...visible } = message;

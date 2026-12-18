@@ -2457,7 +2457,13 @@ const toolLimitScenarios = [
     name: 'keeps the generated Recipe when replay reaches the tool limit',
     stalled: ['replay'],
     expected: { FeedbackExtraction: 1, Analysis: 1, RecipeContent: 1, replay: 3 },
-    replay: true,
+    replay: 'limit',
+  },
+  {
+    name: 'stops repeated replay reads without publishing a Recipe with no output',
+    stalled: ['replay'],
+    expected: { FeedbackExtraction: 1, Analysis: 1, RecipeContent: 1, replay: 3 },
+    replay: 'repeat',
   },
   {
     name: 'rejects malformed first Recipe content at the tool limit',
@@ -2470,7 +2476,7 @@ const toolLimitScenarios = [
   stalled: string[];
   expected: Record<string, number>;
   existing?: boolean;
-  replay?: boolean;
+  replay?: 'repeat' | 'limit';
   malformed?: boolean;
 }>;
 
@@ -2554,7 +2560,8 @@ for (const scenario of toolLimitScenarios) {
         name = 'read_evidence';
         args = {
           locator: evidence_catalog[0].locator,
-          offset: stage === 'replay' ? 0 : (turn - 1) * 8_192,
+          offset: scenario.replay === 'repeat' ? 0 : (turn - 1) * (stage === 'replay' ? 1 : 8_192),
+          ...(stage === 'replay' ? { limit: 1 } : {}),
         };
       } else if (stalled) {
         assert.deepEqual(tools, [stage]);
@@ -2619,7 +2626,11 @@ for (const scenario of toolLimitScenarios) {
     assert.equal(finished.result?.test_status, 'unverifiable');
     if (scenario.replay) {
       assert.equal(finished.test_results[0].status, 'unverifiable');
-      assert.equal(finished.test_results[0].error?.code, 'invalid_model_output');
+      if (scenario.replay === 'limit') assert.equal(finished.test_results[0].error?.code, 'invalid_model_output');
+      else {
+        assert.equal(finished.test_results[0].error, undefined);
+        assert.deepEqual(finished.test_results[0].artifacts, []);
+      }
       assert.equal(finished.test_results[0].version_id, finished.recipe_version_id);
     }
   });
