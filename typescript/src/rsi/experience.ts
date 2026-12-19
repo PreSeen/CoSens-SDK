@@ -131,6 +131,24 @@ export function parseProposal(
   for (const { source_pattern_ids } of rules)
     if (source_pattern_ids.some((id) => !sources.has(id)))
       fail('invalid_model_output', 'Unknown source pattern');
+  // Resolve local labels only against exact, unique patterns in this authorized recall.
+  const known = new Set(recalled.map((row) => row.experience_id));
+  const aliases = new Map<string, string>();
+  for (const item of patterns) {
+    if (known.has(item.id)) continue;
+    const matches = recalled.filter((row) => row.pattern?.kind === item.kind
+      && row.pattern.root_cause === item.root_cause && row.situation === item.situation && row.action === item.action);
+    if (matches.length > 1)
+      fail('invalid_model_output', 'Multiple identical experiences require an explicit experience ID');
+    if (matches.length) {
+      aliases.set(item.id, matches[0].experience_id);
+      item.id = matches[0].experience_id;
+    }
+  }
+  if (new Set(patterns.map((item) => item.id)).size !== patterns.length)
+    fail('invalid_model_output', 'Two patterns resolve to the same experience');
+  for (const rule of rules)
+    rule.source_pattern_ids = rule.source_pattern_ids.map((key) => aliases.get(key) ?? key);
   const fields = [proposal.name, proposal.description, proposal.instructions, ...rules.map(renderRule)];
   const privateValues = [...learning, ...constraint.options];
   for (const { experience_id, pattern, context } of recalled) {

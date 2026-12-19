@@ -715,3 +715,30 @@ def test_removing_only_rule_is_evidence_not_an_empty_release(client, tmp_path, e
     assert result["result"]["learning_decision"] == "keep"
     assert not result["result"]["published"] and len(result["test_results"]) == 1
     assert events[0]["pattern"]["outcome"] == "harmful"
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_local_alias_of_a_unique_recalled_pattern_retains_attribution(client, tmp_path, events, monkeypatch, same):
+    original = MemoryExperiences.search
+
+    def search(self, *args, **kwargs):
+        data = original(self, *args, **kwargs)
+        for item in data:
+            if item["experience_id"] == "exp_format":
+                item.update(situation="Numeric output", action="Check decimal notation")
+                item["pattern"]["root_cause"] = "Inconsistent serialization" if same else "Another cause"
+        return data
+
+    class Renamed(LearningRuntime):
+        def generate(self, *args):
+            content = super().generate(*args)
+            content["patterns"][0]["id"] = "new-label"
+            content["rules"][0]["source_pattern_ids"] = ["new-label"]
+            return content
+
+    monkeypatch.setattr(MemoryExperiences, "search", search)
+    result = learn(client, tmp_path, Renamed())
+    assert result["status"] == "completed", result["error"]
+    assert (events[0]["experience_id"] == "exp_format") is same
+    assert events[0]["pattern"]["expected_revision"] == (3 if same else 0)
+    assert events[0]["pattern"]["attribution"][0]["rule_id"] == "format"

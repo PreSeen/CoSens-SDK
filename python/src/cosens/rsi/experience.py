@@ -259,6 +259,28 @@ def compile_plan(content, recalled, files, literals, *, constraints=()):
     for rule in rules:
         if not set(rule["source_pattern_ids"]) <= sources:
             raise ModelOutputError("Rule must cite a currently evidenced pattern")
+    # A fresh local label is not a new identity when the full pattern is unchanged.
+    # Bind only against the authenticated recall and keep rule links in sync.
+    known = {row["experience_id"] for row in recalled}
+    aliases = {}
+    for pattern in patterns:
+        if pattern["id"] in known:
+            continue
+        matches = [
+            row["experience_id"] for row in recalled
+            if row.get("pattern") and row["pattern"]["kind"] == pattern["kind"]
+            and row["pattern"]["root_cause"] == pattern["root_cause"]
+            and row["situation"] == pattern["situation"] and row["action"] == pattern["action"]
+        ]
+        if len(matches) > 1:
+            raise ModelOutputError("Multiple identical experiences require an explicit experience ID")
+        if matches:
+            aliases[pattern["id"]] = matches[0]
+            pattern["id"] = matches[0]
+    if len({p["id"] for p in patterns}) != len(patterns):
+        raise ModelOutputError("Two patterns resolve to the same experience")
+    for rule in rules:
+        rule["source_pattern_ids"] = [aliases.get(key, key) for key in rule["source_pattern_ids"]]
     # Keep only host-owned statements outside rule units. Free prose can repeat
     # a rule in a different form and make its removal impossible to measure.
     common = "Apply only rules whose conditions hold. Respect each exclusion, the current task and observed tool results."

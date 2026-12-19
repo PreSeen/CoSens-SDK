@@ -924,3 +924,21 @@ test('removing the only rule is diagnostic and never releases an empty recipe', 
   assert.equal(result.result?.learning_decision, 'keep');
   assert.equal(result.test_results.length, 1);
 });
+
+test('a fresh local label for an exact unique recurrence keeps the prior revision and rule link', async (t) => {
+  const { runtime, run, batches } = fixture(t, { root_cause: 'Earlier rounding' });
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const data = await generate(...args) as any;
+    data.patterns[0] = { ...data.patterns[0], id: 'local-name', situation: 'Ordered input',
+      action: 'Use stable ordering', root_cause: 'Earlier rounding' };
+    data.rules[0].source_pattern_ids = ['local-name'];
+    return data;
+  };
+  const result = await run();
+  assert.equal(result.status, 'completed');
+  const event = batches.at(-1)!.body.items[0];
+  assert.equal(event.experience_id, 'exp_order');
+  assert.equal(event.pattern.expected_revision, 3);
+  assert.equal(event.pattern.attribution[0].rule_id, 'verify');
+});
