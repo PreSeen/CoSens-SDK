@@ -213,6 +213,10 @@ export async function dispatch(name: string, args: any, scope: {checkRecipeAcces
     const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
     if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
     const response = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+    if (response.status === 404) {
+      scope.pendingRecipe = undefined;
+      return {error:'recipe_not_found', message:'No active Recipe found. Use only IDs from the current catalogue. Continue without this Recipe.'};
+    }
     if ([401, 403].includes(response.status)) scope.revokeRecipeAccess?.();
     if (!response.ok) throw new Error(`CoSens recipe request failed (${response.status})`);
     const recipe = await response.json() as any;
