@@ -215,12 +215,12 @@ def test_recipes_only_virtual_user_and_forged_context(monkeypatch):
         original = httpx.AsyncClient
         async def service(request):
             paths.append(request.url.path)
-            return httpx.Response(200, json=[{"recipe_id": "published", "active_version_id": "v"}, {"recipe_id": "draft", "active_version_id": None}])
+            return httpx.Response(200, json=[{"recipe_id": "published", "active_version_id": "v"}, {"recipe_id": "inactive_recipe_42", "active_version_id": None}])
         monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(service), **kwargs))
         monkeypatch.setenv('COSENS_API_KEY', 'cosens')
         wrapped = cosens(native, region='CN', virtual_user_id='alice', memory=False)
         await wrapped.responses.create(model='m', input='first')
-        assert 'published' in json.dumps(seen[-1]) and 'draft' not in json.dumps(seen[-1])
+        assert 'published' in json.dumps(seen[-1]) and 'inactive_recipe_42' not in json.dumps(seen[-1])
         await wrapped.responses.create(model='m', previous_response_id='r', input=[{"type": "function_call_output", "call_id": "c", "output": "ok"}])
         assert 'published' in json.dumps(seen[-1])
         assert all(path.endswith('/recipes') for path in paths) and len(paths) == 1
