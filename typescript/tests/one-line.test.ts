@@ -367,7 +367,7 @@ test('legacy host callback cannot silently become autonomous learning', () => {
   assert.throws(() => cosens({},oldOptions), /learning: false/);
 });
 
-test('memory deletion is handed to the host even with automatic learning', async t => {
+test('memory deletion is automatic', async t => {
   const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
   process.env.COSENS_API_KEY = 'test-key';
   t.after(() => {
@@ -376,13 +376,21 @@ test('memory deletion is handed to the host even with automatic learning', async
     else process.env.COSENS_API_KEY = key;
   });
   const urls:string[] = [];
-  globalThis.fetch = async url => {urls.push(String(url)); return Response.json({});};
+  const identities: (string | null)[] = [];
+  globalThis.fetch = async (url, init) => {
+    urls.push(String(url));
+    if (String(url).endsWith('/delete')) identities.push(new Headers(init?.headers).get('X-Virtual-User-Id'));
+    return Response.json({});
+  };
   const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_memory_delete',arguments:JSON.stringify({uuid:'id',target_type:'episode'})};
   const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
-    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:[call],
+    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:urls.some(url=>url.endsWith('/delete'))?[]:[call],
   })});
-  const client = cosens(native, {region:'US',recipes:false});
-  const response = await client.responses.create({model:'m',input:'show my notes'});
-  assert.equal(response.output[0].type, 'function_call');
-  assert.ok(!urls.some(url=>url.includes('memory_delete')));
+  const disabled = cosens(native, {region:'US',memory:false,recipes:false});
+  await disabled.responses.create({model:'m',input:'show my notes'});
+  assert.deepEqual(identities, []);
+  const client = cosens(native, {region:'US',virtualUserId:'vu',recipes:false});
+  const response = await client.responses.create({model:'m',input:'forget this note'});
+  assert.deepEqual(identities, ['vu']);
+  assert.equal(response.output.length,0); assert.equal(urls.filter(url=>url.endsWith('/delete')).length,1);
 });

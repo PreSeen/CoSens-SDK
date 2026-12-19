@@ -29,8 +29,8 @@ def remind(request, turn, scope, *, learning_tool_available=False):
     if not isinstance(items, (list, tuple)):
         return request
     # Replay the visible history. Never share counters across callers of one client.
-    chars = results = 0
-    has_reply = followup = length_due = tool_due = False
+    chars = 0
+    has_reply = followup = length_due = False
     after_result = False
     for item in items:
         if not isinstance(item, dict):
@@ -39,13 +39,13 @@ def remind(request, turn, scope, *, learning_tool_available=False):
         # A new model output after tool results starts another continuation.
         if role == 'assistant' or item.get('type') == 'function_call':
             if after_result:
-                length_due = followup = tool_due = False
+                length_due = followup = False
             after_result = False
         if role == 'assistant' and item.get('status') not in ('in_progress', 'incomplete', 'failed'):
             text = _text(item.get('content'))
             if text:
                 has_reply = True
-                followup = tool_due = False
+                followup = False
                 chars += len(text)
                 length_due = chars >= 5000
                 if length_due:
@@ -57,12 +57,10 @@ def remind(request, turn, scope, *, learning_tool_available=False):
             if str(item.get('tool_call_id') or item.get('call_id') or '').startswith('cosens_ctx_'):
                 continue
             after_result = True
-            results += 1
-            tool_due = tool_due or results % 3 == 0
     guidance = []
     if learning and not has_reply:
         guidance.append(CAPABILITY)
-    if length_due or followup or tool_due:
+    if length_due or followup:
         guidance.append('\n'.join(filter(None, [REMINDER if learning else '', MEMORY_REMINDER if memory else ''])))
     if not guidance:
         return request

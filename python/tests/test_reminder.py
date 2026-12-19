@@ -17,18 +17,18 @@ def test_visible_events_and_immutable_input():
     assert REMINDER not in run([user, assistant(4999), tool(1)])
     assert REMINDER in run([user, assistant(5000), tool(1)])
     assert REMINDER in run([user, assistant(1), user])
-    assert REMINDER in run([user, tool(1), tool(2), tool(3)])
-    assert REMINDER in run([user, tool(1), tool(2), user, tool(3)])
+    assert REMINDER not in run([user, tool(1), tool(2), tool(3)])
+    assert REMINDER not in run([user, tool(1), tool(2), user, tool(3)])
     assert REMINDER not in run([user, tool(1), tool(2), {'type': 'function_call_output', 'call_id': 'cosens_ctx_internal', 'output': 'ok'}])
     history = [user, assistant(4200), user, assistant(800), tool(1)]
     assert REMINDER in run(history)
     assert REMINDER not in run(history + [assistant(1), tool(2)])
     assert REMINDER in run(history + [assistant(5000), tool(2)])
     batch = [user, tool(1), tool(2), tool(3), tool(4)]
-    assert run(batch).count(REMINDER) == 1
+    assert run(batch).count(REMINDER) == 0
     next_call = {'type': 'function_call', 'call_id': '5'}
     assert REMINDER not in run(batch + [next_call, tool(5)])
-    assert REMINDER in run(batch + [next_call, tool(5), tool(6)])
+    assert REMINDER not in run(batch + [next_call, tool(5), tool(6)])
     assert REMINDER not in run(history + [next_call, tool(2)])
     assert run([user, assistant(5000), user, tool(1), tool(2), tool(3)]).count(REMINDER) == 1
     assert REMINDER in run([user, assistant(4999), user])
@@ -67,7 +67,7 @@ def test_capability_requires_registration_and_permitted_tool_choice():
 def test_joint_check_and_memory_only():
     scope = SimpleNamespace(memory=True, learning=True)
     tool = {'type': 'function', 'function': {'name': 'cosens_memory_write'}}
-    for tail in ([], [{'role': 'user', 'content': 'ok'}], [{'role': 'tool'}] * 3):
+    for tail in ([], [{'role': 'user', 'content': 'ok'}]):
         req = {'tools': [tool], 'messages': [{'role': 'assistant', 'content': '字' * (1 if tail else 5000)}, *tail]}
         out = remind(req, None, scope, learning_tool_available=True)
         assert len(out['messages']) == len(req['messages']) + 1

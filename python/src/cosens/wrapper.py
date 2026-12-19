@@ -434,7 +434,6 @@ class Scope:
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             automatic = {d['name'] for d in defs}
-            automatic.discard('cosens_memory_delete')
             if (defs and key
                     and request.get("stream")
                     and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):

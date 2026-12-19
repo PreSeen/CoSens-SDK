@@ -127,3 +127,63 @@ Virtual User management needs an access token, because the account service does 
 ### Browsers and edge runtimes: `cosens/web`
 
 `import { memoryRecall, uploadFile, CloudClient, createVirtualUser } from 'cosens/web'` loads only `fetch`-based code and runs in browsers, Cloudflare Workers and other runtimes without Node's file system, with no `nodejs_compat` flag. It has the Memory functions, Virtual User management and a cloud `CloudClient`. Materials are content rather than paths: `uploadFile({ file: blob, filename })`, `execution_create({ evidence: { context: { name, content }, files: [{ name, content, role }] }, ... })` with `content` as a string or `Uint8Array`, and `recipes_upsert({ file: zipBlob, filename })`. Local RSI and the OpenAI-client wrapper need the Node entry points. The Node `uploadFile` and `documentUpload` also take `file` in place of `path`.
+
+### OpenAI client wrapper
+
+This section describes the current source. Earlier packages may return deletion calls to the host.
+
+Install `openai` alongside `cosens`; configure the model provider's credentials and `COSENS_API_KEY`. Set `COSENS_REGION` or pass a region (`CN`, `CN-dev`, `US`, `US-dev`); the explicit option takes precedence and a missing or invalid region is an error.
+
+```ts
+import OpenAI from 'openai';
+import { cosens } from 'cosens';
+const client = cosens(new OpenAI(), {region: 'US'});
+const response = await client.responses.create({model: 'your-model', input: 'Hello'});
+```
+
+Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 600 ms wait budget. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
+
+The Agent can delete a known memory directly. It should verify the intended target and ask if uncertain. Deletion can be irreversible. Disable Memory if your application cannot allow this.
+
+The Agent can submit minimal evidence for a completed reusable task directly. It may ask if uncertain and should respect refusals. Set learning to false to disable this capability. The SDK reminds the Agent after 5,000 assistant characters or a user follow-up. Tool counts never trigger reminders. `memory: false`, `recipes: false` and `learning: false` independently disable their groups.
+
+Mixed host and CoSens tool batches return to the host. For a non-streaming response, pass its original ID and native CoSens call to `await client.cosens.handle_tool_call(response.id, call)`. Responses calls are in `response.output`; Chat calls are in `response.choices[0].message.tool_calls`. The handler verifies the call against the returned response and uses the credentials and Recipe context bound to that invocation. Calls are retained in process for up to five minutes; duplicate IDs are rejected as ambiguous. Up to 512 handoffs are retained; when full, the response is still returned but is not registered, and the scope diagnostic reports that capacity is full. In-flight calls remain protected until they settle, even beyond five minutes. Within this process and registration, retries share the original result, including an error when the outcome is unknown. A new response ID is a new submission, not an idempotent retry: verify the original outcome before submitting again. This in-process association does not provide cross-process deduplication. If processing has already completed calls before the handoff, `ToolHandoff` supplies `response`, `request`, and `completed` receipts; inspect them before continuing. For streaming handoffs, fully consume the native event stream (or `ToolHandoff.response`) before passing the original response ID and reconstructed native call to the handler. Interrupted, failed, or partially consumed streams are not registered. Raw-response handoffs are not supported by this handler.
+
+Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native OpenAI `.stream()` helpers use an isolated client and preserve the native runner. Helpers without an independent `withOptions()` client fall back to the native helper without enhancement and set a scope diagnostic; their runner may not have a `cosens` property. `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
+
+
+For a native `.stream()` helper, inspect `runner.cosens.error` when the runner fails or is cancelled. OpenAI may wrap the error or replace cancellation errors, so when enhancement is active this property retains the CoSens receipt while native events and final methods keep their usual behavior:
+
+```ts
+import { ToolHandoff, ToolBatchError, ToolCancelled, type CoSensStreamRunner } from 'cosens';
+
+const runner = client.chat.completions.stream({ model, messages });
+try {
+  const completion = await runner.finalChatCompletion();
+} catch (error) {
+  const receipt = (runner as typeof runner & CoSensStreamRunner).cosens?.error;
+  if (receipt instanceof ToolHandoff) {
+    // Inspect receipt.completed and receipt.request before continuing.
+    // Consume receipt.response fully, or close its iterator when done.
+  } else if (receipt instanceof ToolBatchError || receipt instanceof ToolCancelled) {
+    // Inspect receipt.completed and receipt.unknownCallId before any retry.
+    // An unknown call may have completed remotely; verify its outcome first.
+  }
+  throw error;
+}
+```
+
+A handed-off stream belongs to the host: consume it to completion for tool-call registration, or explicitly close its iterator if abandoning it. An incomplete stream cannot be registered.
+
+
+Feedback, cancellation and clarification answers remain available through SDK methods outside the default Agent tools. The gateway SDK endpoints include: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.
+
+The wrapped client reuses its successful profile response for up to five minutes per credential, region and virtual user. Memory recall and recipe lists are retrieved for each new user input. Memory write/delete performed through this client invalidate the profile cache, including when the write result is uncertain. Changes made through another client or standalone API become visible when the cache expires.
+
+### Memory and learning reminders
+
+The wrapper counts Unicode code points in completed assistant text visible in the request. At 5,000 it sends one combined memory and learning reminder and resets the count. Only available capabilities are mentioned. A new user message after a reply also prompts a check. Overlapping checks share one reminder. Follow-ups, tool results, memory writes and learning submissions do not reset the character count. Retrieved context does not count. The SDK uses the next existing model request and never starts training on a timer. Supply the conversation history for cumulative counting. Provider-only history and truncated turns cannot be counted. Saving a preference and learning a Recipe are independent.
+
+### When Recipe access changes
+
+If the client observes a 401 or 403 while listing or reading Recipes, discard pending learning requests that depend on an earlier Recipe read. After access is restored, read the Recipe again before starting a new request.

@@ -13,10 +13,10 @@ test('visible events and unicode thresholds', () => {
   assert.ok(!run([...history,assistant(1),tool(2)]).includes(REMINDER));
   assert.ok(run([...history,assistant(5000),tool(2)]).includes(REMINDER));
   const batch = [user,tool(1),tool(2),tool(3),tool(4)];
-  assert.equal(run(batch).split(REMINDER).length, 2);
+  assert.equal(run(batch).split(REMINDER).length, 1);
   const nextCall = {type:'function_call',call_id:'5'};
   assert.ok(!run([...batch,nextCall,tool(5)]).includes(REMINDER));
-  assert.ok(run([...batch,nextCall,tool(5),tool(6)]).includes(REMINDER));
+  assert.ok(!run([...batch,nextCall,tool(5),tool(6)]).includes(REMINDER));
   assert.ok(!run([...history,nextCall,tool(2)]).includes(REMINDER));
   assert.equal(run([user,assistant(5000),user,tool(1),tool(2),tool(3)]).split(REMINDER).length, 2);
   assert.ok(run([user,assistant(4999),user]).includes(REMINDER));
@@ -24,8 +24,8 @@ test('visible events and unicode thresholds', () => {
   assert.ok(!run([user,assistant(4999),tool(1)]).includes(REMINDER));
   assert.ok(run([user,assistant(5000),tool(1)]).includes(REMINDER));
   assert.ok(run([user,assistant(1),user]).includes(REMINDER));
-  assert.ok(run([user,tool(1),tool(2),tool(3)]).includes(REMINDER));
-  assert.ok(run([user,tool(1),tool(2),user,tool(3)]).includes(REMINDER));
+  assert.ok(!run([user,tool(1),tool(2),tool(3)]).includes(REMINDER));
+  assert.ok(!run([user,tool(1),tool(2),user,tool(3)]).includes(REMINDER));
   assert.ok(!run([user,tool(1),tool(2),{type:'function_call_output',call_id:'cosens_ctx_internal',output:'ok'}]).includes(REMINDER));
   assert.ok(run([user]).includes(CAPABILITY));
   assert.ok(!run([user,{role:'assistant',status:'incomplete',content:'x'.repeat(5000)},tool(1)]).includes(REMINDER));
@@ -56,7 +56,7 @@ test('capability requires registration and permitted tool choice', () => {
 test('joint check and memory only', () => {
   const scope = {memory:true, learning:true};
   const tool = {type:'function', function:{name:'cosens_memory_write'}};
-  for (const tail of [[], [{role:'user',content:'ok'}], Array(3).fill({role:'tool'})]) {
+  for (const tail of [[], [{role:'user',content:'ok'}]]) {
     const messages = [{role:'assistant',content:'字'.repeat(tail.length ? 1 : 5000)}, ...tail];
     const out = remind({messages,tools:[tool]}, null, scope, true);
     assert.equal(out.messages.length, messages.length + 1);

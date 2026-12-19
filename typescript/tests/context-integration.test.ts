@@ -378,8 +378,7 @@ for (const mutation of ['write','delete'] as const) test(`memory ${mutation} in 
     const wrapped=cosens(native,{region:'US',recipes:false});
     const clone=wrapped.withOptions({});
     await wrapped.responses.create({model:'m',input:'initial'});
-    const result=await clone.responses.create({model:'m',input:'mutate'});
-    if (mutation==='delete') await (clone as typeof wrapped).cosens.handle_tool_call(result.id,result.output[0]);
+    await clone.responses.create({model:'m',input:'mutate'});
     await wrapped.responses.create({model:'m',input:'after'});
     const context=JSON.parse(bodies.at(-1).input.at(-1).output.split('\n',2)[1]);
     assert.equal(context.profile.profile,'new'); assert.equal(profiles,3);
@@ -434,8 +433,7 @@ test('clone delete prevents a concurrent original request injecting deleted reca
     const wrapped=cosens(native,{region:'US',recipes:false}), clone=wrapped.withOptions({});
     const slow=Promise.resolve(wrapped.responses.create({model:'m',input:'slow-recall'}));
     await entered;
-    const result=await clone.responses.create({model:'m',input:'delete-input'});
-    await (clone as typeof wrapped).cosens.handle_tool_call(result.id,result.output[0]);
+    await clone.responses.create({model:'m',input:'delete-input'});
     release(); await slow;
     const slowBody=bodies.find(b=>JSON.stringify(b.input).includes('slow-recall'));
     assert.doesNotMatch(JSON.stringify(slowBody.input),/deleted-memory/);

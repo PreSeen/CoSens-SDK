@@ -106,7 +106,7 @@ def test_tools():
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_tools.py -v) && (cd typescript && node --import tsx --test tests/tools.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 tools 模块实现上述接口并接入代理。按 Spec 注册 cosens_ 前缀的 memory_recall、memory_get、memory_write、memory_delete、timeline_get、recall_feedback、document_upload、recipe_get。补齐两端 memory.py 与 memory.ts 的对应函数并从包入口导出。文档工具只接收授权引用，SDK 将上传和入库合成一次调用，验证上传失败时不入库。Memory、Recipe 各自关闭时移除对应工具和自动查询，学习工具独立开关，按开关裁剪，名称冲突提前报错。只接管纯 CoSens 批次，按调用 ID 回填结果后续推，最多 4 轮，超限报错。宿主已有业务工具时关闭并行工具调用，宿主强制指定工具或禁用工具时保留原选择；仍混批则原样交回并提供 client.cosens.handle_tool_call(call) 处理自有项，业务项绝不执行。验证拒绝、未知工具和工具异常。
+- [ ] 3. 在 tools 模块实现上述接口并接入代理。按 Spec 注册 cosens_ 前缀的 memory_recall、memory_get、memory_write、memory_delete、timeline_get、按需注册 document_upload、recipe_get。补齐两端 memory.py 与 memory.ts 的对应函数并从包入口导出。文档工具只接收授权引用，SDK 将上传和入库合成一次调用，验证上传失败时不入库。Memory、Recipe 各自关闭时移除对应工具和自动查询，学习工具独立开关，按开关裁剪，名称冲突提前报错。只接管纯 CoSens 批次，按调用 ID 回填结果后续推，最多 4 轮，超限报错。宿主已有业务工具时关闭并行工具调用，宿主强制指定工具或禁用工具时保留原选择；仍混批则原样交回并提供 client.cosens.handle_tool_call(call) 处理自有项，业务项绝不执行。验证拒绝、未知工具和工具异常。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/tools.py typescript/src/tools.ts python/tests/test_tools.py typescript/tests/tools.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/memory.py typescript/src/memory.ts python/src/cosens/__init__.py typescript/src/index.ts && git commit -m "feat: 原生工具循环"`。
 
@@ -127,13 +127,13 @@ def test_tools():
 def test_reminder():
     assert run(previous_chars=4999, followup=False).extra_reminders == 0
     assert run(previous_chars=5000, followup=False).extra_reminders == 1
-    assert run(results=3).extra_reminders == 1
+    assert run(results=3).extra_reminders == 0
     assert run(followup=True).extra_reminders == 1
     assert run(final_chars=5000, exit=True).model_calls == 1
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_reminder.py -v) && (cd typescript && node --import tsx --test tests/reminder.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的完整助手正文累计量，达到 5000 字符归零，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。每次同时提醒检查记忆与学习。按开关及实际可用工具分别过滤两项提示。先交付修订稿，由 Agent 判断是否值得直接提交。用户跟进和每 3 个真实工具结果也触发联合提醒，同次合并。仅字符达标时归零。忽略 SDK 注入的上下文。
+- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计两个条件取或（previous 为可见的完整助手正文累计量，达到 5000 字符归零，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。每次同时提醒检查记忆与学习。按开关及实际可用工具分别过滤两项提示。先交付修订稿，由 Agent 判断是否值得直接提交。用户跟进也触发联合提醒，工具结果不触发，同次合并。仅字符达标时归零。忽略 SDK 注入的上下文。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/reminder.py typescript/src/reminder.ts python/tests/test_reminder.py typescript/tests/reminder.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 记忆和学习联合提醒"`。
 
@@ -154,14 +154,14 @@ def test_reminder():
 def test_learning():
     assert run(delivery_only=True).submissions == 0
     assert run(learn_call=True, learning=False).submissions == 0
-    assert run(all_enabled=True).registered_tools == expected_sdk_tools  # 按 Spec 手列 12 项
+    assert run(all_enabled=True).registered_tools == expected_sdk_tools  # 默认 8 项，含文档上传共 9 项
     assert run(learn_call=True, retry=True).unique_keys == 1
     assert run(learn_call=True).memory_writes == 0
     assert run(learn_path="/etc/passwd").submissions == 0
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_learning.py -v) && (cd typescript && node --import tsx --test tests/learning.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 learning 模块实现上述接口并接入代理。注册 cosens_execution_create、cosens_execution_get、cosens_execution_cancel、cosens_execution_clarification_answer，取消与澄清分别转交明确请求和用户答复。创建参数限定为任务摘要、输入文本、交付正文、可选反馈和实际采用的 recipe_id。拒绝未知字段。仅允许刚读过的生效版本作为基线。用临时目录生成 context、artifact、feedback 和 recipe 文件，提交后清理。以身份范围、原始响应及工具调用 ID 派生稳定键，重试复用。Agent 可自主发起学习，无须宿主批准。返回真实 ID、状态及澄清信息。
+- [ ] 3. 在 learning 模块实现上述接口并接入代理。注册 cosens_execution_create、cosens_execution_get，取消、澄清与召回反馈使用普通 SDK 方法。创建参数限定为任务摘要、输入文本、交付正文、可选反馈和实际采用的 recipe_id。拒绝未知字段。仅允许刚读过的生效版本作为基线。用临时目录生成 context、artifact、feedback 和 recipe 文件，提交后清理。以身份范围、原始响应及工具调用 ID 派生稳定键，重试复用。Agent 可自主发起学习，无须宿主批准。返回真实 ID、状态及澄清信息。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/learning.py typescript/src/learning.ts python/tests/test_learning.py typescript/tests/learning.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/tools.py typescript/src/tools.ts && git commit -m "feat: 学习工具与回执"`。
 

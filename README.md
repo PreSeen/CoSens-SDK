@@ -15,7 +15,57 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 | Node.js 22.12+ / TypeScript | `npm install cosens` | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
 | Python 3.10+ | `pip install cosens` | `from cosens.rsi import RSIClient` | [Python](python/docs/local-rsi.md) |
 
-The host confirms the deliverable and selects the task trajectory. It submits the context and file paths to `execution_create`, then uses the returned ID to read status or answer clarification questions. The worker continues after the Hook returns.
+## OpenAI client wrapper
+
+These examples describe this source branch. Automatic deletion and the reduced tool list require the updated source.
+
+For OpenAI Python and Node clients, `cosens(client, ...)` adds context retrieval and CoSens tool handling to Responses and Chat Completions `create` calls. Install the OpenAI client separately, configure its model credentials and set `COSENS_API_KEY` for CoSens. Select `COSENS_REGION` or pass `region` explicitly: `CN`, `CN-dev`, `US`, or `US-dev`. Explicit `region` takes precedence and a missing or invalid region is an error. The wrapper does not provide business data, conversation history, or a user interface; the host supplies these.
+
+On a new user turn the SDK requests the selected user's profile and relevant memories and the Recipe catalogue, with a shared 600 ms wait budget. Retrieved text is untrusted data. Learning submits the selected task summary, input, delivery and feedback to RSI, not an automatic Memory write; inspect the execution and published version rather than equating a queued task with learning success. Data sent to CoSens and the model provider can include retrieved context and submitted evidence. Tool continuation may add model calls and costs.
+
+The Agent decides whether to learn from completed work and may ask if uncertain. Learning and memory deletion can run directly. The Agent should respect refusals and verify deletion targets. These are model instructions, not enforceable consent checks. Disable the relevant capability if your application requires a hard boundary.
+
+### From feedback to a reusable Recipe
+
+Suppose a user revises a weekly sales report. “Subtract refunds and show the calculation on the second line.” The Agent delivers the corrected report. When the user adds “We need this every week,” the Agent can learn the method directly. If the user says “Don't learn this,” the Agent should skip learning.
+
+```mermaid
+flowchart TD
+    A[New user request] --> B[Retrieve profile, Memory and Recipe catalogue in parallel]
+    B --> C{Matching Recipe?}
+    C -->|Yes| D[Read the active Recipe]
+    C -->|No| E[Complete the task]
+    D --> E
+    E --> F[User follow-up or 5,000 assistant characters]
+    F --> G[Remind the Agent on the next model request]
+    G --> H{Reusable method?}
+    H -->|Yes| I[Submit minimal evidence]
+    H -->|Uncertain| J[Ask the user]
+    J -->|Agrees| I
+    J -->|Declines| K[Skip learning]
+    H -->|No or declined| K
+    I --> L{Published after evaluation?}
+    L -->|Yes| M[Available in a later session]
+    L -->|No| N[Check execution status]
+```
+
+The Agent can act before a reminder arrives. Tool counts never trigger it. Pass conversation history for cumulative counting. The Agent evaluates durable Memory separately from Recipe learning.
+
+| Available by default | Agent tools |
+| --- | --- |
+| Memory | `cosens_memory_recall`, `cosens_memory_get`, `cosens_timeline_get`, `cosens_memory_write`, `cosens_memory_delete` |
+| Recipes | `cosens_recipe_get` |
+| Learning | `cosens_execution_create`, `cosens_execution_get` |
+
+Document upload requires a host file resolver and regional file endpoint. Recall feedback, cancellation and clarification answers remain available as SDK methods.
+
+**Migration from the earlier preview.** Remove `before_learn` / `beforeLearn` from both the wrapper and handoff calls. If your application requires approval, disable automatic learning (`learning=False` in Python or `learning: false` in TypeScript) and submit approved evidence using the direct RSI client. Disable Memory if the Agent must never delete a memory.
+
+See the [Python wrapper guide](python/README.md#automatic-context-in-wrapped-model-calls) and [TypeScript wrapper guide](typescript/README.md#openai-client-wrapper) for handoff, stream and authorization limits. The two-session integration tests use scripted model responses and simulated services; they do not establish that a real model selects tools, respects refusals, or applies a Recipe correctly.
+
+## Direct RSI client
+
+For manual submission, the host confirms the deliverable and selects the task trajectory. It submits the context and file paths to `execution_create`, then uses the returned ID to read status or answer clarification questions. The worker continues after the Hook returns.
 
 For unattended evaluation, pass `clarification_mode="unattended"` to the
 Python SDK, or `clarification_mode: 'unattended'` to the TypeScript cloud

@@ -31,7 +31,12 @@ async def test_agent_requests_and_feedback_loop(monkeypatch):
     with pytest.raises(ValueError): validate('cosens_memory_get', {'uuid':'x','user_id':'victim'})
     with pytest.raises(ValueError): validate('cosens_recall_feedback', {'items':[{'recall_id':'r','uuid':'u','verdict':'bad'}]})
     with pytest.raises(TypeError): await memory_get(uuid='u', graph_id='victim')
-    assert {x['name'] for x in definitions(True,False)} >= {'cosens_memory_get','cosens_timeline_get','cosens_recall_feedback'}
+    assert {x['name'] for x in definitions(True,False)} >= {'cosens_memory_get','cosens_timeline_get'}
+    assert len(definitions(True, True, True)) == 8
+    assert len(definitions(True, True, True, True)) == 9
+    with pytest.raises(ValueError):
+        validate('cosens_memory_delete', {'uuid':'known', 'target_type':'episode', 'virtual_user_id':'other'})
+    assert not {'cosens_recall_feedback','cosens_execution_cancel','cosens_execution_clarification_answer'} & {x['name'] for x in definitions(True,True,True)}
 
 @pytest.mark.asyncio
 async def test_feedback_failure_is_reported_without_aborting_agent(monkeypatch):

@@ -360,7 +360,7 @@ async def test_retry_cancelled_read_handoff(monkeypatch):
     assert await store.handle('resp',call) == 'ok'
 
 
-def test_memory_delete_returns_to_host_even_with_autonomous_learning(monkeypatch):
+def test_memory_delete_runs_automatically(monkeypatch):
     monkeypatch.setenv('COSENS_API_KEY', 'test-key')
     async def empty(**kwargs):
         return {}
@@ -374,9 +374,13 @@ def test_memory_delete_returns_to_host_even_with_autonomous_learning(monkeypatch
         call = dict(type='function_call', id='item', call_id='call', name='cosens_memory_delete',
                     arguments=json.dumps(dict(uuid='id', target_type='episode')))
         return httpx.Response(200, json=dict(id='resp', object='response', created_at=1,
-                                             model='m', status='completed', output=[call]))
+                                             model='m', status='completed', output=[] if calls else [call]))
     with openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))) as native:
-        client = cosens(native, region='US', recipes=False)
-        response = client.responses.create(model='m', input='show my notes')
-        assert response.output[0].name == 'cosens_memory_delete'
+        disabled = cosens(native, region='US', memory=False, recipes=False)
+        disabled.responses.create(model='m', input='show my notes')
         assert calls == []
+        client = cosens(native, region='US', virtual_user_id='vu', recipes=False)
+        response = client.responses.create(model='m', input='forget that note')
+        assert not response.output and len(calls) == 1
+        assert calls[0]['virtual_user_id'] == 'vu'
+        assert calls[0]['uuid'] == 'id' and calls[0]['target_type'] == 'episode'

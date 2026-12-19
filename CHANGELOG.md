@@ -2,6 +2,12 @@
 
 Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
+## Unreleased
+
+- Breaking: the Agent can delete a known memory directly, without host approval. Use `memory=False` in Python or `memory: false` in TypeScript to disable Memory entirely. A mistaken deletion may be irreversible.
+- Eight Agent tools are enabled by default. Recall feedback, execution cancellation and clarification answers remain SDK methods. Document upload remains opt-in.
+- Joint reminders follow user feedback and 5,000 completed assistant characters. Tool results do not trigger them.
+
 ## Python 0.11.13
 
 - Python accepts the OAuth access token of a signed-in CoSens user in place of an API key: `access_token` on Memory calls, `CloudRSIClient` and cloud `RSIClient`. Tokens are never read from the environment.
