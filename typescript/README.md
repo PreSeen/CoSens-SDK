@@ -1,6 +1,6 @@
 # CoSens TypeScript RSI SDK
 
-Use Node.js 22.12 or later. Install the published SDK with `npm install cosens`.
+Use Node.js 22.12 or later. Install the published SDK with `npm install cosens-sdk`.
 
 ## Install from source
 
@@ -19,12 +19,12 @@ In your Agent project, install the generated `cosens-<version>.tgz` using its ab
 npm install /absolute/path/to/CoSens-SDK/typescript/cosens-*.tgz
 ```
 
-The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
+The package is an ES module. CommonJS code can load it with `require('cosens-sdk/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens-sdk` (everything), `cosens-sdk/rsi` and `cosens-sdk/memory`.
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
-import { RSIClient } from 'cosens/rsi';
+import { RSIClient } from 'cosens-sdk/rsi';
 
 const cloud = new RSIClient({ mode: 'cloud', region: 'CN' });
 const run = await cloud.execution_create({
@@ -42,7 +42,7 @@ To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the 
 For Recipe uploads and downloads of missing published Recipes, local clients select the gateway from `config.rsi_base_url`, the top-level `region` (`CN`, `CN-dev`, `US`, or `US-dev`), or `COSENS_RSI_BASE_URL`, in that order. Use `config.headers` for gateway authentication. Local reads and updates with a cached Recipe require no gateway address. Use `recipe_reference.recipe_version_id` to pin the baseline of an update. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
 
 ```ts
-import { RSIClient } from 'cosens/rsi';
+import { RSIClient } from 'cosens-sdk/rsi';
 
 const rsi = new RSIClient({
   data_dir: './rsi-data',
@@ -124,19 +124,19 @@ An app that signs its visitors in to CoSens with OAuth can call CoSens with each
 
 Virtual User management needs an access token, because the account service does not accept API keys. `createVirtualUser({ name, accessToken })`, `listVirtualUsers({ accessToken })` and `getVirtualUser(vuId, { accessToken })` call `https://api.cosens.ai` (override with `baseUrl`) and fail with `VirtualUserError` (`status`, `code`, `requestId`). Pass the returned `vuId` as `virtualUserId` to Memory and RSI calls.
 
-### Browsers and edge runtimes: `cosens/web`
+### Browsers and edge runtimes: `cosens-sdk/web`
 
-`import { memoryRecall, uploadFile, CloudClient, createVirtualUser } from 'cosens/web'` loads only `fetch`-based code and runs in browsers, Cloudflare Workers and other runtimes without Node's file system, with no `nodejs_compat` flag. It has the Memory functions, Virtual User management and a cloud `CloudClient`. Materials are content rather than paths: `uploadFile({ file: blob, filename })`, `execution_create({ evidence: { context: { name, content }, files: [{ name, content, role }] }, ... })` with `content` as a string or `Uint8Array`, and `recipes_upsert({ file: zipBlob, filename })`. Local RSI and the OpenAI-client wrapper need the Node entry points. The Node `uploadFile` and `documentUpload` also take `file` in place of `path`.
+`import { memoryRecall, uploadFile, CloudClient, createVirtualUser } from 'cosens-sdk/web'` loads only `fetch`-based code and runs in browsers, Cloudflare Workers and other runtimes without Node's file system, with no `nodejs_compat` flag. It has the Memory functions, Virtual User management and a cloud `CloudClient`. Materials are content rather than paths: `uploadFile({ file: blob, filename })`, `execution_create({ evidence: { context: { name, content }, files: [{ name, content, role }] }, ... })` with `content` as a string or `Uint8Array`, and `recipes_upsert({ file: zipBlob, filename })`. Local RSI and the OpenAI-client wrapper need the Node entry points. The Node `uploadFile` and `documentUpload` also take `file` in place of `path`.
 
 ### OpenAI client wrapper
 
 This section describes the current source. Earlier packages may return deletion calls to the host.
 
-Install `openai` alongside `cosens`; configure the model provider's credentials and `COSENS_API_KEY`. Set `COSENS_REGION` or pass a region (`CN`, `CN-dev`, `US`, `US-dev`); the explicit option takes precedence and a missing or invalid region is an error.
+Install `openai` alongside `cosens-sdk`; configure the model provider's credentials and `COSENS_API_KEY`. Set `COSENS_REGION` or pass a region (`CN`, `CN-dev`, `US`, `US-dev`); the explicit option takes precedence and a missing or invalid region is an error.
 
 ```ts
 import OpenAI from 'openai';
-import { cosens } from 'cosens';
+import { cosens } from 'cosens-sdk';
 const client = cosens(new OpenAI(), {region: 'US'});
 const response = await client.responses.create({model: 'your-model', input: 'Hello'});
 ```
@@ -149,13 +149,13 @@ The Agent can submit minimal evidence for a completed reusable task directly. It
 
 Mixed host and CoSens tool batches return to the host. For a non-streaming response, pass its original ID and native CoSens call to `await client.cosens.handle_tool_call(response.id, call)`. Responses calls are in `response.output`; Chat calls are in `response.choices[0].message.tool_calls`. The handler verifies the call against the returned response and uses the credentials and Recipe context bound to that invocation. Calls are retained in process for up to five minutes; duplicate IDs are rejected as ambiguous. Up to 512 handoffs are retained; when full, the response is still returned but is not registered, and the scope diagnostic reports that capacity is full. In-flight calls remain protected until they settle, even beyond five minutes. Within this process and registration, retries share the original result, including an error when the outcome is unknown. A new response ID is a new submission, not an idempotent retry: verify the original outcome before submitting again. This in-process association does not provide cross-process deduplication. If processing has already completed calls before the handoff, `ToolHandoff` supplies `response`, `request`, and `completed` receipts; inspect them before continuing. For streaming handoffs, fully consume the native event stream (or `ToolHandoff.response`) before passing the original response ID and reconstructed native call to the handler. Interrupted, failed, or partially consumed streams are not registered. Raw-response handoffs are not supported by this handler.
 
-Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native OpenAI `.stream()` helpers use an isolated client and preserve the native runner. Helpers without an independent `withOptions()` client fall back to the native helper without enhancement and set a scope diagnostic; their runner may not have a `cosens` property. `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
+Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native OpenAI `.stream()` helpers use an isolated client and preserve the native runner. Helpers without an independent `withOptions()` client fall back to the native helper without enhancement and set a scope diagnostic; their runner may not have a `cosens-sdk` property. `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
 
 
 For a native `.stream()` helper, inspect `runner.cosens.error` when the runner fails or is cancelled. OpenAI may wrap the error or replace cancellation errors, so when enhancement is active this property retains the CoSens receipt while native events and final methods keep their usual behavior:
 
 ```ts
-import { ToolHandoff, ToolBatchError, ToolCancelled, type CoSensStreamRunner } from 'cosens';
+import { ToolHandoff, ToolBatchError, ToolCancelled, type CoSensStreamRunner } from 'cosens-sdk';
 
 const runner = client.chat.completions.stream({ model, messages });
 try {

@@ -3,7 +3,7 @@
 Requires Node.js 22.12+ and a CoSens API key.
 
 ```bash
-npm install cosens
+npm install cosens-sdk
 export COSENS_API_KEY="..."
 npx tsx main.ts
 ```
