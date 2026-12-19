@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import openai
 import pytest
+from _service_http import mock_service_http
 from cosens import cosens
 
 CASE = json.loads((Path(__file__).parents[2] / 'tests/one-line.json').read_text())
@@ -64,9 +65,8 @@ def test_two_sessions_with_scripted_model(monkeypatch):
         return httpx.Response(200, json={'id': 'response-' + str(len(model_requests)), 'object': 'response', 'created_at': 1, 'model': 'm', 'status': 'completed', 'output': output})
 
     native = openai.OpenAI(api_key='model-key', http_client=httpx.Client(transport=httpx.MockTransport(model)))
-    orig_async, orig_sync = httpx.AsyncClient, httpx.Client
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: orig_async(transport=httpx.MockTransport(service), **kw))
-    monkeypatch.setattr(httpx, 'Client', lambda **kw: orig_sync(**{**kw, 'transport': httpx.MockTransport(service)}))
+    mock_service_http(monkeypatch, service)
+    mock_service_http(monkeypatch, service, httpx.Client)
     client = cosens(native, region='US')
     try:
         history = [{'role': 'user', 'content': CASE['first']}]
@@ -223,10 +223,9 @@ async def test_handoff_after_recipe_read_retains_receipts_and_baseline(monkeypat
         if '/recipes/' in req.url.path:
             return httpx.Response(200, json={'id':recipe['id'],'active_version_id':recipe['version'],'selected_version':{'id':recipe['version'],'content':{'name':'Weekly','description':'Sales','instructions':recipe['method']}}})
         raise AssertionError(str(req.url))
-    original_async = httpx.AsyncClient
-    native = (openai.AsyncOpenAI(api_key='model', http_client=original_async(transport=httpx.MockTransport(model))) if async_native else
+    native = (openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(model))) if async_native else
               openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))))
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original_async(transport=httpx.MockTransport(service), **kw))
+    mock_service_http(monkeypatch, service)
     client = cosens(native, region='US', memory=False)
     with pytest.raises(ToolHandoff) as caught:
         result = client.responses.create(model='m', input='learn')

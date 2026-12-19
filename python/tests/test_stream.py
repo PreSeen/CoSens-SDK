@@ -3,7 +3,7 @@ import json
 
 import httpx
 import pytest
-from openai import OpenAI
+from openai import APIConnectionError, OpenAI
 
 from cosens.wrapper import Scope, cosens
 
@@ -199,16 +199,20 @@ def test_transport_error_mid_tool_arguments_never_dispatches(monkeypatch):
     async def dispatch(*args): executed.append(args)
     monkeypatch.setattr(Scope, '_prepare', prepare)
     monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    interrupted = httpx.ReadError('stream interrupted')
     class Interrupted(httpx.SyncByteStream):
         def __iter__(self):
             event = chat_chunk({'tool_calls': [{'index': 0, 'id': 'call-1', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_'}}]})
             yield ('data: ' + json.dumps(event) + '\n\n').encode()
-            raise httpx.ReadError('stream interrupted')
+            raise interrupted
     def handler(request): return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=Interrupted())
     native = OpenAI(api_key='test', http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0)
     stream = cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
-    with pytest.raises(httpx.ReadError):
+    with pytest.raises((httpx.ReadError, APIConnectionError)) as caught:
         list(stream)
+    # OpenAI 3.x wraps the transport failure. Require the exact injected error.
+    error = caught.value
+    assert (error.__cause__ if isinstance(error, APIConnectionError) else error) is interrupted
     assert executed == []
 
 
