@@ -12,7 +12,7 @@ from typing import Annotated, Protocol
 from pydantic import Field, StrictStr, ValidationError
 
 from .chat_completions import Tool, function_definition, request_completion
-from .experience import JSON_DELIVERY, LearningBundle, LearningRecipe, RegressionDiagnosis
+from .experience import JSON_DELIVERY, LearningBundle, LearningRecipe, RegressionDiagnosis, learning_locators
 from .materials import (
     EVIDENCE_PAGE_CHARS,
     atomic_json,
@@ -533,6 +533,17 @@ class ChatRuntime:
                             parsed, problem = parse_structured(
                                 schema, result.function.arguments
                             )
+                            if isinstance(parsed, LearningRecipe):
+                                allowed = learning_locators(files)
+                                for index, pattern in enumerate(parsed.patterns):
+                                    if not set(pattern.evidence_locators) <= allowed:
+                                        problem = (
+                                            f"Fix patterns.{index}.evidence_locators. Cite only exact catalog "
+                                            "locators with a role other than recipe. Omit unsupported patterns "
+                                            "and any rules that depend on them."
+                                        )
+                                        parsed = None
+                                        break
                             if parsed is not None:
                                 tool_message(result, "Structured result accepted.")
                                 accepted = parsed.model_dump()
@@ -776,6 +787,11 @@ class ChatRuntime:
         )
         constraints = context.get("experience_learning", {}).get("environment_constraints", ())
         learning_instruction += _environment_guidance(constraints)
+        if any(file["role"] == "recipe" for file in files):
+            learning_instruction += (
+                " A catalog file with role recipe is for comparison only. Never include its locator "
+                "in patterns[].evidence_locators. Keep each rule field within 400 characters."
+            )
         if any(file.get("verify_json_as") for file in files):
             if "strict_json" not in constraints:
                 learning_instruction += " " + JSON_DELIVERY

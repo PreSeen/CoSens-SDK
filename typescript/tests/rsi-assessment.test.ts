@@ -43,7 +43,7 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
   const trace = join(data_dir, 'trace.json');
   const workspace = join(data_dir, 'outputs');
   return {
-    requests, model,
+    requests, model, locator: files[0].locator,
     diagnose: () => runtime.diagnose({ rules: [{ id: 'change' }] }),
     trace: () => JSON.parse(readFileSync(trace, 'utf8')),
     execute: (context = {}) => {
@@ -53,7 +53,9 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
     read: (args: object = {}): [string, object] => ['read_evidence', { locator: files[0].locator, ...args }],
     assess: (context = {}) => runtime.assess(context, files, trace, () => true),
     analyze: () => runtime.analyze({}, files, trace),
-    generate: (verified: boolean) => runtime.generate({}, verified
+    generate: (verified: boolean, recipe = false) => runtime.generate({}, recipe
+      ? [{ ...files[0], role: 'recipe' }]
+      : verified
       ? [{ ...files[0], role: 'artifact', verify_json_as: 'result.json' }]
       : files, trace),
   };
@@ -253,4 +255,19 @@ test('confirmation shares one budget, excludes answer keys and verifies snapshot
   assert.deepEqual(catalog, [{ locator: '0' }, { locator: '1' }, { locator: '2', text: data.toString() }, { locator: '3' }]);
   writeFileSync(path, Buffer.alloc(4096, 'y'));
   assert.throws(() => inlineReplayText(files, catalog, false), /integrity/);
+});
+
+test('generation corrects a recipe citation before accepting a pattern', async (t) => {
+  const { model, requests, generate, locator } = setup(t);
+  const pattern = { id: 'p', kind: 'failure_pattern', situation: 'test', root_cause: 'cause',
+    action: 'verify', evidence_locators: [locator] };
+  model((turn) => [['RecipeContent', {
+    name: 'Example', description: 'Check results.', instructions: 'Inspect outputs.',
+    no_action: true, patterns: turn === 1 ? [pattern] : [], rules: [],
+  }]]);
+  await generate(false, true);
+  assert.equal(requests.length, 2);
+  const message = requests[1].messages.at(-1).content;
+  assert.match(message, /patterns\.0\.evidence_locators/);
+  assert.ok(!message.includes(locator));
 });

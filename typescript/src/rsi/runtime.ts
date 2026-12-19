@@ -1,4 +1,4 @@
-import { LearningProposalSchema, RegressionDiagnosis, jsonDelivery, learningGuidance } from './experience.js';
+import { groundedProposalSchema, LearningProposalSchema, RegressionDiagnosis, jsonDelivery, learningGuidance } from './experience.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -355,6 +355,9 @@ export class ChatRuntime implements Runtime {
         + ' In task_presentation supply short standalone explanations in the same language. missing_task says there was not enough information to repeat the task, no_output says the Recipe produced no files to check, and interrupted says the check could not be finished. Avoid guessing the cause.'
         + ' Submit Analysis in one tool call using native JSON types for nested values. Top-level task_presentation and attribution are siblings of rubrics. Cite sources in rubrics.criteria[].evidence and attribution.possible_causes[].evidence_refs. Use JSON null for an absent hypothesis. Keep criteria concise.',
       generation: ' Preserve required outputs and checks and leave implementation choices open when the task permits them.' + learningGuidance
+        + (files.some((file) => file.role === 'recipe')
+          ? ' A catalog file with role recipe is for comparison only. Never include its locator in patterns[].evidence_locators. Keep each rule field within 400 characters.'
+          : '')
         + (files.some((file) => file.verify_json_as)
           ? ' ' + jsonDelivery + ' Keep supporting work separate throughout the procedure. Do not copy example values.'
           : ''),
@@ -393,6 +396,7 @@ export class ChatRuntime implements Runtime {
     const schema = naming
       ? NamedAnalysisSchema.meta({ title: 'Analysis' })
       : spec.schema;
+    const validation = stage === 'generation' ? groundedProposalSchema(files) : schema;
     const finalName = schema?.meta()?.title;
     const definitions = tools.map((tool) => tool.definition);
     const byName = new Map(tools.map((tool) => [tool.definition.name, tool]));
@@ -442,10 +446,10 @@ export class ChatRuntime implements Runtime {
         messages.push(reply);
         const calls = reply.tool_calls ?? [];
         const result = calls.find((call) => call.function.name === finalName);
-        if (result && schema) {
+        if (result && validation) {
           let problem = 'Submit the final result alone, in a separate call.';
           if (calls.length === 1) {
-            const parsed = parseStructured(schema, result.function.arguments);
+            const parsed = parseStructured(validation, result.function.arguments);
             if (parsed.problem === undefined) {
               messages.push({
                 role: 'tool',

@@ -105,10 +105,28 @@ export const jsonDelivery = 'For JSON deliverables, write only the raw JSON valu
   'If supporting analysis is required, write it to a separate file, even if other steps suggest adding fields. ' +
   'Keep input-dependent keys dynamic.';
 
+function learningLocators(files: EvidenceFile[]) {
+  return new Set(files.filter((file) => file.role !== 'recipe').map((file) => file.locator));
+}
+
+export function groundedProposalSchema(files: EvidenceFile[]) {
+  const allowed = learningLocators(files);
+  return LearningProposalSchema.superRefine(({ patterns }, ctx) => {
+    patterns.forEach(({ evidence_locators }, i) => {
+      if (evidence_locators.some((locator) => !allowed.has(locator))) {
+        ctx.addIssue({
+          code: 'custom', path: ['patterns', i, 'evidence_locators'],
+          message: 'Cite only exact catalog locators with a role other than recipe. Omit unsupported patterns and dependent rules.',
+        });
+      }
+    });
+  });
+}
+
 export function parseProposal(
   value: unknown, recalled: RecalledExperience[], files: EvidenceFile[], hasBase: boolean,
 ): Proposal {
-  const parsed = LearningProposalSchema.safeParse(value);
+  const parsed = groundedProposalSchema(files).safeParse(value);
   if (!parsed.success) return fail('invalid_model_output', 'Expected a grounded experience proposal');
   const proposal = parsed.data;
   const { rules, patterns, no_action } = proposal;
@@ -117,15 +135,13 @@ export function parseProposal(
   if (!no_action && !rules.length) fail('invalid_model_output', 'A change requires at least one rule');
   if ([patterns, rules].some((items) => new Set(items.map(({ id }) => id)).size !== items.length))
     fail('invalid_model_output', 'Pattern and rule IDs must be unique');
-  const learning = new Set(files.filter((file) => file.role !== 'recipe').map((file) => file.locator));
+  const learning = learningLocators(files);
   const ordinary = new Map(recalled.filter((row) => !row.pattern).map((row) => [row.experience_id, row]));
   const sources = new Set<string>();
   for (const item of patterns) {
     const existing = ordinary.get(item.id);
     if (existing && (existing.situation !== item.situation || existing.action !== item.action))
       fail('invalid_model_output', 'Learning cannot rewrite an ordinary experience');
-    if (item.evidence_locators.some((locator) => !learning.has(locator)))
-      fail('invalid_model_output', 'Pattern evidence must belong to this learning case');
     sources.add(item.id);
   }
   for (const { source_pattern_ids } of rules)

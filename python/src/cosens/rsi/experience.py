@@ -238,6 +238,10 @@ JSON_DELIVERY = (
 )
 
 
+def learning_locators(files):
+    return {f["locator"] for f in files if f["role"] != "recipe"}
+
+
 def compile_plan(content, recalled, files, literals, *, constraints=()):
     patterns = content.pop("patterns")
     rules = content.pop("rules")
@@ -248,7 +252,7 @@ def compile_plan(content, recalled, files, literals, *, constraints=()):
     if len(sources) != len(patterns) or len({r["id"] for r in rules}) != len(rules):
         raise ModelOutputError("Duplicate pattern or rule identifier")
     ordinary = {item["experience_id"]: item for item in recalled if "pattern" not in item}
-    locators = {f["locator"] for f in files if f["role"] != "recipe"}
+    locators = learning_locators(files)
     for pattern in patterns:
         original = ordinary.get(pattern["id"])
         if original and any(original[k] != pattern[k] for k in ("situation", "action")):

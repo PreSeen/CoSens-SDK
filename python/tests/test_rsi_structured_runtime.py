@@ -294,3 +294,18 @@ def test_confirmation_catalog_shares_budget_and_checks_snapshot_integrity(tmp_pa
     path.write_bytes(b"y" * len(data))
     with pytest.raises(ValueError, match="integrity"):
         runtime.inline_replay_text([file], [{}], evaluating=False)
+
+
+@pytest.mark.parametrize("role", ["recipe", "input"])
+def test_generation_corrects_invalid_pattern_locator_before_acceptance(chat, role):
+    locator = "test/executor-trace.json" if role == "recipe" else "private-foreign-locator"
+    pattern = dict(id="p", kind="failure_pattern", situation="test", root_cause="cause",
+                   action="verify", evidence_locators=[locator])
+    base = dict(name="Example", description="Check results.", instructions="Inspect outputs.",
+                patterns=[], rules=[], no_action=True)
+    requests, accepted = chat("generate", [
+        [("RecipeContent", dict(base, patterns=[pattern]))], [("RecipeContent", base)],
+    ], role=role, context={"package_recipes": True})
+    feedback = requests[1]["messages"][-1]["content"]
+    assert "patterns.0.evidence_locators" in feedback and locator not in feedback
+    assert accepted["patterns"] == []
