@@ -1,6 +1,6 @@
 # Publishes a package when its release tag is pushed:
 #   python-v<version>      -> PyPI cosens (python/pyproject.toml version)
-#   typescript-v<version>  -> npm cosens (typescript/package.json version)
+#   typescript-v<version>  -> npm cosens-sdk (typescript/package.json version)
 #
 # Both registries trust release.yml via OIDC. The publishing environments
 # are "pypi" and "npm", respectively. See CONTRIBUTING.md for setup.
@@ -75,12 +75,12 @@ jobs:
         id: pack
         run: |
           npm pack --ignore-scripts
-          digest=$(sha256sum cosens-*.tgz)
+          digest=$(sha256sum cosens-sdk-*.tgz)
           echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: npm-package
-          path: typescript/cosens-*.tgz
+          path: typescript/cosens-sdk-*.tgz
           if-no-files-found: error
 
   # Keep npm build and tests outside the publishing job. Do not run SDK lifecycle scripts here.
@@ -105,14 +105,14 @@ jobs:
         env:
           EXPECTED_SHA256: ${{ needs.npm-build.outputs.sha256 }}
         run: |
-          files=(cosens-*.tgz)
+          files=(cosens-sdk-*.tgz)
           test "${#files[@]}" = 1 && test -f "${files[0]}" || { echo "Expected one npm archive"; exit 1; }
           archive="${files[0]}"
           digest=$(sha256sum "$archive")
           test "${digest%% *}" = "$EXPECTED_SHA256" || { echo "Archive digest mismatch"; exit 1; }
           version=$(tar -xOf "$archive" package/package.json | node -e '
             const pkg = JSON.parse(require("fs").readFileSync(0, "utf8"));
-            if (pkg.name !== "cosens" || typeof pkg.version !== "string") process.exit(1);
+            if (pkg.name !== "cosens-sdk" || typeof pkg.version !== "string") process.exit(1);
             process.stdout.write(pkg.version);
           ')
           test "typescript-v${version}" = "$GITHUB_REF_NAME" || { echo "Archive version does not match tag"; exit 1; }

@@ -7,7 +7,7 @@ function userAgent(): string {
       name?: string;
       version?: string;
     };
-    if (pkg.name === 'cosens' && pkg.version)
+    if (pkg.name === 'cosens-sdk' && pkg.version)
       return `cosens-typescript/${pkg.version}`;
   } catch {
     // Bundled without package.json.

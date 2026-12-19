@@ -1,4 +1,4 @@
-// OAuth access tokens, Virtual User management and the fetch-only `cosens/web` entry.
+// OAuth access tokens, Virtual User management and the fetch-only `cosens-sdk/web` entry.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -199,7 +199,7 @@ test('the web CloudClient uploads a Recipe ZIP from bytes', async (t) => {
   await assert.rejects(cloud.recipes_upsert({ file: new Blob([]), filename: 'r.zip' }), /nonempty/);
 });
 
-test('cosens/web imports no Node built-ins', () => {
+test('cosens-sdk/web imports no Node built-ins', () => {
   const src = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
   const seen = new Set<string>();
   const external = new Set<string>();

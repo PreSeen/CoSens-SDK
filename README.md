@@ -12,7 +12,7 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 
 | Host | Install | Import | Guide |
 | --- | --- | --- | --- |
-| Node.js 22.12+ / TypeScript | `npm install cosens` | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
+| Node.js 22.12+ / TypeScript | `npm install cosens-sdk` | `import { RSIClient } from 'cosens-sdk/rsi'` | [TypeScript](typescript/README.md) |
 | Python 3.10+ | `pip install cosens` | `from cosens.rsi import RSIClient` | [Python](python/docs/local-rsi.md) |
 
 ## OpenAI client wrapper
