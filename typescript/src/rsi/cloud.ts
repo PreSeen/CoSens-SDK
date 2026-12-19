@@ -1,3 +1,4 @@
+import { apiKey, redactData } from '../credentials.js';
 import { openAsBlob } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -246,9 +247,7 @@ export class CloudClient {
       throw new TypeError('base_url has been removed from cloud options. Select a gateway with region.');
     this.#headers = new Headers(sharedHeaders);
     if (this.#headers.keys().next().done) {
-      const key = options.api_key ?? process.env.COSENS_API_KEY;
-      if (!key)
-        throw new TypeError('cloud mode needs COSENS_API_KEY (or api_key)');
+      const key = apiKey(options.api_key ?? process.env.COSENS_API_KEY);
       this.#headers.set('Authorization', `Bearer ${key}`);
       this.#headers.set('X-Auth-Type', 'api_key');
     }
@@ -318,8 +317,10 @@ export class CloudClient {
     const answer = await response.json().catch(() => undefined);
     if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     if (response.ok) return answer;
-    const detail = (answer as { error?: { code?: string; message?: string; issues?: unknown[] } })
-      ?.error;
+    const token = this.#headers.get('Authorization')?.replace(/^Bearer /i, '');
+    const rawError = (answer as { error?: unknown } | undefined)?.error;
+    const detail = (token ? redactData(rawError, text => text.split(token).join('[REDACTED]')) : rawError) as
+      { code?: string; message?: string; issues?: unknown[] } | undefined;
     const code = detail?.code ?? `http_${response.status}`;
     const message =
       detail?.message ?? `CoSens RSI returned HTTP ${response.status}`;

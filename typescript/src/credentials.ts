@@ -1,0 +1,16 @@
+/** A bare, printable ASCII key. Validate before constructing any HTTP headers. */
+export function apiKey(value: string | undefined): string {
+  const key = typeof value === 'string' ? value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '') : '';
+  if (!key || /[^\x21-\x7e]/.test(key))
+    throw new TypeError('Set COSENS_API_KEY to the bare CoSens API key');
+  return key;
+}
+
+// Redacts the parsed strings: in serialized JSON an echoed key may be escaped and go unmatched.
+export function redactData(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactData(item, redact));
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactData(item, redact)]));
+  return value;
+}

@@ -21,6 +21,7 @@ from urllib.request import url2pathname
 import httpx
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
+from .._credentials import bearer_header, redact_data
 from .._user_agent import USER_AGENT
 from .models import (
     TASK_INPUT_FILENAME,
@@ -207,12 +208,11 @@ class CloudRSIClient:
         self, *, api_key=None, region: Region | None = None, timeout=60.0, transport=None,
         virtual_user_id=None, _shared_headers=None, _gateway_url=None,
     ):
+        base_url = _cloud_base_url(_gateway_url, region=region)
         headers = httpx.Headers(_shared_headers, encoding="iso-8859-1")
         if not headers:
-            key = api_key or os.environ.get("COSENS_API_KEY")
-            if not key:
-                raise ValueError("cloud mode needs COSENS_API_KEY (or api_key=...)")
-            headers.update({"Authorization": f"Bearer {key}", "X-Auth-Type": "api_key"})
+            headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
+        del api_key
         for name in ("Content-Type", "Content-Length", "Transfer-Encoding", "Idempotency-Key"):
             headers.pop(name, None)
         headers.setdefault("User-Agent", USER_AGENT)
@@ -220,7 +220,7 @@ class CloudRSIClient:
         if virtual_user_id is not None:
             headers["X-Virtual-User-Id"] = virtual_user_id
         self._http = httpx.Client(
-            base_url=_cloud_base_url(_gateway_url, region=region),
+            base_url=base_url,
             headers=headers,
             timeout=timeout,
             transport=transport,
@@ -257,16 +257,30 @@ class CloudRSIClient:
                 headers=headers,
             )
         except httpx.HTTPError:
+            # Raise outside the handler so __context__ cannot expose the request.
+            response = None
+        if response is None:
             error = RSIError("CoSens RSI service could not be reached")
             error.code = "service_unavailable"
             raise error from None
-        if response.is_success:
-            return response.json()
         try:
-            detail = response.json().get("error") or {}
+            payload = response.json()
         except ValueError:
-            detail = {}
-        code = detail.get("code") or f"http_{response.status_code}"
+            invalid_json = True
+            payload = None
+        else:
+            invalid_json = False
+        if response.is_success:
+            if invalid_json:
+                # JSONDecodeError retains its source text, including echoed headers.
+                raise JSONDecodeError("CoSens RSI returned invalid JSON", "", 0)
+            return payload
+        detail = payload.get("error") if isinstance(payload, dict) else None
+        detail = redact_data(detail, self._http.headers.get("Authorization")) if isinstance(detail, dict) else {}
+        del payload
+        code = detail.get("code")
+        if not isinstance(code, str) or not code:
+            code = f"http_{response.status_code}"
         message = detail.get("message") or f"CoSens RSI returned HTTP {response.status_code}"
         if response.status_code == 422 and code == "invalid_request":
             error = ValueError(message)

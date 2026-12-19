@@ -1,0 +1,86 @@
+import asyncio
+import logging
+from contextlib import closing
+
+import httpx
+import pytest
+
+from cosens.memory import MemoryError, get_memory
+from cosens.rsi import RSIClient
+from cosens.rsi.cloud import CloudRSIClient
+from cosens.rsi.models import RSIError
+
+KEY = "synthetic-client-test"
+BASE = "https://memory.example/api/memory"
+
+
+@pytest.mark.parametrize("key", ["", "  ", KEY + "\ninjected", KEY + "\x00", "Bearer " + KEY, KEY + "😀"])
+def test_invalid_keys_stop_before_request(key, monkeypatch):
+    monkeypatch.setenv("COSENS_API_KEY", "unrelated")
+    async def no_send(*args, **kwargs):
+        pytest.fail("invalid key sent")
+    monkeypatch.setattr(httpx.AsyncClient, "send", no_send)
+    with pytest.raises(ValueError, match="COSENS_API_KEY"):
+        RSIClient(api_key=key, region="CN")
+    with pytest.raises(ValueError, match="COSENS_API_KEY"):
+        asyncio.run(get_memory(api_key=key, base_url=BASE))
+
+
+@pytest.mark.parametrize("status", [401, 403, 422])
+def test_redact_gateway_errors_and_send_clean_headers(monkeypatch, caplog, status):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("COSENS_API_KEY", f" {KEY}\r\n")
+    def reply(request):
+        assert request.headers["authorization"] == f"Bearer {KEY}"
+        assert request.headers["user-agent"].startswith("cosens-sdk-python/")
+        detail = {"message": f"denied {KEY}", "code": "invalid_request" if status == 422 else KEY,
+                  "issues": [{KEY: KEY}], "details": {KEY: KEY}}
+        return httpx.Response(status, json={"error": detail}, headers={"x-request-id": KEY})
+    async def send(self, request):
+        return reply(request)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    with closing(CloudRSIClient(region="US", transport=httpx.MockTransport(reply))) as client:
+        with pytest.raises(ValueError if status == 422 else RSIError) as rsi:
+            client.recipe_list()
+    with pytest.raises(MemoryError) as memory:
+        asyncio.run(get_memory())
+    for exc in (rsi.value, memory.value):
+        assert "[REDACTED]" in str(exc)
+        assert KEY not in repr((exc, vars(exc), exc.__context__, exc.__cause__, caplog.text))
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError])
+def test_transport_exception_is_detached(monkeypatch, error):
+    monkeypatch.setenv("COSENS_API_KEY", KEY)
+    def fail(request):
+        raise error(KEY, request=request)
+    async def send(self, request):
+        fail(request)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    with closing(CloudRSIClient(region="CN", transport=httpx.MockTransport(fail))) as client:
+        with pytest.raises(RSIError) as rsi:
+            client.recipe_list()
+    with pytest.raises(MemoryError) as memory:
+        asyncio.run(get_memory())
+    for exc in (rsi.value, memory.value):
+        assert exc.__context__ is None and exc.__cause__ is None
+        assert KEY not in repr((exc, vars(exc)))
+
+
+def test_missing_region_does_not_read_ambient_key(monkeypatch):
+    monkeypatch.delenv("COSENS_RSI_BASE_URL", raising=False)
+    monkeypatch.setenv("COSENS_API_KEY", KEY)
+    with pytest.raises(ValueError, match="region") as error:
+        RSIClient()
+    for frame in error.traceback:
+        assert KEY not in repr(frame.locals.get("key"))
+
+
+def test_malformed_response_does_not_expose_json_body():
+    def reply(request):
+        return httpx.Response(200, text=KEY)
+    with closing(CloudRSIClient(region="US", api_key=KEY, transport=httpx.MockTransport(reply))) as client:
+        with pytest.raises(ValueError) as error:
+            client.recipe_list()
+        assert KEY not in repr(vars(error.value))
+        assert error.value.__context__ is None

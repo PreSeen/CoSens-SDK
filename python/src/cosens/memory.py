@@ -1,12 +1,12 @@
 """Atomic asynchronous operations for the CoSens Memory service."""
 
 import asyncio
-import os
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, unquote
 
 import httpx
 
+from ._credentials import bearer_header, redact_data
 from ._user_agent import USER_AGENT
 
 _SERVICE_URL = "https://rsi.cosens.ai/api/memory"
@@ -334,25 +334,23 @@ async def _request(
     if (base_url is None) != (api_key is None):
         raise ValueError("base_url and api_key must be supplied together")
     service_url = default_url if base_url is None else _service_url(base_url)
-    api_key = os.getenv("COSENS_API_KEY") if api_key is None else api_key
-    if not isinstance(api_key, str) or not api_key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in api_key):
-        raise ValueError("Set COSENS_API_KEY to the bare CoSens API key")
+    headers = httpx.Headers({
+        "User-Agent": USER_AGENT,
+        "X-Auth-Type": "api_key",
+        "Authorization": bearer_header(api_key),
+    })
+    del api_key
+    if virtual_user_id is not None:
+        headers["X-Virtual-User-Id"] = virtual_user_id
+    if base_url is not None:
+        headers["X-CoSens-Auth-Type"] = "api_key"
 
     def redact(value):
-        return str(value).replace(api_key, "[REDACTED]")
-
-    def redact_data(value):
-        if isinstance(value, str):
-            return redact(value)
-        if isinstance(value, list):
-            return [redact_data(item) for item in value]
-        if isinstance(value, dict):
-            return {redact(key): redact_data(item) for key, item in value.items()}
-        return value
+        return redact_data(value, headers["Authorization"])
 
     try:
         async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT, "X-Auth-Type": "api_key", "Authorization": f"Bearer {api_key}", **({"X-Virtual-User-Id": virtual_user_id} if virtual_user_id is not None else {}), **({"X-CoSens-Auth-Type": "api_key"} if base_url is not None else {})},
+            headers=headers,
             follow_redirects=False,
             timeout=timeout,
         ) as client:
@@ -364,7 +362,9 @@ async def _request(
                 )
             response = await client.send(request)
     except httpx.HTTPError:
-        raise MemoryError("CoSens Memory request failed") from None
+        response = None
+    if response is None:
+        raise MemoryError("CoSens Memory request failed")
 
     status = response.status_code
     header = response.headers.get("x-request-id")
@@ -378,6 +378,10 @@ async def _request(
     try:
         payload = response.json()
     except ValueError:
+        invalid_json = True
+    else:
+        invalid_json = False
+    if invalid_json:
         message = (
             "CoSens Memory returned invalid JSON"
             if response.is_success
@@ -388,7 +392,7 @@ async def _request(
         ) from None
 
     if not response.is_success:
-        payload = payload if isinstance(payload, dict) else {}
+        payload = redact(payload) if isinstance(payload, dict) else {}
         error = payload.get("error")
         error = error if isinstance(error, dict) else {}
         detail = payload.get("detail")
@@ -398,17 +402,17 @@ async def _request(
             or structured.get("message")
             or detail
             or payload.get("message")
-            or response.reason_phrase
+            or redact(response.reason_phrase)
         )
         code = error.get("code", structured.get("code", payload.get("error_code")))
         details = error.get("details", structured.get("details"))
         if details is None and isinstance(detail, list):
             details = {"errors": detail}
         raise MemoryError(
-            redact(message),
+            str(message),
             status=status,
-            code=redact(code) if code is not None else None,
+            code=str(code) if code is not None else None,
             request_id=request_id,
-            details=redact_data(details),
+            details=details,
         )
     return payload
