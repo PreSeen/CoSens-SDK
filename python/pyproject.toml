@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cosens"
-version = "0.11.10"
+version = "0.11.11"
 description = "CoSens Python SDK for cloud and local RSI and reusable Recipes"
 readme = "README.md"
 license = "Apache-2.0"
