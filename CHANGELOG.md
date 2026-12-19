@@ -4,6 +4,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 
 ## Python 0.12.0 and TypeScript 0.11.0
 
+- Python RSI preserves adjacent analysis fields when a model embeds a tool parameter marker between two complete JSON values. The full analysis schema still applies. Excessive JSON nesting requests a corrected response.
+
 - Increase the shared profile, Memory and Recipe retrieval budget from 200 ms to 600 ms. Requests continue as soon as retrieval finishes.
 
 - Agent recall feedback reports an unconfirmed result on Memory service errors so the model can continue the task. Direct feedback API calls still raise errors. Clarify the distinction between saving preferences and learning a Recipe, and preserve the requested format when using a Recipe.
