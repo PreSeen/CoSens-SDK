@@ -11,6 +11,9 @@ Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned s
 
 - Publish the SDK on npm as `cosens`. Harden cloud credential handling and redact sensitive diagnostics.
 
+- TypeScript adds the `cosens/web` entry point for browsers and edge runtimes such as Cloudflare Workers. It uses only `fetch` and provides Memory, Virtual User management and a cloud `CloudClient` that takes material content instead of file paths. Node `uploadFile` and `documentUpload` also accept a `Blob` as `file`.
+- Python and TypeScript accept the OAuth access token of a signed-in CoSens user in place of an API key: `access_token` / `accessToken` on Memory calls and on the cloud RSI client. Tokens are never read from the environment.
+- Python and TypeScript add Virtual User management with an access token: create, list and get Virtual Users in the CoSens account service.
 - Python and TypeScript return a redacted `invalid_tool_arguments` result when a batch of automatic Memory lookups or recall feedback calls fails schema validation. Valid siblings receive `batch_not_executed`. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Mixed batches still raise before any dispatch.
 
 ## Python 0.12.0 and TypeScript 0.11.0

@@ -2,7 +2,7 @@
 
 Learning runs on the CoSens service with CoSens models. The SDK uploads files
 listed in `evidence` and the optional `recipe_reference`. Authentication uses
-`COSENS_API_KEY`, as the Memory functions do.
+`COSENS_API_KEY`, as the Memory functions do, or an explicit OAuth `access_token`.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from .._credentials import INVALID_JSON, bearer_header, redact_data, safe_response_json
 from .._user_agent import USER_AGENT
+from ..memory import _bare_access_token
 from .models import (
     TASK_INPUT_FILENAME,
     ClarificationMode,
@@ -209,13 +210,19 @@ class CloudRSIClient:
     """Cloud mode of RSIClient, backed by the CoSens service."""
 
     def __init__(
-        self, *, api_key=None, region: Region | None = None, timeout=60.0, transport=None,
+        self, *, api_key=None, access_token=None, region: Region | None = None, timeout=60.0, transport=None,
         virtual_user_id=None, _shared_headers=None, _gateway_url=None,
     ):
+        if api_key is not None and access_token is not None:
+            raise ValueError("give api_key or access_token, not both")
         base_url = _cloud_base_url(_gateway_url, region=region)
         headers = httpx.Headers(_shared_headers, encoding="iso-8859-1")
         if not headers:
-            headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
+            if access_token is not None:
+                # An OAuth access token is always explicit: it never falls back to the environment.
+                headers.update({"Authorization": f"Bearer {_bare_access_token(access_token)}", "X-Auth-Type": "mcp_access_token"})
+            else:
+                headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
         elif headers.get("X-Auth-Type") == "api_key" and headers.get("Authorization", "").lower().split(" ", 1)[0] == "bearer":
             headers["Authorization"] = bearer_header(headers["Authorization"][7:])
         for name in ("Content-Type", "Content-Length", "Transfer-Encoding", "Idempotency-Key"):

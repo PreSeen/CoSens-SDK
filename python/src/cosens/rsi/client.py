@@ -98,7 +98,9 @@ _ARCHIVED = TypeAdapter(StrictBool)
 class RSIClient:
     """RSI atoms in cloud mode (default) or local mode.
 
-    `RSIClient(region="CN")` selects the CN gateway and uses `COSENS_API_KEY`.
+    `RSIClient(region="CN")` selects the CN gateway and uses `COSENS_API_KEY`;
+    `RSIClient(access_token=...)` authenticates the cloud client with a CoSens
+    OAuth access token instead.
     `RSIClient(data_dir=..., model_id=..., api_key=..., base_url=...)` runs
     the local Worker with your own model. Set `region` to select the gateway
     for local Recipe uploads and downloads. Local Recipe reads include a
@@ -108,6 +110,7 @@ class RSIClient:
     def __new__(
         cls, *, mode=None, data_dir=None, config=None, model_id=None,
         api_key=None, base_url=None, virtual_user_id=None, region: Region | None = None,
+        access_token=None,
     ):
         if mode is None:
             mode = "local" if any(value is not None for value in (data_dir, config, model_id)) else "cloud"
@@ -118,9 +121,13 @@ class RSIClient:
                 raise ValueError("select a cloud gateway with region instead of base_url")
             from .cloud import CloudRSIClient
 
-            return CloudRSIClient(api_key=api_key, region=region, virtual_user_id=virtual_user_id)
+            return CloudRSIClient(
+                api_key=api_key, access_token=access_token, region=region, virtual_user_id=virtual_user_id,
+            )
         if mode != "local":
             raise ValueError("mode must be 'cloud' or 'local'")
+        if access_token is not None:
+            raise ValueError("access_token is for mode='cloud'")
         if virtual_user_id is not None:
             raise ValueError("virtual_user_id is for mode='cloud'")
         if data_dir is None:
@@ -132,6 +139,7 @@ class RSIClient:
     def __init__(
         self, *, mode=None, data_dir, config: dict | None = None, model_id=None,
         api_key=None, base_url=None, virtual_user_id=None, region: Region | None = None,
+        access_token=None,
     ):
         settings = LocalOptions.model_validate(config if config is not None else {})
         region_gateway = _region_gateway(region)
