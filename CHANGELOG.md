@@ -18,8 +18,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 - Learning tool descriptions instruct the Agent to report the returned execution status accurately, distinguish queue acceptance, running, completion and publication, avoid promising proactive notifications or automatic tracking, and query status when needed for the current task or when asked. Later use remains the Agent's decision. These instructions do not guarantee model behavior.
 
 - Identify Memory requests with the same versioned User-Agent as RSI. Document runtime checks, package names, key setup and regional cloud paths.
-- Validate service API keys consistently and redact credentials in cloud errors for Python and TypeScript. See SECURITY.md for error-reporting configuration.
-
+- **Breaking** Python and TypeScript trim surrounding spaces, tabs and line endings from CoSens keys. Embedded whitespace, non-ASCII characters and explicit empty keys are rejected. Python cloud RSI no longer falls back to the environment for empty strings. Omit the option to use the environment. Cloud errors redact keys. See SECURITY.md for error-reporting configuration.
 
 ## Python 0.11.6 and TypeScript 0.10.8
 

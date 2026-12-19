@@ -1,6 +1,7 @@
 """Transparent entry point for wrapping an OpenAI-compatible client."""
 
 import os
+from ._credentials import optional_key
 import inspect
 import asyncio
 import hashlib
@@ -319,7 +320,7 @@ class Scope:
         if turn.continuation:
             request = args[0] if args and isinstance(args[0], dict) else kwargs
             items = request.get("messages", request.get("input"))
-            key = os.environ.get("COSENS_API_KEY", "")
+            key = optional_key()
             identity = self._context_scope(key).identity if key else None
             ids = _request_ids(request)
             entry = self._context_store.get_entry(identity, ids) if identity else None
@@ -346,8 +347,8 @@ class Scope:
             return (((request, *args[1:]), kwargs, (context, expires)) if args and isinstance(args[0], dict) else (args, request, (context, expires)))
         if not turn.text or not (self.memory or self.recipes):
             return args, kwargs, None
-        key = os.environ.get("COSENS_API_KEY", "")
-        if not key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key):
+        key = optional_key()
+        if not key:
             self.last_diagnostic = "CoSens context unavailable: set COSENS_API_KEY to a valid key"
             return args, kwargs, None
         generation = self._context_store.generation()
@@ -413,7 +414,7 @@ class Scope:
 
     def execute(self, create, args, kwargs, turn):
         async def prepare_call():
-            key = os.environ.get("COSENS_API_KEY", "")
+            key = optional_key()
             identity = self._context_scope(key).identity if key else None
             generation = self._context_store.generation()
             recipe_generation = self._recipe_store.generation()
@@ -433,7 +434,7 @@ class Scope:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             automatic = {d['name'] for d in defs}
             automatic.discard('cosens_memory_delete')
-            if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
+            if (defs and key
                     and request.get("stream")
                     and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):
                 from .stream import AsyncStream, Stream
@@ -485,7 +486,7 @@ class Scope:
                 else:
                     response = Stream(native(registered), registered, native, handle, automatic, validate, remember_stream, register_stream_handoff)
                 return response, call_args, call_kwargs, identity, generation, context_text
-            if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
+            if defs and key and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request
                 registered = register_tools(request, defs, chat)
                 learning_available = self.learning and request.get("tool_choice") in (None, "auto") and any(d["name"] == "cosens_execution_create" for d in defs)

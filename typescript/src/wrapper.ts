@@ -1,3 +1,4 @@
+import { apiKey } from './credentials.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { remind } from './reminder.js';
 import { parseTurn, type Turn } from './turn-boundary.js';
@@ -189,8 +190,9 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (request.previous_response_id) scope.lastDiagnostic = 'CoSens sources disabled; model provider history may retain earlier context and cannot be retracted';
         return create(...args);
       }
-      const key = process.env.COSENS_API_KEY;
-      if (!key || /[\s\x00-\x1f\x7f]/.test(key)) {
+      let key: string;
+      try { key = apiKey(process.env.COSENS_API_KEY); }
+      catch {
         scope.lastDiagnostic = 'CoSens context unavailable: set COSENS_API_KEY to a valid key';
         if (request.previous_response_id) scope.lastDiagnostic += '; model provider history may retain earlier context and cannot be retracted';
         return observeNative(create(...args), !!request.stream);

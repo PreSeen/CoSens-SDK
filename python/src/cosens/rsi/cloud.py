@@ -12,7 +12,7 @@ import os
 import re
 from contextlib import closing
 from datetime import timezone
-from json import JSONDecodeError, dumps
+from json import dumps
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlsplit
@@ -21,7 +21,7 @@ from urllib.request import url2pathname
 import httpx
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
-from .._credentials import bearer_header, redact_data
+from .._credentials import INVALID_JSON, bearer_header, redact_data, safe_response_json
 from .._user_agent import USER_AGENT
 from .models import (
     TASK_INPUT_FILENAME,
@@ -201,6 +201,10 @@ def _local_upload_destination(shared_headers, base_url):
     }
 
 
+class _InvalidCloudResponse(ValueError):
+    pass
+
+
 class CloudRSIClient:
     """Cloud mode of RSIClient, backed by the CoSens service."""
 
@@ -212,6 +216,8 @@ class CloudRSIClient:
         headers = httpx.Headers(_shared_headers, encoding="iso-8859-1")
         if not headers:
             headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
+        elif headers.get("Authorization", "")[:7].lower() == "bearer ":
+            headers["Authorization"] = bearer_header(headers["Authorization"][7:])
         del api_key
         for name in ("Content-Type", "Content-Length", "Transfer-Encoding", "Idempotency-Key"):
             headers.pop(name, None)
@@ -263,17 +269,10 @@ class CloudRSIClient:
             error = RSIError("CoSens RSI service could not be reached")
             error.code = "service_unavailable"
             raise error from None
-        try:
-            payload = response.json()
-        except ValueError:
-            invalid_json = True
-            payload = None
-        else:
-            invalid_json = False
+        payload = safe_response_json(response)
         if response.is_success:
-            if invalid_json:
-                # JSONDecodeError retains its source text, including echoed headers.
-                raise JSONDecodeError("CoSens RSI returned invalid JSON", "", 0)
+            if payload is INVALID_JSON:
+                raise _InvalidCloudResponse("CoSens RSI returned invalid JSON")
             return payload
         detail = payload.get("error") if isinstance(payload, dict) else None
         detail = redact_data(detail, self._http.headers.get("Authorization")) if isinstance(detail, dict) else {}
@@ -411,7 +410,7 @@ class CloudRSIClient:
         path = f"/recipes/{_segment(recipe_id)}/versions/{_segment(recipe_version_id)}/download-url"
         try:
             receipt = self._request("POST", path)
-        except (JSONDecodeError, UnicodeDecodeError):
+        except _InvalidCloudResponse:
             receipt = None
         signed = receipt.get("url") if isinstance(receipt, dict) else None
         url = None

@@ -6,7 +6,7 @@ from urllib.parse import quote, urlencode, urlsplit, unquote
 
 import httpx
 
-from ._credentials import bearer_header, redact_data
+from ._credentials import INVALID_JSON, bearer_header, redact_data, safe_response_json
 from ._user_agent import USER_AGENT
 
 _SERVICE_URL = "https://rsi.cosens.ai/api/memory"
@@ -375,13 +375,8 @@ async def _request(
             status=status,
             request_id=request_id,
         )
-    try:
-        payload = response.json()
-    except ValueError:
-        invalid_json = True
-    else:
-        invalid_json = False
-    if invalid_json:
+    payload = safe_response_json(response)
+    if payload is INVALID_JSON:
         message = (
             "CoSens Memory returned invalid JSON"
             if response.is_success

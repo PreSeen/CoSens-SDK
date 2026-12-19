@@ -69,11 +69,14 @@ def test_transport_exception_is_detached(monkeypatch, error):
 
 def test_missing_region_does_not_read_ambient_key(monkeypatch):
     monkeypatch.delenv("COSENS_RSI_BASE_URL", raising=False)
-    monkeypatch.setenv("COSENS_API_KEY", KEY)
-    with pytest.raises(ValueError, match="region") as error:
+    import os
+    original = os.getenv
+    def guard(name, *args):
+        assert name != "COSENS_API_KEY"
+        return original(name, *args)
+    monkeypatch.setattr(os, "getenv", guard)
+    with pytest.raises(ValueError, match="region"):
         RSIClient()
-    for frame in error.traceback:
-        assert KEY not in repr(frame.locals.get("key"))
 
 
 def test_malformed_response_does_not_expose_json_body():
@@ -84,3 +87,14 @@ def test_malformed_response_does_not_expose_json_body():
             client.recipe_list()
         assert KEY not in repr(vars(error.value))
         assert error.value.__context__ is None
+
+
+def test_shared_bearer_validated_before_use():
+    with pytest.raises(ValueError, match="COSENS_API_KEY"):
+        CloudRSIClient(region="CN", _shared_headers={"Authorization": "Bearer a b"})
+    def reply(request):
+        assert request.headers["Authorization"] == "Bearer " + KEY
+        return httpx.Response(200, json={})
+    with closing(CloudRSIClient(region="US", _shared_headers={"Authorization": "bearer   " + KEY},
+                                transport=httpx.MockTransport(reply))) as client:
+        client.recipe_list()

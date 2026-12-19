@@ -1,3 +1,4 @@
+import { CloudClient } from '../src/rsi/cloud.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inspect } from 'node:util';
@@ -42,3 +43,28 @@ for (const status of [401, 403, 422, 'timeout', 'connection']) {
     }
   });
 }
+
+test('environment and shared bearer headers use the same key checks', async t => {
+  const old = process.env.COSENS_API_KEY;
+  t.after(() => {
+    if (old === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = old;
+  });
+  const seen: Headers[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    seen.push(new Headers(options.headers));
+    return Response.json({error:{message:'denied'}}, {status:401});
+  });
+  process.env.COSENS_API_KEY = 'Bearer ' + key;
+  assert.throws(() => new CloudClient({region:'US'}), /COSENS_API_KEY/);
+  await assert.rejects(getMemory(), /COSENS_API_KEY/);
+  process.env.COSENS_API_KEY = ' ' + key + '\r\n';
+  assert.throws(() => new CloudClient({region:'US', api_key:''}), /COSENS_API_KEY/);
+  assert.throws(() => new CloudClient({region:'CN'}, new Headers({Authorization:'Bearer a b'})), /COSENS_API_KEY/);
+  assert.equal(seen.length, 0);
+  await assert.rejects(new CloudClient({region:'US'}).recipe_list(), /denied/);
+  await assert.rejects(getMemory(), /denied/);
+  await assert.rejects(new CloudClient({region:'CN'}, new Headers({Authorization:'Bearer   '+key})).recipe_list(), /denied/);
+  assert.equal(seen.length, 3);
+  for (const h of seen) assert.equal(h.get('authorization'), 'Bearer ' + key);
+});

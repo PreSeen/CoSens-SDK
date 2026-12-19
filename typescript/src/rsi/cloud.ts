@@ -250,6 +250,10 @@ export class CloudClient {
       const key = apiKey(options.api_key ?? process.env.COSENS_API_KEY);
       this.#headers.set('Authorization', `Bearer ${key}`);
       this.#headers.set('X-Auth-Type', 'api_key');
+    } else {
+      const auth = this.#headers.get('Authorization');
+      if (auth && /^Bearer(?: |$)/i.test(auth))
+        this.#headers.set('Authorization', 'Bearer ' + apiKey(auth.slice(7)));
     }
     for (const name of ['Content-Type', 'Content-Length', 'Transfer-Encoding', 'Idempotency-Key'])
       this.#headers.delete(name);

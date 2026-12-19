@@ -1,3 +1,4 @@
+import { apiKey } from './credentials.js';
 export type ToolReceipt = {call_id: string; output?: string; result?: unknown};
 export class ToolBatchError extends Error {
   constructor(readonly completed: ToolReceipt[], readonly unknownCallId: string | undefined, cause: unknown) {
@@ -145,8 +146,7 @@ async function resolveDocument(resolver: (ref: string) => string | undefined | P
 }
 export async function dispatch(name: string, args: any, scope: {checkRecipeAccess?: () => void; revokeRecipeAccess?: () => void; region: string; virtualUserId?: string; memory: boolean; recipes: boolean; learning?: boolean; resolveDocument?: (ref:string) => string | undefined | Promise<string | undefined>; fileBaseUrl?: string; readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; readRecipeExpires?: number}, boundKey?: string, signal?: AbortSignal, responseId?: string, callId?: string): Promise<any> {
   const {regionBaseUrl} = await import('./rsi/cloud.js');
-  const key = boundKey ?? process.env.COSENS_API_KEY;
-  if (!key || /[\s\x00-\x1f\x7f]/.test(key)) throw new Error('Set COSENS_API_KEY to the bare CoSens API key');
+  const key = apiKey(boundKey ?? process.env.COSENS_API_KEY);
   if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
   const common = {baseUrl:regionBaseUrl.parse(scope.region) + '/api/memory', apiKey:key, virtualUserId:scope.virtualUserId, signal};
   if (name.startsWith('cosens_execution_') && scope.learning) {
