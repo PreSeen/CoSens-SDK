@@ -89,8 +89,7 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
       current = {...current, messages:[...current.messages, assistant, ...parsed.map((x: any[], i: number) => ({role:'tool', tool_call_id:x[0], content:results[i]}))]};
     } else {
       const prior = typeof current.input === 'string' ? [{role:'user',content:current.input}] : (current.input ?? []);
-      const continuation = output.filter((x: any) => x.type !== 'message');
-      current = {...current, input:[...prior, ...continuation, ...parsed.map((x: any[], i: number) => ({type:'function_call_output', call_id:x[0], output:results[i]}))]};
+      current = {...current, input:[...prior, ...output, ...parsed.map((x: any[], i: number) => ({type:'function_call_output', call_id:x[0], output:results[i]}))]};
     }
   }
   throw new Error('unreachable');

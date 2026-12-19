@@ -232,15 +232,3 @@ test('hidden drafts are not replayed as delivered', async () => {
     assert.equal(draft.content, 'Hidden report');
   });
 });
-
-test('Responses preserves reasoning and calls without hidden draft', async () => {
-  const first = {status:'completed', output:[{type:'reasoning',id:'r'},
-    {type:'message',role:'assistant',content:'Draft'}, ...reply(['a','cosens_recall_feedback']).output]};
-  const seen: any[] = [];
-  await drive({input:'report'}, async req => {
-    seen.push(req);
-    return seen.length === 1 ? first : reply();
-  }, async () => ({}), new Set(['cosens_recall_feedback']));
-  assert.deepEqual(seen[1].input.slice(1).map((x:any) => x.type), ['reasoning','function_call','function_call_output']);
-  assert.equal(first.output.length, 3);
-});

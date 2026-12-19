@@ -142,8 +142,7 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
             prior = current.get('input', [])
             if isinstance(prior, str):
                 prior = [{'role': 'user', 'content': prior}]
-            continuation = [_plain(x) for x in output if _get(x, 'type') != 'message']
-            current = {**current, 'input': [*prior, *continuation, *[{'type': 'function_call_output', 'call_id': id, 'output': result} for (id, _, _), result in zip(parsed, results)]]}
+            current = {**current, 'input': [*prior, *[_plain(x) for x in output], *[{'type': 'function_call_output', 'call_id': id, 'output': result} for (id, _, _), result in zip(parsed, results)]]}
     raise AssertionError('unreachable')
 
 

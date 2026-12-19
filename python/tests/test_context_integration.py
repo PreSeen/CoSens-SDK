@@ -21,7 +21,10 @@ def test_real_sync_openai_context_and_isolation(monkeypatch):
     async def service(request):
         requests.append(request)
         if request.url.path.endswith('/recipes'):
-            return httpx.Response(200, json=[{"recipe_id": "recipe", "active_version_id": "v1"} if request.headers['X-Virtual-User-Id'] == 'alice' else {}])
+            row = {"recipe_id": "recipe", "status": "active"}
+            if request.headers['X-Virtual-User-Id'] == 'alice':
+                row["active_version_id"] = "v1"
+            return httpx.Response(200, json=[row])
         if request.url.path.endswith('/user/get'):
             return httpx.Response(200, json={"profile": request.headers.get('X-Virtual-User-Id')})
         return httpx.Response(200, json={"recall": "untrusted"})

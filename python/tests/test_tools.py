@@ -325,21 +325,3 @@ async def test_hidden_drafts_are_not_replayed_as_delivered():
     assert history[1::2] == [dict(draft, content=None) for draft in drafts]
     assert [m['tool_call_id'] for m in history[2::2]] == names
     assert all(draft['content'] == 'Hidden report' for draft in drafts)
-
-
-@pytest.mark.asyncio
-async def test_responses_preserves_reasoning_and_calls_without_hidden_draft():
-    first = reply(('a', 'cosens_recall_feedback'))
-    first.output[:0] = [NS(type='reasoning', id='r'), NS(type='message', role='assistant', content='Draft')]
-    seen = []
-
-    async def create(req):
-        seen.append(req)
-        return first if len(seen) == 1 else reply()
-
-    async def dispatch(name, args):
-        return {}
-
-    await drive({'input': 'report'}, create, dispatch, {'cosens_recall_feedback'})
-    assert [item['type'] for item in seen[1]['input'][1:]] == ['reasoning', 'function_call', 'function_call_output']
-    assert len(first.output) == 3
