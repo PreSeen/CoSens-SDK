@@ -297,3 +297,31 @@ async def test_mixed_handoff_rejects_id_already_executed():
         await drive({'input':'hello'}, create, dispatch, {'cosens_recipe_get'})
     assert caught.value.completed[0]['call_id'] == 'same'
     assert str(caught.value.__cause__) == 'duplicate tool call ID across turns'
+
+
+@pytest.mark.asyncio
+async def test_hidden_drafts_are_not_replayed_as_delivered():
+    names = ['cosens_recipe_get', 'cosens_recall_feedback']
+    drafts = [
+        dict(role='assistant', content='Hidden report', tool_calls=[
+            dict(id=name, type='function', function=dict(name=name, arguments='{}'))
+        ]) for name in names
+    ]
+    final = NS(choices=[NS(message=dict(role='assistant', content='Final report'), finish_reason='stop')])
+    seen = []
+
+    async def create(req):
+        seen.append(req)
+        if len(seen) <= len(drafts):
+            return NS(choices=[NS(message=drafts[len(seen)-1], finish_reason='tool_calls')])
+        return final
+
+    async def dispatch(name, args):
+        return {'version': 1}
+
+    request = {'messages': [{'role': 'user', 'content': 'Report'}]}
+    assert await drive(request, create, dispatch, set(names)) is final
+    history = seen[-1]['messages']
+    assert history[1::2] == [dict(draft, content=None) for draft in drafts]
+    assert [m['tool_call_id'] for m in history[2::2]] == names
+    assert all(draft['content'] == 'Hidden report' for draft in drafts)

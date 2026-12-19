@@ -212,3 +212,23 @@ test('mixed handoff rejects an ID already executed', async () => {
    assert.equal(e.completed[0].call_id,'same'); assert.equal(e.cause.message,'duplicate tool call ID across turns'); return true;
  });
 });
+
+test('hidden drafts are not replayed as delivered', async () => {
+  const names = ['cosens_recipe_get', 'cosens_recall_feedback'];
+  const drafts = names.map(name => ({role:'assistant', content:'Hidden report',
+    tool_calls:[{id:name, type:'function', function:{name, arguments:'{}'}}]}));
+  const final = {choices:[{message:{role:'assistant',content:'Final report'},finish_reason:'stop'}]};
+  const seen: any[] = [];
+  const result = await drive({messages:[{role:'user',content:'Report'}]}, async req => {
+    seen.push(req);
+    return seen.length <= drafts.length
+      ? {choices:[{message:drafts[seen.length-1],finish_reason:'tool_calls'}]} : final;
+  }, async () => ({version:1}), new Set(names));
+  assert.equal(result, final);
+  const history = seen.at(-1).messages;
+  drafts.forEach((draft, i) => {
+    assert.deepEqual(history[2*i+1], {...draft,content:null});
+    assert.equal(history[2*i+2].tool_call_id, names[i]);
+    assert.equal(draft.content, 'Hidden report');
+  });
+});
