@@ -148,3 +148,18 @@ test('8.89 MiB in a 28 MiB batch, append after reopening and one-byte overflow',
     config: { max_input_file_bytes: 20 * MiB },
   }));
 });
+
+
+test('preflight and streamed snapshots retain JSON contracts and episode IDs', async t => {
+  const { client, path, context_path } = fixture(t);
+  writeFileSync(path, ' '.repeat(5 * MiB) + '{}');
+  const file = { path, role: 'artifact' as const, verify_json_as: 'out.json' };
+  const evidence = { context_path, episode_uuids: ['ep-a'], files: [file] };
+  const report = client.preflight_materials(evidence);
+  assert.equal(report.attachment_bytes, 5 * MiB + 2);
+  assert.deepEqual(report.issues, []);
+  assert.throws(() => client.preflight_materials({ ...evidence, files: [file, file] }), /duplicate verify_json_as/);
+  await client.execution_create({ evidence, idempotency_key: 'stream' });
+  writeFileSync(path, 'invalid');
+  await assert.rejects(client.execution_create({ evidence, idempotency_key: 'invalid' }), /valid UTF-8 JSON/);
+});

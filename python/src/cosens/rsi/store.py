@@ -40,6 +40,25 @@ from .store_schema import (
 from .task import backfill_task_recipes, freeze_task_package, is_approved
 
 
+def feedback_for_active_version(execution, recipe):
+    result = execution.get("result") or {}
+    version = execution.get("recipe_version_id")
+    return bool(
+        result.get("published") and result.get("feedback_pending")
+        and version and version == recipe.get("active_version_id")
+        and not recipe.get("archived_at")
+        and execution.get("pending_feedback") == [execution["input_revision"], version]
+        and execution.get("feedback_batch")
+    )
+
+
+def check_learning_incumbent(store, conn, execution, recipe_id):
+    expected = execution.get("publication_base_version_id", execution.get("base_recipe_version_id"))
+    recipe = store.get_in(conn, recipe_id_for(conn, recipe_id), "recipe")
+    if recipe["archived_at"] or recipe["active_version_id"] != version_id_for(conn, expected):
+        raise Conflict("Recipe changed during paired replay")
+
+
 def uid(prefix):
     return prefix + "_" + uuid.uuid4().hex
 
@@ -547,6 +566,8 @@ class Store:
         recipe_id,
         base_id,
         operation_key,
+        learning_plan=None,
+        version_id=None,
     ):
         with self.transaction() as conn:
             execution = self.guard(conn, execution_id, owner, fence, revision)
@@ -576,6 +597,7 @@ class Store:
                 {**recipe, "name": name},
                 {**content, "name": name},
                 operation_key=operation_key,
+                version_id=version_id,
                 provenance=provenance,
             )
             execution.update(
@@ -583,6 +605,8 @@ class Store:
                 recipe_id=recipe["id"],
                 recipe_version_id=version["id"],
             )
+            if learning_plan is not None:
+                execution.setdefault("learning_plans", {})[version["id"]] = learning_plan
             self.save(conn, execution)
             return version
 
@@ -595,7 +619,7 @@ class Store:
 
     def complete(
         self, execution_id, owner, fence, state, *,
-        on_published=None, freeze_task_artifact=False, publish_generated_recipe=False,
+        on_published=None, freeze_task_artifact=False, include_score=False,
     ):
         with self.transaction() as conn:
             execution = self.guard(
@@ -609,14 +633,15 @@ class Store:
                 "provisional": provisional,
                 "published": False,
             }
-            generated = (
-                publish_generated_recipe
-                and not execution.get("test_request")
-                and execution["policy"].get("clarification_mode") != "unattended"
-            )
-            if generated:
-                result["score"] = state["test"]["score"]
-            if generated or (state["test"]["status"] == "passed" and not provisional):
+            publish = state["test"]["status"] == "passed" and not provisional
+            if not execution.get("test_request"):
+                if include_score and execution["policy"].get("clarification_mode") != "unattended":
+                    result["score"] = state["test"]["score"]
+                result["learning_decision"] = state.get("learning_decision", "keep")
+                publish = publish and result["learning_decision"] == "promote"
+                if publish:
+                    check_learning_incumbent(self, conn, execution, recipe_id)
+            if publish:
                 result["published"] = self.publish_recipe_version(conn, recipe_id, version_id)
                 if result["published"] and on_published is not None:
                     on_published(conn)
@@ -631,8 +656,29 @@ class Store:
             )
             if freeze_task_artifact and is_approved(execution):
                 freeze_task_package(self, conn, execution)
-            execution.pop("recovery_config", None)
+            if state.get("learning_events") and state.get("learning_decision") == "promote":
+                if not result["published"]:
+                    raise Conflict("Recipe changed before feedback publication")
+                # Persist the publication receipt in the same transaction as activation.
+                # Network delivery happens outside the SQLite transaction under the same lease.
+                result["feedback_pending"] = True
+                execution.update(status="running", stage="evaluate", progress_percent=99,
+                                 pending_feedback=[state["input_revision"], state["version_id"]],
+                                 feedback_batch=state["learning_events"])
+            else:
+                execution.pop("recovery_config", None)
             return self.save(conn, execution)
+
+    def finish_feedback(self, execution_id, owner, fence, revision, marker):
+        with self.transaction() as conn:
+            execution = self.guard(conn, execution_id, owner, fence, revision)
+            if execution.pop("pending_feedback", None) != marker:
+                raise Conflict("Experience feedback publication changed")
+            execution.pop("feedback_batch")
+            execution["result"].pop("feedback_pending")
+            execution.pop("recovery_config", None)
+            execution.update(status="completed", stage="done", progress_percent=100)
+            self.save(conn, execution)
 
     def publish_recipe_version(self, conn, recipe_id, version_id):
         recipe = self.get_in(conn, recipe_id, "recipe")

@@ -1,3 +1,4 @@
+import { MemoryError } from '../memory.js';
 import { RSIError } from './models.js';
 
 export class ModelToolLimitError extends RSIError {
@@ -28,6 +29,8 @@ export function failureDetails(error: unknown, stage: string) {
       ? error.status
       : undefined;
   const info = { stage, type: error instanceof Error ? error.name : 'Error' };
+  if (error instanceof MemoryError)
+    return { ...info, code: status === 409 ? 'memory_conflict' : 'memory_request_failed' };
   if (typeof status !== 'number')
     return {
       ...info,

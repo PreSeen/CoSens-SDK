@@ -1,4 +1,7 @@
 import { compactAnalysis } from './execution-data.js';
+import {
+  environmentConstraints, objectiveGain, improves, parseProposal, recallExperiences, renderProposal, planRemovals, sendEvents, experienceEvents, type LearningDraft,
+} from './experience.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
 import Database from 'better-sqlite3';
@@ -9,6 +12,7 @@ import type { RSIClient } from './client.js';
 import {
   atomic_json,
   authorizedTestFiles,
+  jsonChecks,
   currentFiles,
   digest,
   inside,
@@ -17,7 +21,7 @@ import {
   workspace_files,
 } from './materials.js';
 import { replayUserRequest } from './replay-context.js';
-import { failureDetails, ModelStatusError, ModelToolLimitError } from './model-error.js';
+import { failureDetails, ModelStatusError } from './model-error.js';
 import { LearningLiterals, rubricRuleText } from './portability.js';
 import { uid } from './store.js';
 import { stageProgress } from './progress.js';
@@ -32,7 +36,6 @@ import {
   AnalysisSchema,
   FeedbackExtractionSchema,
   AssessmentSchema,
-  RecipeSchema,
   TASK_INPUT_FILENAME,
   parseStoredRubrics,
   RSIError,
@@ -48,6 +51,15 @@ import {
   type Version,
 } from './models.js';
 
+function trialId(versionId: string, omitted: number[]) {
+  return 'version_' + digest(Buffer.from(`ablation:${versionId}:${omitted.join(',')}`)).slice(0, 32);
+}
+
+interface Trial {
+  original: Version<RecipeContent>;
+  omitted: number[];
+}
+
 interface Candidate {
   recipe_id: string;
   version_id: string;
@@ -60,6 +72,8 @@ const State = Annotation.Root({
   rubric: Annotation<string>(),
   candidate: Annotation<Candidate | null>(),
   test: Annotation<TestResult | null>(),
+  experience_events: Annotation<ReturnType<typeof experienceEvents>>(),
+  promote: Annotation<boolean>(),
 });
 type State = typeof State.State;
 
@@ -343,15 +357,16 @@ export class Engine {
       };
     }
     const key = `recipe:${this.id}:${state.revision}:${round}`;
-    const baseId =
-      state.candidate?.version_id ?? execution.base_recipe_version_id;
+    const source_ref = `${this.id}:${state.revision}:${round}`;
+    const saved = execution.learning_draft?.source_ref === source_ref ? execution.learning_draft : undefined;
+    const baseId = state.candidate?.version_id ?? execution.base_recipe_version_id ?? execution.publication_base_version_id;
     const base = baseId
       ? this.store.version_by_id<RecipeContent>(baseId, 'recipe')
       : undefined;
     const resources = base ? this.recipeResources(base) : new Map<string, Uint8Array>();
-    const cached = this.store.operation<RecipeContent>(key);
+    const cached = saved?.proposal.no_action ? base : this.store.operation<RecipeContent>(key);
     if (cached) {
-      if (resources.size) stageRecipePackageFiles(this.recipeVersionDirectory(cached), resources);
+      if (resources.size && cached !== base) stageRecipePackageFiles(this.recipeVersionDirectory(cached), resources);
       return {
         candidate: {
           recipe_id: cached.object_id,
@@ -381,19 +396,35 @@ export class Engine {
       ...(resources.size ? { base_recipe_resources: describeRecipeResources(resources) } : {}),
     };
     const reuseRecipe = () => !!this.availableRecipe(this.guard(state.revision));
+    const recalled = await recallExperiences(execution,
+      state.analysis!.rubrics.criteria.map(({ description }) => description).join('\n'));
+    const environment_constraints = environmentConstraints(files, resources.size > 0);
+    context.experience_learning = {
+      recalled, has_incumbent: !!execution.publication_base_version_id, can_run_scripts: true, environment_constraints,
+    };
+    let draft: LearningDraft;
     let content: RecipeContent;
     for (let attempt = 0; ; attempt++) {
-      content = RecipeSchema.parse(
-        await this.runtime.generate(
-          context,
-          files,
-          join(this.directory(state.revision), `generate-${round}.json`),
-          reuseRecipe,
-        ),
+      const generated = await this.runtime.generate(
+        context,
+        files,
+        join(this.directory(state.revision), `generate-${round}.json`),
+        reuseRecipe,
       );
+      const proposal = parseProposal(generated, recalled, files, !!base);
+      const { description, instructions, ...plan } = proposal;
+      draft = {
+        source_ref, proposal: plan, environment_constraints,
+        revisions: recalled.map((row) => [row.experience_id, row.pattern?.revision ?? 0]),
+        verified: recalled.filter((row) => row.pattern?.status === 'addressed').map((row) => row.experience_id),
+      };
+      content = proposal.no_action ? { ...base!.content } : renderProposal(proposal, [], environment_constraints);
       if (typeof context.recipe_name === 'string')
         content.name = context.recipe_name;
-      if (!literals.foundIn(Object.values(content))) break;
+      const fields = [...Object.values(content), proposal.name, description, instructions];
+      for (const item of draft.proposal.patterns)
+        fields.push(item.situation, item.action, item.root_cause);
+      if (!literals.foundIn(fields)) break;
       if (attempt === 2)
         fail(
           'invalid_model_output',
@@ -413,7 +444,7 @@ export class Engine {
       if (recipe.archived_at)
         fail('invalid_state', 'recipe was archived during learning');
       const name = recipe.name ?? current.name ?? content.name;
-      const version = this.store.append(
+      const version = draft.proposal.no_action ? base! : this.store.append(
         { ...recipe, name },
         { ...content, name },
         key,
@@ -423,9 +454,10 @@ export class Engine {
           rubrics_version_id: state.rubric,
         },
       );
-      if (resources.size) stageRecipePackageFiles(this.recipeVersionDirectory(version), resources);
+      if (resources.size && version !== base) stageRecipePackageFiles(this.recipeVersionDirectory(version), resources);
       this.store.save({
         ...current,
+        learning_draft: draft,
         name,
         recipe_id: recipe.id,
         recipe_version_id: version.id,
@@ -440,14 +472,83 @@ export class Engine {
     });
   }
 
-  private async test(state: State): Promise<{ test: TestResult }> {
+  private checkIncumbent(execution: Execution, candidate: Candidate) {
+    const active = this.store.get<Recipe>(candidate.recipe_id, 'recipe').active_version_id;
+    const base = execution.publication_base_version_id;
+    if (active !== (base ? this.store.resolveVersionId(base) : null))
+      fail('conflict', 'Recipe changed during paired replay');
+  }
+
+  private async evaluate(state: State) {
+    const execution = this.guard(state.revision);
+    if (execution.test_request) return this.test(state);
+    const draft = execution.learning_draft!;
+    const candidate = state.candidate!;
+    if (draft.proposal.no_action) return { test: null };
+    const full = (await this.test(state)).test;
+    if (full.status === 'unverifiable' || execution.questions.some((q) => !(`${q.id}:${q.revision}` in execution.answers)))
+      return { test: full };
+    const base = execution.publication_base_version_id ? (await this.test({
+      ...state, candidate: { ...candidate, version_id: execution.publication_base_version_id },
+    })).test : undefined;
+    if (base?.status === 'unverifiable') return { test: full };
+    const original = this.store.version<RecipeContent>(full.recipe_id, full.version_id);
+    const incumbent = base && this.store.version<RecipeContent>(base.recipe_id, base.version_id);
+    const existing = new Set(incumbent?.content.instructions.split(/\r?\n/u));
+    const trials = new Map<string, TestResult>();
+    const wins = improves(full, base);
+    let selected = full;
+    let removal: Trial | undefined;
+    // Persist only the ordered subsets, so a resumed evaluation cannot diagnose twice or change its budget.
+    const removals = draft.removals ?? await planRemovals(
+      draft.proposal, existing, full, base, this.runtime.diagnose?.bind(this.runtime),
+    );
+    if (!draft.removals && removals.length) {
+      this.store.tx(() => {
+        const current = this.guard(state.revision);
+        this.store.save({ ...current, learning_draft: { ...draft, removals } });
+      });
+    }
+    for (const omitted of removals) {
+      const version_id = trialId(original.id, omitted);
+      const trial = (await this.test({ ...state, candidate: { ...candidate, version_id } }, { original, omitted })).test;
+      if (omitted.length === 1) trials.set(draft.proposal.rules[omitted[0]].id, trial);
+      if (omitted.length < draft.proposal.rules.length && !wins && improves(trial, base) && improves(trial, full)) {
+        selected = trial;
+        removal = { original, omitted };
+        break;
+      }
+    }
+    let promote = improves(selected, base);
+    const comparison = base ?? (removal ? full : undefined);
+    let confirmedRemoval: string | undefined;
+    if (promote && comparison && !objectiveGain(selected, comparison)) {
+      const repeat = (version_id: string, trial?: Trial) =>
+        this.test({ ...state, candidate: { ...candidate, version_id } }, trial, true);
+      const winner = await repeat(selected.version_id, removal);
+      const other = await repeat(comparison.version_id);
+      promote = improves(winner.test, other.test);
+      if (!promote) selected = full;
+      // A repeated win over the incumbent tells us nothing more about the omitted rule.
+      else if (removal?.omitted.length === 1 && comparison === full)
+        confirmedRemoval = draft.proposal.rules[removal.omitted[0]].id;
+    }
+    return {
+      candidate: { ...candidate, version_id: selected.version_id }, test: selected,
+      promote, experience_events: experienceEvents(draft, promote, full, selected, trials, execution.episode_uuids, confirmedRemoval),
+    };
+  }
+
+  private async test(state: State, trial?: Trial, confirmation = false): Promise<{ test: TestResult }> {
     const candidate = state.candidate!;
     const { round } = candidate;
     const recipe_id = this.store.resolveRecipeId(candidate.recipe_id);
     const version_id = this.store.resolveVersionId(candidate.version_id);
     const execution = this.inStage(state.revision, 'test', round);
-    const id = `test:${this.id}:${state.revision}:${round}:${candidate.version_id}`;
-    const previous = execution.test_results.find((test) => test.id === id || (
+    const id = `test:${this.id}:${state.revision}:${round}:${candidate.version_id}` + (confirmation ? ':confirm' : '');
+    const collection = confirmation ? 'confirmation_tests' : trial ? 'rule_trials' : 'test_results';
+    const results = execution[collection] ?? [];
+    const previous = results.find((test) => test.id === id || (
       test.input_revision === state.revision && test.round === round
       && test.recipe_id === recipe_id && test.version_id === version_id
     ));
@@ -467,7 +568,7 @@ export class Engine {
       artifacts: [],
     };
     const task = execution.policy.test_task;
-    if (task) await this.runTest(state, execution, result, task);
+    if (task) await this.runTest(state, execution, result, task, confirmation, trial);
     else result.reason = state.analysis?.task_presentation?.missing_task
       ?? "There wasn't enough information to repeat the task and check the Recipe.";
 
@@ -475,7 +576,7 @@ export class Engine {
       const current = this.guard(state.revision);
       this.store.save({
         ...current,
-        test_results: [...current.test_results, result],
+        [collection]: [...current[collection] ?? [], result],
       });
     });
     return { test: result };
@@ -502,16 +603,22 @@ export class Engine {
     }
   }
 
+  private trialContent(execution: Execution, { original, omitted }: Trial) {
+    const { proposal, environment_constraints } = execution.learning_draft!;
+    return { ...renderProposal(proposal, omitted, environment_constraints), name: original.content.name };
+  }
+
   private async runTest(
     state: State,
     execution: Execution,
     result: TestResult,
     task: NonNullable<Execution['policy']['test_task']>,
+    confirmation: boolean,
+    trial?: Trial,
   ) {
-    const recipe = this.store.version<RecipeContent>(
-      result.recipe_id,
-      result.version_id,
-    );
+    const recipe = trial
+      ? { ...trial.original, id: result.version_id, content: this.trialContent(execution, trial) }
+      : this.store.version<RecipeContent>(result.recipe_id, result.version_id);
     const rubricVersion = this.store.version_by_id(state.rubric, 'rubrics');
     const rubrics = parseStoredRubrics(rubricVersion.content);
     const literals = this.learningLiterals(
@@ -554,7 +661,7 @@ export class Engine {
     const workspace = join(attempt, 'outputs');
     const scripts = join(attempt, 'scripts');
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    const resources = this.recipeResources(recipe);
+    const resources = this.recipeResources(trial?.original ?? recipe);
     const workspaceFiles = new Map<string, Uint8Array>();
     const scriptFiles = new Map<string, Uint8Array>();
     for (const [name, bytes] of resources) {
@@ -570,9 +677,12 @@ export class Engine {
       rubrics_version_id: state.rubric,
     });
     const reuseRecipe = () => !execution.test_request;
+    const referenceFiles = task.replay_current_case ? this.evidence(execution) : [];
     const replay = await this.replayStep(state, execution, result, () => this.runtime.execute(
       {
+        ...(confirmation ? { confirmation } : {}),
         recipe: recipe.content,
+        environment_constraints: environmentConstraints(referenceFiles, resources.size > 0),
         test_task: { instruction: testTask.instruction },
         criteria: testRubrics.criteria,
         ...(resources.size ? {
@@ -603,7 +713,9 @@ export class Engine {
           'Actual Recipe test output',
         ),
       );
+    const references = jsonChecks(referenceFiles, result.artifacts);
     if (!result.artifacts.length) {
+      result.checks = references;
       result.reason = state.analysis?.task_presentation?.no_output
         ?? 'The Recipe produced no files we could check.';
       return;
@@ -633,6 +745,7 @@ export class Engine {
       }
       return { ...check, passed };
     });
+    result.checks.push(...references);
     const files = [...result.artifacts, ...inputs];
     if (existsSync(trace))
       files.push(
@@ -648,6 +761,7 @@ export class Engine {
     const evaluated = await this.replayStep(state, execution, result, async () => {
       const parsed = AssessmentSchema.safeParse(await this.runtime.assess(
         {
+          ...(confirmation ? { confirmation } : {}),
           test_task: testTask,
           rubrics: testRubrics,
           objective_checks: result.checks,
@@ -682,7 +796,10 @@ export class Engine {
     if (!evaluated) return;
     const { assessment, scores } = evaluated.value;
     result.evaluator_trace_path = judgeTrace;
-    result.reason = assessment.reason;
+    const mismatches = result.checks.filter((c) => c.kind === 'json_equals' && !c.passed);
+    result.reason = mismatches.length
+      ? 'JSON differs from the confirmed delivery: ' + mismatches.map((c) => c.path).join(', ')
+      : assessment.reason;
     result.scores = assessment.scores;
     if (assessment.verifiable) {
       const verifiedScores = [...scores.values()].filter(
@@ -693,7 +810,10 @@ export class Engine {
           verifiedScores.reduce((sum, score) => sum + score, 0) /
           verifiedScores.length;
       }
-      if (!result.checks.every((check) => check.passed))
+      if (!execution.test_request && rubrics.criteria.some(
+        ({ required, id }) => required && scores.get(id) == null,
+      )) result.status = 'unverifiable';
+      else if (!result.checks.every((check) => check.passed))
         result.status = 'failed';
       else if (result.score !== null) {
         const failedRequired = rubrics.criteria.some(({ id, required }) => {
@@ -727,27 +847,51 @@ export class Engine {
     };
   }
 
-  private commit(state: State) {
+  private activate(state: State, execution: Execution) {
+    const candidate = state.candidate!;
+    this.checkIncumbent(execution, candidate);
+    const draft = execution.learning_draft!;
+    const original = this.store.operation<RecipeContent>('recipe:' + draft.source_ref)!;
+    if (candidate.version_id !== original.id) {
+      // Only a promotion may turn a private comparison into a Recipe version.
+      const omitted = draft.removals?.find((indices) => trialId(original.id, indices) === candidate.version_id);
+      if (!omitted) return fail('invalid_state', 'Unknown rule comparison');
+      const recipe = this.store.get<Recipe>(candidate.recipe_id, 'recipe');
+      const version = this.store.append(recipe, this.trialContent(execution, { original, omitted }),
+        `ablation:${original.id}:${omitted.join(',')}`, original.provenance, undefined, candidate.version_id);
+      const resources = this.recipeResources(original);
+      if (resources.size) stageRecipePackageFiles(this.recipeVersionDirectory(version), resources);
+      execution.test_results.push(state.test!);
+    }
+    if (!this.store.publishRecipeVersion(candidate.recipe_id, candidate.version_id))
+      fail('conflict', 'Recipe activation failed');
+  }
+
+  private complete(state: State, pending: boolean) {
     this.store.tx(() => {
-      const execution = this.guard(state.revision);
+      const current = this.guard(state.revision);
       const candidate = state.candidate!;
-      const provisional = execution.questions.some(
-        (question) =>
-          !(`${question.id}:${question.revision}` in execution.answers),
-      );
+      const provisional = current.questions.some((question) =>
+        !(`${question.id}:${question.revision}` in current.answers));
       const result: ExecutionResult = {
-        test_status: state.test!.status,
-        ...(execution.test_request ? {} : { score: state.test!.score }),
+        test_status: state.test?.status ?? 'unverifiable',
+        ...(current.test_request ? {} : { score: state.test?.score ?? null }),
         provisional,
         published: false,
       };
-      if (!execution.test_request || (!provisional && result.test_status === 'passed'))
-        result.published = this.store.publishRecipeVersion(
-          candidate.recipe_id,
-          candidate.version_id,
-        );
-      const completed = this.store.save<Execution>({
-        ...execution,
+      const publish = !provisional && result.test_status === 'passed';
+      if (current.test_request) {
+        if (publish) result.published = this.store.publishRecipeVersion(candidate.recipe_id, candidate.version_id);
+      } else {
+        result.learning_decision = current.learning_draft?.proposal.no_action ? 'no_action' : state.promote ? 'promote' : 'keep';
+        if (state.promote) {
+          if (!publish) fail('invalid_state', 'Promotion requires a verified result');
+          this.activate(state, current);
+          result.published = true;
+        }
+      }
+      const completed: Execution = {
+        ...current,
         recovery_config: undefined,
         status: 'completed',
         stage: 'done',
@@ -756,34 +900,55 @@ export class Engine {
         rubrics_version_id: state.rubric,
         recipe_id: this.store.resolveRecipeId(candidate.recipe_id),
         recipe_version_id: this.store.resolveVersionId(candidate.version_id),
-      });
+      };
       freezeTaskArtifact(this.store, completed);
+      if (pending) {
+        result.feedback_pending = true;
+        completed.pending_publication = { input_revision: state.revision, version_id: candidate.version_id };
+        completed.status = 'running';
+        completed.stage = 'evaluate';
+        completed.progress_percent = 99;
+      }
+      this.store.save(completed);
     });
-    return {};
   }
 
-  private finishWithAvailableRecipe(revision: number) {
-    return this.store.tx(() => {
-      const execution = this.guard();
-      if (execution.input_revision !== revision) return false;
-      if (execution.stage !== 'analyze' && execution.stage !== 'generate') return false;
-      const recipe = this.availableRecipe(execution);
-      if (!recipe) return false;
-      const provisional = execution.questions.some(
-        (question) => !(`${question.id}:${question.revision}` in execution.answers),
-      );
-      this.store.save<Execution>({
-        ...execution,
-        ...recipe,
-        recovery_config: undefined,
-        status: 'completed',
-        stage: 'done',
-        progress_percent: 100,
-        result: { test_status: 'unverifiable', provisional, published: false },
-        error: null,
+  private async commit(state: State) {
+    const candidate = state.candidate!;
+    const events = state.experience_events ?? [];
+    const current = this.guard(state.revision);
+    if (!state.promote || !events.length) {
+      await sendEvents(current, events, false);
+      this.complete(state, false);
+      return {};
+    }
+    // Validate before activation, then commit the same immutable batch outside
+    // SQLite. A resumed commit cannot publish twice or regenerate the events.
+    if (!current.pending_publication) {
+      this.checkIncumbent(current, candidate);
+      await sendEvents(current, events, true);
+      this.complete(state, true);
+    }
+    const checkPending = () => {
+      const execution = this.guard(state.revision);
+      const pending = execution.pending_publication;
+      if (pending?.input_revision !== state.revision || pending.version_id !== candidate.version_id
+          || !execution.result?.published || !execution.result.feedback_pending)
+        fail('conflict', 'Pending feedback does not match the publication');
+      return execution;
+    };
+    if (this.store.get<Recipe>(candidate.recipe_id, 'recipe').active_version_id !== candidate.version_id)
+      fail('conflict', 'Pending feedback does not match the active Recipe');
+    await sendEvents(checkPending(), events, false);
+    this.store.tx(() => {
+      const execution = checkPending();
+      delete execution.result!.feedback_pending;
+      this.store.save({
+        ...execution, pending_publication: undefined, status: 'completed',
+        stage: 'done', progress_percent: 100, recovery_config: undefined,
       });
-      return true;
     });
+    return {};
   }
 
   async run(): Promise<void> {
@@ -808,7 +973,7 @@ export class Engine {
       const graph = new StateGraph(State)
         .addNode('analyze', (state) => this.analyze(state))
         .addNode('generate', (state) => this.generate(state))
-        .addNode('test_recipe', (state) => this.test(state))
+        .addNode('test_recipe', (state) => this.evaluate(state))
         .addNode('commit', (state) => this.commit(state))
         .addEdge(START, 'analyze')
         .addEdge('analyze', 'generate')
@@ -822,9 +987,13 @@ export class Engine {
         callbacks: [],
       };
       for (;;) {
-        const revision = this.guard().input_revision;
+        const { input_revision: revision, pending_publication } = this.guard();
         const saved = await graph.getState(config);
         const state = saved.values as Partial<State>;
+        if (pending_publication && (state.revision !== revision || !saved.next.includes('commit')
+            || !state.promote || !state.experience_events?.length
+            || state.candidate?.version_id !== pending_publication.version_id))
+          fail('invalid_state', 'The checkpoint for pending experience feedback is missing or stale');
         try {
           const input =
             state.revision === revision && saved.next.length
@@ -835,6 +1004,8 @@ export class Engine {
                   rubric: '',
                   candidate: null,
                   test: null,
+                  experience_events: [],
+                  promote: false,
                 };
           await traceable(() => graph.invoke(input, config), {
             tracingEnabled: false,
@@ -844,8 +1015,6 @@ export class Engine {
           if (error instanceof RSIError && error.code === 'input_changed')
             continue;
           // If the host supplied revised inputs mid-call, abandon errors from that stale run.
-          if (error instanceof ModelToolLimitError && this.finishWithAvailableRecipe(revision))
-            return;
           if (this.guard().input_revision === revision) throw error;
         }
       }

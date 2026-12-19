@@ -1,3 +1,4 @@
+import { proposalFields } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,16 +51,21 @@ test('local update keeps Recipe resources through generation, testing, and the f
           }] },
         };
       },
-      async generate(context) {
+      async generate(context, files) {
         assert.deepEqual(context.base_recipe, content);
+        assert.deepEqual((context.experience_learning as any).environment_constraints, ['package_read_only']);
         assert.deepEqual(context.base_recipe_resources, [
           { path: 'assets/data.bin', size: 2 },
           { path: 'scripts/report.py', size: 17, text: 'print("fixture")\n' },
           { path: 'templates/example.txt', size: 18, text: 'Reusable template\n' },
         ]);
-        return { ...content, instructions: 'Create answer.txt from the template.' };
+        const fields = proposalFields(files);
+        fields.rules[0].when = 'creating a report';
+        fields.rules[0].instruction = 'Create answer.txt from the template.';
+        return { ...fields, ...content };
       },
       async execute(context, _files, workspace, trace) {
+        assert.deepEqual(context.environment_constraints, ['package_read_only']);
         assert.deepEqual(context.package_files, [...resources.keys()]);
         assert.deepEqual(readFileSync(join(dirname(workspace), 'scripts/report.py')), resources.get('scripts/report.py'));
         assert.deepEqual(readFileSync(join(workspace, 'templates/example.txt')), resources.get('templates/example.txt'));
@@ -70,7 +76,7 @@ test('local update keeps Recipe resources through generation, testing, and the f
       },
       async assess(_context, files) {
         assert.deepEqual(files.filter((file) => file.role === 'artifact').map((file) => file.locator), ['test/answer.txt']);
-        return { verifiable: true, scores: [{ criterion_id: 'correct', score: 1, evidence: 'test/answer.txt' }], reason: 'Verified' };
+        return { verifiable: true, scores: [{ criterion_id: 'correct', score: (_context.recipe as typeof content).instructions === content.instructions ? 0.8 : 1, evidence: 'test/answer.txt' }], reason: 'Verified' };
       },
     },
   }), { processed: 1 });

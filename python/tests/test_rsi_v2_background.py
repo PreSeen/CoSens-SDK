@@ -15,12 +15,15 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from learning_fixture import proposal
 from model_stream import stream_body
 
 pytest.importorskip("langgraph.checkpoint.sqlite")
 
 from cosens.rsi._queue_client import RSIClient
 
+
+pytestmark = pytest.mark.usefixtures("isolated_experiences")
 
 @pytest.fixture
 def gateway(monkeypatch):
@@ -222,6 +225,7 @@ def gateway(monkeypatch):
                     name, arguments = (
                         "RecipeContent",
                         {
+                            **proposal(catalog),
                             "name": "Write 42",
                             "instructions": "Write 42 into answer.txt using write_output",
                         },

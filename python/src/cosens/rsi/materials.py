@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import shutil
 import stat
 import tempfile
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .models import TASK_INPUT_FILENAME, MaterialManifest, validate_task_input_text
+from pydantic import TypeAdapter
+
+from .models import TASK_INPUT_FILENAME, EpisodeUUIDs, MaterialManifest, validate_task_input_text
 from .store import uid
 
 HOST_FILE_LIMIT = 20 * 1024 * 1024
@@ -41,12 +45,15 @@ def _inspect(manifest, config, text_size):
     if isinstance(manifest, dict) and isinstance(manifest.get("files"), list):
         check_count(len(manifest["files"]) + (text_size is not None))
     manifest = MaterialManifest.model_validate(manifest)
+    targets = [f.verify_json_as for f in manifest.files if f.verify_json_as]
+    if len(set(targets)) != len(targets):
+        raise ValueError("duplicate verify_json_as output path")
     count = len(manifest.files) + (text_size is not None)
     check_count(count)
     refs = []
     if manifest.context_path is not None:
         refs.append({"path": manifest.context_path, "role": "context", "description": "Complete host context"})
-    refs.extend(f.model_dump() for f in manifest.files)
+    refs.extend(f.model_dump(exclude_none=True) for f in manifest.files)
     if not refs and text_size is None:
         raise ValueError("material needs a context or files")
     issues, sources = [], []
@@ -88,6 +95,8 @@ def _inspect(manifest, config, text_size):
 
 def preflight_materials(evidence, config):
     manifest = dict(evidence)
+    if "episode_uuids" in manifest:
+        TypeAdapter(EpisodeUUIDs).validate_python(manifest.pop("episode_uuids"))
     text_size = None
     if "input_text" in manifest:
         text_size = len(validate_task_input_text(manifest.pop("input_text")).encode("utf-8"))
@@ -143,6 +152,61 @@ def authorized_test_files(files, task):
     return selected
 
 
+def verified_json(data):
+    """JSON with distinct object keys, exact decimals and no non-JSON constants."""
+    def object_pairs(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return obj
+
+    def invalid_number(_):
+        raise ValueError("non-finite JSON number")
+
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=object_pairs,
+                          parse_constant=invalid_number, parse_float=Decimal)
+    except (ValueError, RecursionError, ArithmeticError):
+        raise ValueError("Expected valid UTF-8 JSON with unique keys") from None
+
+
+def _same_json(expected, actual):
+    # Avoid Python's True == 1, and preserve integer-only fields such as cents.
+    if type(expected) is not type(actual):
+        return False
+    if isinstance(expected, dict):
+        return expected.keys() == actual.keys() and all(
+            _same_json(v, actual[k]) for k, v in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(expected) == len(actual) and all(_same_json(a, b) for a, b in zip(expected, actual))
+    return expected == actual
+
+
+def json_checks(files, artifacts):
+    # A corrected delivery in a later material replaces the previous reference for that path.
+    references = {f["verify_json_as"]: f for f in files if f.get("verify_json_as")}
+    outputs = {a["locator"]: a for a in artifacts}
+    checks = []
+    for path, ref in references.items():
+        data = Path(ref["snapshot"]).read_bytes()
+        if digest(data) != ref["sha256"]:
+            raise ValueError("reference snapshot integrity check failed")
+        expected = verified_json(data)
+        output = outputs.get("test/" + path)
+        passed = False
+        if output:
+            actual = Path(output["snapshot"]).read_bytes()
+            if digest(actual) != output["sha256"]:
+                raise ValueError("output changed during verification")
+            try:
+                passed = _same_json(expected, verified_json(actual))
+            except (ValueError, RecursionError):
+                passed = False
+        checks.append({"kind": "json_equals", "path": path, "passed": passed})
+    return checks
+
+
 def snapshot(root, manifest, config, *, input_bytes=None):
     manifest, sources, summary = _inspect(
         manifest, config, None if input_bytes is None else len(input_bytes)
@@ -161,6 +225,8 @@ def snapshot(root, manifest, config, *, input_bytes=None):
             target = directory / (str(index) + source.suffix.lower())
             files.append({**ref, "path": str(source), "locator": f"{material_id}/{index}",
                           "snapshot": str(target), **_copy_checked(source, target, info)})
+            if ref.get("verify_json_as"):
+                verified_json(target.read_bytes())
         if input_bytes is not None:
             target = directory / TASK_INPUT_FILENAME
             target.write_bytes(input_bytes)
@@ -211,10 +277,15 @@ def drop_unchanged_context(data, files):
     }
 
 
-def read_snapshot_text(file):
+def _checked_bytes(file):
     data = Path(file["snapshot"]).read_bytes()
     if digest(data) != file["sha256"]:
         raise ValueError("evidence snapshot integrity check failed")
+    return data
+
+
+def read_snapshot_text(file):
+    data = _checked_bytes(file)
     suffix = Path(file["path"]).suffix.lower()
     if suffix in {".docx", ".xlsx"}:
         # Extract text only, never evaluate formulas, macros or external links.
@@ -259,6 +330,28 @@ def read_snapshot(file, *, max_chars=100000):
 
 
 EVIDENCE_PAGE_CHARS = 8192
+
+
+def inline_replay_text(files, catalog, *, evaluating):
+    """Share a single page budget across complete, authorized UTF-8 snapshots."""
+    remaining = EVIDENCE_PAGE_CHARS
+    for file, entry in zip(files, catalog, strict=True):
+        if file["role"] != "input" and not (evaluating and file["role"] == "artifact"):
+            continue
+        if file.get("verify_json_as") or not 0 < file["size"] <= remaining:
+            continue
+        data = _checked_bytes(file)
+        if b"\x00" in data:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue  # Binary documents require the normal extraction tool.
+        size = len(json.dumps(text, ensure_ascii=False).encode())
+        if size <= remaining:
+            entry["text"] = text
+            remaining -= size
+
 
 
 def evidence_page(text, offset, limit, query=None):

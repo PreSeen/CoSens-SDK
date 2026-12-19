@@ -54,6 +54,8 @@ import {
 } from './models.js';
 
 type EvidenceExecutionCreate = {
+  episode_uuids?: string[];
+  memory_region?: Execution['memory_region'];
   evidence: MaterialManifest;
   input_text?: string;
   confirmation_ref: string;
@@ -280,6 +282,9 @@ export class RSIClient {
       answers?: Record<string, ExecutionAnswer>;
       name?: string;
       test_request?: Execution['test_request'];
+      memory_region?: Execution['memory_region'];
+      episode_uuids?: string[];
+      publication_base_version_id?: string | null;
       recipe_id?: string | null;
       input_revision?: number;
     },
@@ -311,6 +316,12 @@ export class RSIClient {
         'invalid_state',
         'continue active execution with execution_append_evidence',
       );
+    if (request.publication_base_version_id === undefined) {
+      // A clarification may build on an unpublished draft. Compare against the
+      // incumbent pinned at creation, even when the caller supplied only a Recipe ID.
+      const active = request.recipe_id ? this.store.get<Recipe>(request.recipe_id, 'recipe').active_version_id : null;
+      request = { ...request, publication_base_version_id: request.base_recipe_version_id ?? active ?? null };
+    }
     return this.store.insert<Execution>('execution', {
       ...request,
       base_execution_id: request.base_execution_id ?? null,
@@ -395,7 +406,7 @@ export class RSIClient {
   }
 
   async execution_create_with_evidence(
-    { input_text, ...request }: EvidenceExecutionCreate,
+    { input_text, memory_region, ...request }: EvidenceExecutionCreate,
     cloudHeaders?: Headers,
     rsiBaseUrl?: string,
   ): Promise<Execution> {
@@ -457,6 +468,8 @@ export class RSIClient {
           recipe_id: selected?.recipe.id ?? this.store.createRecipe().id,
           base_recipe_version_id: selected?.versionId,
           name: selected?.recipe.name,
+          memory_region,
+          episode_uuids: request.episode_uuids,
           policy: {
             artifact_confirmed: true,
             confirmation_ref,
@@ -516,6 +529,7 @@ export class RSIClient {
               return (
                 file.path === incoming.path &&
                 file.role === incoming.role &&
+                file.verify_json_as === incoming.verify_json_as &&
                 file.sha256 === incoming.sha256
               );
             })
@@ -575,8 +589,11 @@ export class RSIClient {
       const execution = this.execution_insert({
         material_ids,
         policy,
+        memory_region: parent.memory_region,
+        episode_uuids: parent.episode_uuids,
         base_execution_id: parent.id,
         base_recipe_version_id: root.base_recipe_version_id,
+        publication_base_version_id: root.publication_base_version_id,
         recipe_id: parent.recipe_id,
         name: this.store.executionRecipeName(parent),
         input_revision: Math.max(parent.input_revision, ...Object.values(parent.answers).map(({ question_revision }) => question_revision)) + 1,
@@ -797,6 +814,9 @@ export class RSIClient {
           {
             material_ids: parent.material_ids,
             policy: parent.policy,
+            memory_region: parent.memory_region,
+            episode_uuids: parent.episode_uuids,
+            publication_base_version_id: parent.publication_base_version_id,
             base_execution_id: id,
             recipe_id: parent.recipe_id,
             base_recipe_version_id:
@@ -874,7 +894,7 @@ export class RSIClient {
       return { recipe_id: recipe.id, version_id: version.id, archived };
     });
   }
-  private async retryTimedOutExecution(recipeId: string, retryKey: string): Promise<RecoverResult> {
+  private async retryExecution(recipeId: string, retryKey: string): Promise<RecoverResult> {
     this.check_runtime();
     const { model: current } = this.config;
     const request = { recipe_id: recipeId };
@@ -917,13 +937,15 @@ export class RSIClient {
         }
         return { target: replay, config, dispatch: queued };
       }
-      if (
-        execution.status !== 'failed' ||
-        execution.result?.published ||
-        execution.error?.code !== 'timeout' ||
-        execution.error.upstream_status !== undefined
-      )
-        return fail('invalid_state', 'only the latest timed-out execution can be retried');
+      const timeout = !execution.result?.published && execution.error?.code === 'timeout'
+        && execution.error.upstream_status === undefined;
+      const pending = execution.pending_publication;
+      const feedback = execution.error?.code === 'memory_request_failed'
+        && execution.result?.published && execution.result.feedback_pending
+        && pending?.input_revision === execution.input_revision
+        && pending.version_id === execution.recipe_version_id && pending.version_id === recipe.active_version_id;
+      if (execution.status !== 'failed' || !execution.error || !(timeout || feedback))
+        return fail('invalid_state', 'retry requires a local timeout or pending feedback for the active version');
       if (this.store.has_pending(undefined, recipeId))
         fail('invalid_state', 'a Recipe execution is already queued or running');
 
@@ -1074,7 +1096,7 @@ export class RSIClient {
     if (override?.retryKey !== undefined) {
       if (recipeId === undefined || override.previousHeaders !== undefined)
         return fail('invalid_argument', 'retry_key requires recipe_id and cannot be combined with previous_headers');
-      return this.retryTimedOutExecution(recipeId, override.retryKey);
+      return this.retryExecution(recipeId, override.retryKey);
     }
     if (override && this.model_header_binding) {
       this.store.stage_recovery(this.config, recipeId, override.previousHeaders);

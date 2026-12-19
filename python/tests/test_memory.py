@@ -16,10 +16,34 @@ from cosens import (
     get_memory_experience,
     get_memory_items,
     get_memory_job,
+    memory_experience_batch,
+    memory_experience_search,
+    memory_experience_upsert,
     memory_ingest,
     memory_recall,
     upload_file,
 )
+
+
+@pytest.mark.asyncio
+async def test_experience_calls_keep_oauth_and_virtual_user_out_of_body(monkeypatch):
+    paths = []
+
+    def mock(request):
+        paths.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer fixture-token"
+        assert request.headers["x-auth-type"] == "mcp_access_token"
+        assert request.headers["x-virtual-user-id"] == "vu_demo"
+        assert b"fixture-token" not in request.content and b"vu_demo" not in request.content
+        return httpx.Response(200, json={"items": []})
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    options = {"access_token": "fixture-token", "virtual_user_id": "vu_demo"}
+    item = {"experience_id": "e1", "situation": "Delivery", "action": "Verify"}
+    await memory_experience_search(query="delivery", **options)
+    await memory_experience_upsert(**item, **options)
+    await memory_experience_batch(items=[item], validate_only=True, **options)
+    assert paths == [f"/api/memory/experiences/{name}" for name in ("search", "upsert", "batch")]
 
 
 def test_memory_atoms_1026_contract(monkeypatch):

@@ -1,3 +1,4 @@
+import { proposalFields } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -152,6 +153,7 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
             name: 'Calculate sales totals',
             description: 'Summarize tabular sales',
             instructions: criterionDescription,
+            ...proposalFields(catalog),
           }];
         } else if (tools.has('Assessment')) {
           assessments++;
@@ -267,7 +269,7 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
       const trace = JSON.parse(readFileSync(attempt.trace_path!, 'utf8'));
       assert.doesNotMatch(JSON.stringify(trace), /prior\.csv|historic,5000/);
       if (mode === 'unverified' || mode === 'nonzero') {
-        assert.equal(complete.result?.published, true);
+        assert.equal(complete.result?.published, false);
         assert.equal(complete.result?.score, null);
         assert.equal(attempt.status, 'unverifiable');
         if (mode === 'unverified') {
@@ -286,7 +288,7 @@ for (const mode of ['python', 'typescript', 'nonzero', 'text', 'unverified', 'le
         const recipe = await client.recipe_get(attempt.recipe_id);
         assert.equal(recipe.active_version_id, attempt.version_id);
         assert.deepEqual(attempt.artifacts.map((artifact) => artifact.locator), ['test/report.csv']);
-        assert.equal(assessments, 2);
+        assert.equal(assessments, 4); // Full candidate and private rule trial.
         assert.equal(readFileSync(attempt.artifacts[0].path, 'utf8'), report);
         if (attemptsScript) {
           const receipts = usesTypeScript ? trace.typescript_runs : trace.python_runs;

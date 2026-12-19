@@ -24,8 +24,8 @@ from .model_headers import (
     normalize_request_headers,
 )
 from .models import (
-    ClarificationMode, Contract, InvalidState, NotFound, RecipeReference,
-    validate_task_input_text,
+    ClarificationMode, Contract, EpisodeUUIDs, InvalidState, NotFound, RecipeReference,
+    ReplayReference, validate_task_input_text,
 )
 
 Text = Annotated[str, StringConstraints(min_length=1)]
@@ -52,7 +52,7 @@ class LocalOptions(Contract):
     timeout: Annotated[float, Field(gt=0, le=3600)] | None = None
 
 
-class File(Contract):
+class File(ReplayReference):
     path: Text
     role: Literal["input", "artifact", "reference", "feedback"]
 
@@ -75,6 +75,7 @@ class ExecutionEvidence(Contract):
 
 
 class ExecutionCreateEvidence(ExecutionEvidence):
+    episode_uuids: EpisodeUUIDs = Field(default_factory=list)
     context_path: Text
     input_text: Annotated[str | None, BeforeValidator(validate_task_input_text)] = None
 
@@ -163,6 +164,7 @@ class RSIClient:
         )
         self._upload_headers = normalize_request_headers(settings.headers)
         self._rsi_base_url = settings.rsi_base_url or region_gateway
+        self._memory_region = region
         self._queue = QueueClient(
             data_dir=data_dir,
             config={
@@ -231,7 +233,7 @@ class RSIClient:
         extra = int(recipe_reference is not None) + int(isinstance(evidence, dict) and "input_text" in evidence)
         _check_file_count(evidence, extra)
         validated = ExecutionCreateEvidence.model_validate(evidence)
-        submission = validated.model_dump(exclude={"input_text"})
+        submission = validated.model_dump(exclude={"input_text", "episode_uuids"}, exclude_none=True)
         base = None
         if recipe_reference is not None:
             reference = RecipeReference.model_validate(recipe_reference)
@@ -243,11 +245,13 @@ class RSIClient:
         execution = self._queue.execution_create_with_evidence(
             evidence=submission,
             input_text=validated.input_text,
+            episode_uuids=validated.episode_uuids,
             confirmation_ref=submission_id,
             idempotency_key=submission_id,
             base=base,
             resolve_base=self._resolve_recipe_base,
             clarification_mode=clarification_mode,
+            memory_region=self._memory_region,
         )
         return self._present_execution(execution)
 
@@ -294,14 +298,14 @@ class RSIClient:
         return self._queue.task_restart(
             _TEXT.validate_python(task_id),
             idempotency_key=_TEXT.validate_python(idempotency_key),
-            evidence=ExecutionEvidence.model_validate(evidence).model_dump() if evidence is not None else None,
+            evidence=ExecutionEvidence.model_validate(evidence).model_dump(exclude_none=True) if evidence is not None else None,
         )
 
     def execution_append_evidence(self, execution_id, *, evidence):
         _check_file_count(evidence)
         return self._present_execution(
             self._queue.execution_append_evidence(
-                execution_id, ExecutionEvidence.model_validate(evidence).model_dump()
+                execution_id, ExecutionEvidence.model_validate(evidence).model_dump(exclude_none=True)
             )
         )
 

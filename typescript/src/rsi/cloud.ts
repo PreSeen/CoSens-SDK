@@ -7,6 +7,7 @@ import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.
 import '../user-agent.js';
 import {
   EvidenceCreatedAtSchema,
+  EpisodeUUIDsSchema,
   RecipeReferenceSchema,
   TASK_INPUT_FILENAME,
   TaskInputTextSchema,
@@ -65,7 +66,7 @@ export function matchesRecipeCloudDestination(recorded: RecipeCloudDestination, 
 type EvidenceInput = {
   context_path?: string;
   created_at?: string;
-  files: { path: string; role: string }[];
+  files: { path: string; role: string; verify_json_as?: string }[];
 };
 
 type Upload = {
@@ -78,7 +79,7 @@ type Upload = {
 
 async function upload(
   path: string,
-  extra: { role?: string; recipe_id?: string } = {},
+  extra: { role?: string; recipe_id?: string; verify_json_as?: string } = {},
 ): Promise<Upload> {
   const data = await readFile(path);
   let content: string;
@@ -117,7 +118,7 @@ async function evidenceBody(
       throw new TypeError(
         'supply the Recipe using execution_create.recipe_reference',
       );
-    files.push(await upload(file.path, { role: file.role }));
+    files.push(await upload(file.path, { role: file.role, verify_json_as: file.verify_json_as }));
   }
   if (reference) {
     const { path, recipe_id } = reference;
@@ -149,7 +150,7 @@ export async function openRecipeZip(path: string | URL) {
 /** Cloud mode uploads the supplied evidence and optional Recipe reference to CoSens. */
 export class CloudClient extends CloudClientBase {
   async execution_create(request: {
-    evidence: EvidenceInput & { input_text?: string };
+    evidence: EvidenceInput & { input_text?: string; episode_uuids?: string[] };
     idempotency_key: string;
     recipe_reference?: RecipeReference;
     clarification_mode?: 'required' | 'unattended';
@@ -157,6 +158,7 @@ export class CloudClient extends CloudClientBase {
     if (!request?.idempotency_key)
       throw new TypeError('idempotency_key must be a nonempty string');
     const clarificationMode = z.enum(['required', 'unattended']).default('required').parse(request.clarification_mode);
+    const episode_uuids = EpisodeUUIDsSchema.optional().parse(request.evidence?.episode_uuids);
     const inputText = TaskInputTextSchema.optional().parse(request.evidence?.input_text);
     if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     const evidence = await evidenceBody(request.evidence, request.recipe_reference);
@@ -173,6 +175,7 @@ export class CloudClient extends CloudClientBase {
       signal,
       body: {
         idempotency_key: request.idempotency_key,
+        ...(episode_uuids?.length ? { episode_uuids } : {}),
         ...(clarificationMode === 'unattended' ? { clarification_mode: clarificationMode } : {}),
         ...evidence,
       },
@@ -180,6 +183,8 @@ export class CloudClient extends CloudClientBase {
   }
 
   async execution_append_evidence(id: string, evidence: EvidenceInput) {
+    if (Object.hasOwn(evidence ?? {}, 'episode_uuids'))
+      throw new TypeError('episode_uuids requires execution_create');
     if (Object.hasOwn(evidence ?? {}, 'input_text'))
       throw new TypeError('input_text requires execution_create');
     const body = await evidenceBody(evidence, undefined, true);

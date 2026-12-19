@@ -4,6 +4,8 @@ import { RSIClient as QueueClient, type RecoverResult } from './client.js';
 import { CloudClient, regionBaseUrl, type CloudOptions, type RecipeUpsertOptions, type RecipeUpsertResult } from './cloud.js';
 import {
   EvidenceCreatedAtSchema,
+  EpisodeUUIDsSchema,
+  JsonTargetSchema,
   fail,
   RecipeReferenceSchema,
   TaskInputTextSchema,
@@ -49,6 +51,7 @@ const versionArchive = z.strictObject({
 const evidenceFile = z.strictObject({
   path: text,
   role: z.enum(['input', 'artifact', 'reference', 'feedback']),
+  verify_json_as: JsonTargetSchema.optional(),
 });
 const createEvidence = z.strictObject({
   context_path: text,
@@ -63,7 +66,10 @@ const localEvidence = evidence
   .omit({ created_at: true })
   .refine(hasContent, { message: 'evidence needs context_path or files' });
 const executionCreate = z.strictObject({
-  evidence: createEvidence.extend({ input_text: TaskInputTextSchema.optional() }),
+  evidence: createEvidence.extend({
+    input_text: TaskInputTextSchema.optional(),
+    episode_uuids: EpisodeUUIDsSchema.optional(),
+  }),
   idempotency_key: text,
   recipe_reference: RecipeReferenceSchema.optional(),
   clarification_mode: z.enum(['required', 'unattended']).optional(),
@@ -164,6 +170,7 @@ export class RSIClient {
   readonly #queue!: QueueClient;
   readonly #cloud?: CloudClient;
   readonly #uploadHeaders?: Headers;
+  readonly #memoryRegion?: CloudOptions['region'];
   readonly #rsiBaseUrl?: string;
   readonly data_dir: string | null;
   readonly mode: 'cloud' | 'local';
@@ -180,6 +187,7 @@ export class RSIClient {
     const hasModel = 'model_id' in options || 'api_key' in options || 'base_url' in options;
     const connection = hasModel ? localExecutionOptions.parse(options) : undefined;
     const { data_dir, config: settings, region: regionalBaseUrl } = connection ?? localReadOptions.parse(options);
+    this.#memoryRegion = options.region;
     this.#rsiBaseUrl = settings?.rsi_base_url ?? regionalBaseUrl;
     try {
       this.#uploadHeaders = new Headers(settings?.headers);
@@ -282,7 +290,7 @@ export class RSIClient {
     if (Array.isArray(request?.evidence?.files)) checkCount(request.evidence.files.length
       + Number(request.recipe_reference != null) + Number(request.evidence.input_text !== undefined));
     const {
-      evidence: { context_path, files, input_text },
+      evidence: { context_path, files, input_text, episode_uuids },
       idempotency_key,
       recipe_reference,
     } = localExecutionCreate.parse(request);
@@ -297,6 +305,8 @@ export class RSIClient {
       input_text,
       idempotency_key,
       confirmation_ref: idempotency_key,
+      memory_region: this.#memoryRegion,
+      ...(episode_uuids?.length ? { episode_uuids } : {}),
       base: recipeId ? { kind: 'recipe', id: recipeId, version_id: recipe_reference?.recipe_version_id } : null,
     }, this.#uploadHeaders, this.#rsiBaseUrl);
     return {

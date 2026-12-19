@@ -4,6 +4,9 @@ export {
   DocumentSubmissionError,
   UploadOutcomeError,
   memoryRecall,
+  memoryExperienceSearch,
+  memoryExperienceUpsert,
+  memoryExperienceBatch,
   agentMemoryRecall, memoryGet, timelineGet, recallFeedback,
   memoryWrite,
   memoryDelete,
@@ -19,7 +22,12 @@ export {
 } from './memory.js';
 export type {
   MemoryIngest,
+  ExperiencePatternEvent,
+  ExperienceBatchItem,
+  EnvironmentConstraint,
+  RuleAttribution,
   MemoryRecallResult,
+  RecalledExperiencePattern,
   RecallFeedbackItem,
   FileUpload,
   StoredFile,

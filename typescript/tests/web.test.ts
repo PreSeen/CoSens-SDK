@@ -16,6 +16,7 @@ import {
   getVirtualUser,
   listVirtualUsers,
   memoryRecall as webMemoryRecall,
+  memoryExperienceSearch,
   uploadFile,
 } from '../src/web.js';
 
@@ -151,6 +152,33 @@ test('a Virtual User redirect is not followed', async (t) => {
   mockFetch(t, () => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example' } }));
   await assert.rejects(listVirtualUsers({ accessToken: 'tok' }), (error: unknown) =>
     error instanceof VirtualUserError && error.status === 302);
+});
+
+test('web experience search passes OAuth and cancellation outside the payload', async (t) => {
+  const calls = mockFetch(t, () => Response.json({ items: [] }));
+  const controller = new AbortController();
+  await memoryExperienceSearch({ query: 'memo', accessToken: 'tok', signal: controller.signal });
+  assert.equal(calls[0].headers.get('Authorization'), 'Bearer tok');
+  assert.equal(calls[0].headers.get('X-Auth-Type'), 'mcp_access_token');
+  controller.abort();
+  assert.equal(calls[0].init.signal?.aborted, true);
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)), { query: 'memo', limit: 10 });
+});
+
+test('web learning sends episode references and JSON verification targets', async (t) => {
+  const calls = mockFetch(t, () => Response.json({ execution_id: 'ex_1' }));
+  const cloud = new CloudClient({ access_token: 'tok', region: 'US' });
+  const evidence = {
+    context: { name: 'context.md', content: 'Export JSON' },
+    files: [{ name: 'ref.json', content: '{}', role: 'artifact', verify_json_as: 'result.json' }],
+    episode_uuids: ['episode-1'],
+  };
+  await cloud.execution_create({ idempotency_key: 'run-1', evidence });
+  const body = JSON.parse(String(calls[0].init.body));
+  assert.deepEqual(body.episode_uuids, evidence.episode_uuids);
+  assert.equal(body.files[0].verify_json_as, 'result.json');
+  await assert.rejects(cloud.execution_append_evidence('ex_1', evidence), /episode_uuids/);
+  assert.equal(calls.length, 1);
 });
 
 test('the web CloudClient sends content materials with the access token', async (t) => {

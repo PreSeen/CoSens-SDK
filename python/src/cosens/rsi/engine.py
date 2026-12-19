@@ -2,26 +2,30 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import TypedDict
 
 from pydantic import ValidationError
 
+from . import experience
 from .chat_completions import ModelStatusError, ModelTimeout, ModelUnavailable
 from .materials import (
     atomic_json,
     authorized_test_files,
     current_files,
     digest,
+    json_checks,
     read_snapshot,
 )
 from .models import (
     Analysis,
     Assessment,
-    BundledRecipeContent,
     FeedbackExtraction,
+    Conflict,
     InputChanged,
     ModelOutputError,
-    RecipeContent,
+    clarifications_block_publication,
     parse_stored_rubrics,
 )
 from .portability import (
@@ -35,7 +39,7 @@ from .recipe_package import (
     read_recipe_version_resources,
     stage_recipe_package_files,
 )
-from .store import uid
+from .store import check_learning_incumbent, feedback_for_active_version, uid
 
 
 _REPLAY_ERRORS = (ModelOutputError, ModelStatusError, ModelTimeout, ModelUnavailable, TimeoutError, ValidationError)
@@ -50,6 +54,8 @@ class State(TypedDict, total=False):
     version_id: str
     rubrics_version_id: str
     test: dict
+    learning_decision: str | None
+    learning_events: list[dict]
 
 
 class Engine:
@@ -63,7 +69,7 @@ class Engine:
         self.owner, self.fence, self.execution_id = owner, fence, execution_id
 
     @property
-    def publishes_generated_recipes(self):
+    def local_replay(self):
         return self.runs_replay_scripts and not self.package_recipes
 
     def _recipe_version_directory(self, version):
@@ -81,7 +87,7 @@ class Engine:
 
     def prepare_test_workspace(self, recipe, workspace, state):
         """Stage immutable Recipe package resources for local tests."""
-        stage_recipe_package_files(workspace, self._recipe_resources(recipe))
+        stage_recipe_package_files(workspace, self._recipe_resources(state.get("trial_base", recipe)))
 
     def guard(self, revision=None):
         with self.store.transaction() as conn:
@@ -280,6 +286,12 @@ class Engine:
         )
         return {"analysis": analysis, "rubrics_version_id": rubrics_version_id}
 
+    def experience_store(self, execution):
+        return experience.MemoryExperiences(execution.get("memory_region"))
+
+    def recall_experiences(self, execution, criteria):
+        return experience.recall(self.experience_store(execution), criteria)
+
     def generate(self, state):
         round_number = state.get("round", 0) + 1
         execution = self.begin(state, "generate", round_number=round_number)
@@ -298,6 +310,8 @@ class Engine:
             "previous_test": state.get("test"),
         }
         base_id = state.get("version_id") or execution.get("base_recipe_version_id")
+        if not base_id:
+            base_id = experience.incumbent(execution)
         base = self.store.version_by_id(base_id, "recipe") if base_id else None
         request = execution.get("test_request")
         if request:
@@ -328,10 +342,19 @@ class Engine:
         literals = self.learning_literals(
             execution, base["provenance"].get("execution_id") if base else None
         )
-        schema = RecipeContent
         if self.package_recipes:
             context["package_recipes"] = True
-            schema = BundledRecipeContent
+        recalled = self.recall_experiences(execution, context["analysis"]["rubrics"]["criteria"])
+        constraints = experience.environment_constraints(
+            scripts=self.runs_replay_scripts, package=self.package_recipes or bool(base_resources), files=files,
+        )
+        context["experience_learning"] = {
+            "environment_constraints": constraints,
+            "recalled": recalled,
+            "has_incumbent": bool(experience.incumbent(execution)),
+            "can_run_scripts": self.runs_replay_scripts,
+        }
+        schema = experience.LearningBundle if self.package_recipes else experience.LearningRecipe
         for attempt in range(3):
             content = schema.model_validate(
                 self.runtime.generate(
@@ -340,6 +363,17 @@ class Engine:
                     self.directory(state) / f"generate-{round_number}.json",
                 )
             ).model_dump(exclude_defaults=True)
+            original_fields = list(recipe_rule_fields(content))
+            plan = experience.compile_plan(
+                content, recalled, files, literals, constraints=constraints,
+            )
+            if plan["no_action"]:
+                if not base:
+                    raise ModelOutputError("no_action requires an existing Recipe")
+                return {
+                    "recipe_id": base["object_id"], "version_id": base["id"],
+                    "round": round_number, "learning_decision": "no_action",
+                }
             if recipe_name:
                 content["name"] = recipe_name
             resources = content.get("resources", [])
@@ -351,7 +385,7 @@ class Engine:
                     "Recipe resources exceed the configured file limits"
                 )
             blocked_field = next(
-                (name for name, value in recipe_rule_fields(content) if literals.found_in((value,))),
+                (name for name, value in original_fields + list(recipe_rule_fields(content)) if literals.found_in((value,))),
                 None,
             )
             if blocked_field is None:
@@ -375,6 +409,7 @@ class Engine:
             recipe_id=state.get("recipe_id"),
             base_id=base_id,
             operation_key=key,
+            learning_plan=plan,
         )
         if base_resources:
             stage_recipe_package_files(self._recipe_version_directory(version), base_resources)
@@ -384,16 +419,23 @@ class Engine:
             "round": round_number,
         }
 
+    def test_id(self, state):
+        key = f"test:{self.execution_id}:{state['input_revision']}:{state['round']}:{state['version_id']}"
+        return key + ":confirm" if state.get("confirmation") else key
+
     def test(self, state):
         execution = self.begin(state, "test", round_number=state["round"])
         # Test IDs are deterministic for graph-node replay; each attempt gets a fresh workspace.
-        test_id = f"test:{self.execution_id}:{state['input_revision']}:{state['round']}:{state['version_id']}"
-        previous = next(
-            (t for t in execution["test_results"] if t["id"] == test_id), None
-        )
+        test_id = self.test_id(state)
+        if state.get("confirmation"):
+            previous = execution.get("confirmation_tests", {}).get(test_id)
+        else:
+            previous = execution.get("rule_trials", {}).get(test_id) or next(
+                (t for t in execution["test_results"] if t["id"] == test_id), None
+            )
         if previous:
             return {"test": previous}
-        recipe = self.store.version(state["recipe_id"], state["version_id"])
+        recipe = state.get("trial") or self.store.version(state["recipe_id"], state["version_id"])
         rubric = self.store.version_by_id(state["rubrics_version_id"], "rubrics")
         rubrics = parse_stored_rubrics(rubric["content"])
         task = execution["policy"].get("test_task")
@@ -460,11 +502,18 @@ class Engine:
                 },
             )
             host_limits = {} if self.runs_replay_scripts else {"no_code_execution": True}
+            if state.get("confirmation"):
+                host_limits["confirmation"] = True
+            constraints = experience.environment_constraints(
+                scripts=self.runs_replay_scripts, package=bool(package_files),
+                files=self.files(execution) if task.get("replay_current_case") else (),
+            )
             try:
                 executor_result = self.runtime.execute(
                     {
                         **host_limits,
                         "test_task": {"instruction": task["instruction"]},
+                        "environment_constraints": constraints,
                         "recipe": instructions,
                         "criteria": test_rubrics["criteria"],
                         **({"package_files": sorted(package_files)} if package_files else {}),
@@ -516,13 +565,16 @@ class Engine:
                 trace_path=str(attempt / "executor-trace.json"),
             )
 
+            reference_checks = json_checks(self.files(execution), artifacts) if task.get("replay_current_case") else []
             if not artifacts:
+                result["checks"] = reference_checks
                 result["reason"] = presentation.get("no_output") or (
                     "Recipe executor produced no verifiable output files"
                     if self.package_recipes else "The Recipe produced no files we could check."
                 )
             else:
                 checks = self.objective_checks(workspace, task["checks"])
+                checks.extend(reference_checks)
                 evaluator_files = artifacts + test_files
                 executor_trace = attempt / "executor-trace.json"
                 if executor_trace.is_file():
@@ -579,7 +631,11 @@ class Engine:
                             verified_scores
                         )
                     threshold = rubrics["pass_threshold"]
-                    if not all(c["passed"] for c in checks):
+                    if not execution.get("test_request") and any(
+                        c["required"] and c["id"] not in verified_scores for c in criteria
+                    ):
+                        result["status"] = "unverifiable"
+                    elif not all(c["passed"] for c in checks):
                         result["status"] = "failed"
                     elif result["score"] is not None:
                         passed = result["score"] >= threshold and all(
@@ -588,15 +644,17 @@ class Engine:
                             if c["required"] and c["id"] in verified_scores
                         )
                         result["status"] = "passed" if passed else "failed"
+                mismatches = [c["path"] for c in checks if c["kind"] == "json_equals" and not c["passed"]]
                 result.update(
                     scores=assessment["scores"],
-                    reason=assessment["reason"],
+                    reason=("JSON differs from the confirmed delivery: " + ", ".join(mismatches)
+                            if mismatches else assessment["reason"]),
                     evaluator_trace_path=str(attempt / "evaluator-trace.json"),
                 )
         return self._save_test_result(state, result, attempt)
 
     def _interrupted_test(self, state, execution, result, attempt, presentation, error, stage):
-        if not self.publishes_generated_recipes or execution.get("test_request") or (
+        if not self.local_replay or execution.get("test_request") or (
             isinstance(error, ModelStatusError) and error.status_code in {401, 403}
         ):
             raise error
@@ -611,9 +669,17 @@ class Engine:
     def _save_test_result(self, state, result, attempt):
         if attempt is not None:
             atomic_json(attempt / "result.json", result)
-        self.store.save_test(
-            self.execution_id, self.owner, self.fence, state["input_revision"], result
-        )
+        if "trial" in state or state.get("confirmation"):
+            # Diagnostic variants must not change the Recipe catalogue or become the latest version.
+            with self.store.transaction() as conn:
+                execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, state["input_revision"])
+                collection = "confirmation_tests" if state.get("confirmation") else "rule_trials"
+                execution.setdefault(collection, {})[result["id"]] = result
+                self.store.save(conn, execution)
+        else:
+            self.store.save_test(
+                self.execution_id, self.owner, self.fence, state["input_revision"], result
+            )
         return {"test": result}
 
     @staticmethod
@@ -649,27 +715,175 @@ class Engine:
             results.append({**check, "passed": passed})
         return results
 
-    def route(self, state):
+    def _diagnose_regression(self, state, plan, full, base, existing):
+        diagnose = getattr(self.runtime, "diagnose", None)
+        if (not diagnose or len(plan["rules"]) < 2 or not experience.regressed(full, base)
+                or not experience.trial_indices(plan, existing, base)):
+            return []
+        key = state["version_id"]
+        if "drop_rule_ids" in plan:
+            return plan["drop_rule_ids"]
+
+        def summary(test):
+            # Read only the recorded action names. Never give the diagnosis tools,
+            # raw arguments, tool output, the answer key, or historical Memory.
+            trace = Path(test["trace_path"])
+            if not trace.is_absolute():
+                trace = self.store.root / trace
+            expected = Path(test["workspace"]).parent / "executor-trace.json"
+            root = (self.store.root / "executions" / self.execution_id).resolve()
+            if trace.resolve() != (self.store.root / expected).resolve() or not trace.resolve().is_relative_to(root):
+                raise ValueError("Unexpected regression trace location")
+            messages = json.loads(trace.read_text(encoding="utf-8")).get("messages", [])
+            actions = [
+                call["function"]["name"][:64] for message in messages if message["role"] == "assistant"
+                for call in message.get("tool_calls") or []
+            ]
+            return {
+                "status": test["status"], "score": test["score"], "actions": actions[-32:],
+                "checks": [{"kind": c["kind"], "passed": c["passed"]} for c in test["checks"][:32]],
+                "scores": [{"criterion_id": s["criterion_id"][:100], "score": s["score"],
+                            "evidence": (s.get("evidence") or "")[:180]} for s in test["scores"][:32]],
+            }
+
+        rules = [{k: r[k] for k in ("id", "when", "do_not_apply_when", "instruction")} for r in plan["rules"]]
+        response = diagnose(
+            {"rules": rules, "incumbent": summary(base), "candidate": summary(full)},
+            self.directory(state) / f"diagnose-{state['round']}.json",
+        )
+        ids = experience.RegressionDiagnosis.model_validate(response).drop_rule_ids
+        if len(set(ids)) != len(ids) or not set(ids) <= {r["id"] for r in rules}:
+            raise ModelOutputError("Regression diagnosis must name unique candidate rules")
+        # Persist only the choice with the private plan so retries cannot change the experiment.
+        with self.store.transaction() as conn:
+            execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, state["input_revision"])
+            execution["learning_plans"][key]["drop_rule_ids"] = ids
+            self.store.save(conn, execution)
+        return ids
+
+    def evaluate_candidates(self, state):
         execution = self.guard(state["input_revision"])
-        if self.publishes_generated_recipes:
-            return "commit"
-        if (
-            state["test"]["status"] == "failed"
-            and state["round"] < execution["policy"]["max_rounds"]
-            and not execution.get("test_request")
-        ):
-            return "generate"
-        return "commit"
+        if execution.get("test_request"):
+            return self.test(state)
+        if state.get("learning_decision") == "no_action":
+            return {"test": {"status": "unverifiable", "score": None}, "learning_events": []}
+
+        plan = execution["learning_plans"][state["version_id"]]
+        full = self.test(state)["test"]
+        if clarifications_block_publication(execution) or full["status"] == "unverifiable":
+            return {"test": full, "learning_decision": "keep", "learning_events": []}
+        base_id = experience.incumbent(execution)
+        base = self.test({**state, "version_id": base_id})["test"] if base_id else None
+        if base and base["status"] == "unverifiable":
+            return {"test": full, "learning_decision": "keep", "learning_events": []}
+        version = self.store.version(state["recipe_id"], state["version_id"])
+        existing = self.store.version(state["recipe_id"], base_id)["content"]["instructions"] if base_id else ""
+        trials = {}
+        selected = full
+        rescue = None
+        blamed = self._diagnose_regression(state, plan, full, base, existing)
+        for omitted in experience.candidate_subsets(plan, existing, full, base, blamed):
+            remaining = [rule for i, rule in enumerate(plan["rules"]) if i not in omitted]
+            key = f"ablation:{version['id']}:" + ",".join(map(str, omitted))
+            trial = {
+                **version, "id": "version_" + digest(key.encode())[:32],
+                "content": experience.render_subset(
+                    version["content"], plan["instructions"], remaining, plan["environment_constraints"],
+                ),
+            }
+            reduced = self.test({
+                **state, "version_id": trial["id"], "trial": trial, "trial_base": version,
+            })["test"]
+            # Group removal can rescue a proposal, but cannot establish individual causality.
+            removed = plan["rules"][omitted[0]]["id"] if len(omitted) == 1 else None
+            if removed is not None:
+                trials[removed] = reduced
+            if (remaining and not experience.wins(full, base) and experience.wins(reduced, base)
+                    and experience.wins(reduced, selected)):
+                selected, rescue = reduced, (trial, key, remaining, removed)
+                break
+
+        promote = experience.wins(selected, base)
+        comparison = base or (full if rescue else None)
+        confirmed_removal = None
+        if promote and comparison and not experience.objective_gain(selected, comparison):
+            # Separate IDs keep fresh replays private and resumable without reusing the first scores.
+            winner_state = {**state, "version_id": selected["version_id"], "confirmation": True}
+            if rescue:
+                winner_state.update(trial=rescue[0], trial_base=version)
+            winner_again = self.test(winner_state)["test"]
+            other_again = self.test({
+                **state, "version_id": comparison["version_id"], "confirmation": True,
+            })["test"]
+            promote = experience.wins(winner_again, other_again)
+            if not promote:
+                selected, rescue = full, None
+            elif rescue and comparison is full:
+                confirmed_removal = rescue[3]
+
+        if rescue:
+            trial, key, remaining, _ = rescue
+            self.store.publish_candidate(
+                self.execution_id, self.owner, self.fence, state["input_revision"],
+                content=trial["content"], version_id=trial["id"], recipe_id=state["recipe_id"],
+                base_id=version["id"], operation_key=key, learning_plan={**plan, "rules": remaining},
+            )
+            if not self.package_recipes:
+                stage_recipe_package_files(self._recipe_version_directory(trial), self._recipe_resources(version))
+            self.store.save_test(self.execution_id, self.owner, self.fence, state["input_revision"], selected)
+        return {
+            "test": selected, "version_id": selected["version_id"],
+            "learning_decision": "promote" if promote else "keep",
+            "learning_events": experience.events(
+                state, plan, promote, full, selected, trials, execution.get("episode_uuids"),
+                confirmed_removal=confirmed_removal,
+            ),
+        }
+
+    def finalize(self, state):
+        items = state.get("learning_events")
+        if not items:
+            return self.commit(state)
+        revision = state["input_revision"]
+        execution = self.guard(revision)
+        store = self.experience_store(execution)
+        if state["learning_decision"] != "promote":
+            experience.write_batch(store, items)
+            return self.commit(state)
+
+        with self.store.connect() as conn:
+            check_learning_incumbent(self.store, conn, execution, state["recipe_id"])
+        experience.write_batch(store, items, validate_only=True)
+        self.commit(state)
+        return self._deliver_feedback(revision)
+
+    def _deliver_feedback(self, revision):
+        # Activation persisted the exact batch. Recovery must also work if the
+        # model checkpoint vanished after publication.
+        with self.store.transaction() as conn:
+            execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, revision)
+            recipe = self.store.get_in(conn, execution["recipe_id"], "recipe")
+            if not feedback_for_active_version(execution, recipe):
+                raise Conflict("Unconfirmed publication for experience feedback")
+        experience.write_batch(self.experience_store(execution), execution["feedback_batch"])
+        self.store.finish_feedback(
+            self.execution_id, self.owner, self.fence, revision, execution["pending_feedback"],
+        )
+        return {}
 
     def commit(self, state):
         self.store.complete(
             self.execution_id, self.owner, self.fence, state,
             freeze_task_artifact=not self.package_recipes,
-            publish_generated_recipe=self.publishes_generated_recipes,
+            include_score=self.local_replay,
         )
         return {}
 
     def run(self):
+        execution = self.guard()
+        if execution.get("pending_feedback"):
+            return self._deliver_feedback(execution["input_revision"])
+
         from langgraph.checkpoint.sqlite import SqliteSaver
         from langgraph.graph import END, START, StateGraph
         from langsmith import tracing_context
@@ -698,14 +912,14 @@ class Engine:
                     source.backup(target)
         with SqliteSaver.from_conn_string(str(path)) as saver:
             builder = StateGraph(State)
-            for name in ("analyze", "generate", "test", "commit"):
-                builder.add_node(name, getattr(self, name))
+            builder.add_node("analyze", self.analyze)
+            builder.add_node("generate", self.generate)
+            builder.add_node("test", self.evaluate_candidates)
+            builder.add_node("commit", self.finalize)
             builder.add_edge(START, "analyze")
             builder.add_edge("analyze", "generate")
             builder.add_edge("generate", "test")
-            builder.add_conditional_edges(
-                "test", self.route, {"generate": "generate", "commit": "commit"}
-            )
+            builder.add_edge("test", "commit")
             builder.add_edge("commit", END)
             graph = builder.compile(checkpointer=saver)
             config = {
@@ -728,6 +942,8 @@ class Engine:
                         "recipe_id": execution.get("recipe_id"),
                         "version_id": None,
                         "test": None,
+                        "learning_decision": None,
+                        "learning_events": [],
                     }
                 )
                 try:
