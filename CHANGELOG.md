@@ -4,6 +4,10 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 
 ## Unreleased
 
+## TypeScript 0.11.1
+
+- Publish the SDK on npm as `cosens`. Harden cloud credential handling and redact sensitive diagnostics.
+
 - Python and TypeScript return a redacted `invalid_tool_arguments` result when a batch of automatic Memory lookups or recall feedback calls fails schema validation. Valid siblings receive `batch_not_executed`. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Mixed batches still raise before any dispatch.
 
 ## Python 0.12.0 and TypeScript 0.11.0
