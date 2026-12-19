@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping with the CoSens SDK. The repository holds the RSI SDK in two languages with the same atomic API: `python/` (`cosens` on PyPI) and `typescript/` (`cosens` on npm).
+Thanks for helping with the CoSens SDK. The repository holds the RSI SDK in two languages with the same atomic API: `python/` (`cosens` on PyPI) and `typescript/` (`cosens-sdk` on npm).
 
 ## Before you start
 
