@@ -82,8 +82,12 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
       if (encoded === undefined) throw new Error('tool result is not JSON serializable');
       delete receipt.result; receipt.output = encoded; results.push(encoded);
     }
-    if (chat) current = {...current, messages:[...current.messages, message, ...parsed.map((x: any[], i: number) => ({role:'tool', tool_call_id:x[0], content:results[i]}))]};
-    else {
+    if (chat) {
+      // The host sees only the final answer. Don't imply that a draft was delivered.
+      const assistant = message.content && parsed.some((x: any[]) => x[1] === 'cosens_recipe_get')
+        ? {...message, content:null} : message;
+      current = {...current, messages:[...current.messages, assistant, ...parsed.map((x: any[], i: number) => ({role:'tool', tool_call_id:x[0], content:results[i]}))]};
+    } else {
       const prior = typeof current.input === 'string' ? [{role:'user',content:current.input}] : (current.input ?? []);
       current = {...current, input:[...prior, ...output, ...parsed.map((x: any[], i: number) => ({type:'function_call_output', call_id:x[0], output:results[i]}))]};
     }

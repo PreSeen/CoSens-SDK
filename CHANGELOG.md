@@ -4,6 +4,8 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 
 ## Python 0.12.0 and TypeScript 0.11.0
 
+- In non-streaming Chat Completions, keep Recipe tool calls and results without replaying a hidden assistant draft as an answer already shown to the user.
+
 - Python RSI preserves adjacent analysis fields when a model embeds a tool parameter marker between two complete JSON values. The full analysis schema still applies. Excessive JSON nesting requests a corrected response.
 
 - Return a recipe_not_found tool result to the Agent for missing Recipe IDs. Direct API errors and permission handling are unchanged.

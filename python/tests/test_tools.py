@@ -297,3 +297,26 @@ async def test_mixed_handoff_rejects_id_already_executed():
         await drive({'input':'hello'}, create, dispatch, {'cosens_recipe_get'})
     assert caught.value.completed[0]['call_id'] == 'same'
     assert str(caught.value.__cause__) == 'duplicate tool call ID across turns'
+
+
+@pytest.mark.asyncio
+async def test_hidden_recipe_draft_is_not_replayed_as_delivered():
+    call = dict(id='a', type='function', function=dict(name='cosens_recipe_get', arguments='{}'))
+    draft = dict(role='assistant', content='Hidden report', tool_calls=[call])
+    final = NS(choices=[NS(message=dict(role='assistant', content='Final report'), finish_reason='stop')])
+    seen = []
+
+    async def create(req):
+        seen.append(req)
+        if len(seen) == 1:
+            return NS(choices=[NS(message=draft, finish_reason='tool_calls')])
+        return final
+
+    async def dispatch(name, args):
+        return {'version': 1}
+
+    request = {'messages': [{'role': 'user', 'content': 'Report'}]}
+    assert await drive(request, create, dispatch, {'cosens_recipe_get'}) is final
+    assert seen[1]['messages'][-2] == dict(draft, content=None)
+    assert seen[1]['messages'][-1]['tool_call_id'] == 'a'
+    assert draft['content'] == 'Hidden report'
