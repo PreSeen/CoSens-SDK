@@ -2,12 +2,8 @@
 #   python-v<version>      -> PyPI cosens (python/pyproject.toml version)
 #   typescript-v<version>  -> npm cosens (typescript/package.json version)
 #
-# PyPI uses Trusted Publishing (OIDC); no PyPI token is stored. The PyPI project must
-# list this repository, this workflow file (release.yml) and the "pypi" environment as
-# a Trusted Publisher. npm publishes with provenance using the secret NPM_TOKEN (an npm
-# granular access token with read and write permission that bypasses 2FA), stored in the
-# "npm" environment or as an organization secret available to this repository.
-# CONTRIBUTING.md describes the release steps.
+# Both registries trust release.yml via OIDC. The publishing environments
+# are "pypi" and "npm", respectively. See CONTRIBUTING.md for setup.
 name: Release
 
 on:
@@ -52,13 +48,9 @@ jobs:
         with:
           packages-dir: python/dist
 
-  npm:
+  npm-build:
     if: startsWith(github.ref_name, 'typescript-v')
     runs-on: ubuntu-latest
-    environment: npm
-    permissions:
-      contents: read
-      id-token: write
     defaults:
       run:
         working-directory: typescript
@@ -67,29 +59,46 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
           cache: npm
           cache-dependency-path: typescript/package-lock.json
       - name: Check tag matches package version
         run: |
           version=$(node -p "require('./package.json').version")
           test "typescript-v${version}" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
-      - name: Check the npm token is configured
-        run: test -n "${NODE_AUTH_TOKEN}" || { echo "Secret NPM_TOKEN is not set for the npm environment"; exit 1; }
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Install
         run: npm ci
       - name: Build and test
         run: npm run check
-      - name: Publish
-        # A prerelease version (for example 0.11.0-rc.1) goes to the "next" dist-tag, not "latest".
+      - name: Pack the tested SDK
+        run: npm pack --ignore-scripts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: typescript/cosens-*.tgz
+          if-no-files-found: error
+
+  # Only this npm job can request an OIDC token. Do not run SDK lifecycle scripts here.
+  npm:
+    needs: npm-build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ">=22.14.0 <23"
+      - name: Install an npm CLI with trusted publishing support
+        run: npm install --global --ignore-scripts npm@11.21.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+      - name: Publish with OIDC
         run: |
-          version=$(node -p "require('./package.json').version")
+          version="${GITHUB_REF_NAME#typescript-v}"
           case "${version}" in
             *-*) tag=next ;;
             *) tag=latest ;;
           esac
-          npm publish --provenance --access public --tag "${tag}"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm publish "./cosens-${version}.tgz" --ignore-scripts --provenance --access public --tag "${tag}"
