@@ -179,7 +179,7 @@ async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virt
             )
             if (not isinstance(payload, dict) or not isinstance(payload.get("data"), dict)
                     or (not unpack and (not isinstance(payload["data"].get("file_id"), str) or not payload["data"]["file_id"]))):
-                raise MemoryError("CoSens file service returned an unexpected response")
+                raise MemoryError("CoSens file service returned an unexpected response", code="invalid_response")
         except (MemoryError, OSError, asyncio.CancelledError) as error:
             # The server may have stored the bytes even if its response was lost.
             rejected = isinstance(error, MemoryError) and error.status in (400, 401, 403, 404, 405, 413, 415, 422)

@@ -340,10 +340,10 @@ test('a batch is read by its id and invalid fields are kept', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
     seen.push(`${init?.method} ${url}`);
     return init?.method === 'GET'
-      ? Response.json({ ok: true, batch_id: 'batch/1', status: 'processing', files: [] })
+      ? Response.json({ ok: true, batch_id: 'batch/1', status: 'running', files: [] })
       : Response.json({ detail: [{ loc: ['body', 'file_ids'], msg: 'repeated fixture-key' }] }, { status: 422 });
   });
-  assert.equal((await getDocumentBatch('batch/1')).status, 'processing');
+  assert.equal((await getDocumentBatch('batch/1')).status, 'running');
   assert.deepEqual(seen, ['GET https://rsi.cosens.ai/api/memory/document/batches/batch%2F1']);
   await assert.rejects(documentUpload({ fileIds: ['file_1', 'file_1'] }), (error: unknown) => {
     assert.ok(error instanceof MemoryError);

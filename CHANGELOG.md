@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
+## Python 0.11.15
+
+- Python gives a file service reply without a `file_id` the code `invalid_response`.
+
 ## Python 0.11.14 and TypeScript 0.11.1
 
 - Breaking: the Agent can delete a known memory directly, without host approval. Use `memory=False` in Python or `memory: false` in TypeScript to disable Memory entirely. A mistaken deletion may be irreversible.
@@ -12,6 +16,7 @@ Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned s
 - TypeScript accepts the OAuth access token of a signed-in CoSens user in place of an API key: `accessToken` on Memory calls and on the cloud `CloudClient`. Tokens are never read from the environment.
 - TypeScript adds Virtual User management with an access token: `createVirtualUser`, `listVirtualUsers` and `getVirtualUser`.
 - Python and TypeScript errors from Memory, Virtual User management and cloud RSI carry a code for failures without an HTTP answer: `timeout` when the time limit ran out, `network_error` (`service_unavailable` for RSI) otherwise. A 2xx reply that is not the expected JSON has code `invalid_response`, including a Recipe list that is not a list (previously a bare TypeError in TypeScript, an empty list or AttributeError in Python).
+- TypeScript gives a file service reply without a `file_id` the code `invalid_response`.
 - Python and TypeScript accept a plain HTTP base URL only for a service on this machine (`localhost`, `127.0.0.1`, `[::1]`); every other address must be HTTPS.
 - Python and TypeScript return a redacted `invalid_tool_arguments` result when a batch of automatic Memory lookups or recall feedback calls fails schema validation. Valid siblings receive `batch_not_executed`. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Mixed batches still raise before any dispatch.
 

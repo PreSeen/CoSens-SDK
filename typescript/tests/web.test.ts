@@ -273,3 +273,11 @@ test('plain HTTP is accepted only for a service on this machine', async (t) => {
   }
   assert.equal(calls.length, 0);
 });
+
+test('a file service reply without a file_id is invalid_response', async (t) => {
+  mockFetch(t, () => Response.json({ data: {} }));
+  await assert.rejects(
+    uploadFile({ file: new Blob(['x']), filename: 'a.txt', accessToken: 'tok-123456' }),
+    { name: 'MemoryError', code: 'invalid_response', uploadStatus: 'unknown' },
+  );
+});
