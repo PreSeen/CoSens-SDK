@@ -43,6 +43,7 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
   const workspace = join(data_dir, 'outputs');
   return {
     requests, model,
+    diagnose: () => runtime.diagnose({ rules: [{ id: 'change' }] }),
     trace: () => JSON.parse(readFileSync(trace, 'utf8')),
     execute: (context = {}) => {
       mkdirSync(workspace);
@@ -211,4 +212,13 @@ test('current host constraints give the executor concrete JSON and package instr
   assert.match(prompt, /raw JSON/);
   assert.match(prompt, /separate file/);
   assert.match(prompt, /staged files unchanged/);
+});
+
+test('diagnosis can submit only a structured regression result and cannot open files or write traces', async (t) => {
+  const { model, requests, diagnose, trace } = setup(t);
+  const diagnosis = { drop_rule_ids: ['change'], reason: 'Test the overlapping condition.' };
+  model(() => [['RegressionDiagnosis', diagnosis]]);
+  assert.deepEqual(await diagnose(), diagnosis);
+  assert.deepEqual(requests[0].tools.map((tool: any) => tool.function.name), ['RegressionDiagnosis']);
+  assert.throws(trace, { code: 'ENOENT' });
 });

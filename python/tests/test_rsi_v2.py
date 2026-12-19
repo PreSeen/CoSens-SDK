@@ -422,7 +422,9 @@ def test_version_availability_archive_and_restore(client, tmp_path):
     assert recipe["storage_path"] == f"recipes/{recipe_id}"
     for exported_id in (version_id, new_id):
         path = reopened.data_dir / recipe["storage_path"] / exported_id / "RECIPE.md"
-        assert "---\n\nWrite 42" in path.read_text(encoding="utf-8")
+        body = path.read_text(encoding="utf-8")
+        assert "- When saving output: Verify the deliverable" in body
+        assert ("and its encoding" in body) == (exported_id == new_id)
 
     assert reopened.recipe_get(recipe_id, version=version_id)["selected_version"][
         "archived"
@@ -1913,8 +1915,11 @@ def test_recipe_retries_copied_csv_example_with_field_specific_feedback(
     assert completed["status"] == "completed", completed.get("error")
     assert completed["result"]["published"]
     content = client.store.version(completed["recipe_id"], completed["recipe_version_id"])["content"]
-    assert content["description"] == "Write a fixed task answer"
-    assert content["instructions"] == "Write 42 into answer.txt\n\n- When saving output: Verify the deliverable (Do not apply when: no deliverable is requested)"
+    assert content["description"] == "saving output"
+    assert "Write 42 into answer.txt" not in content["instructions"]
+    assert content["instructions"].endswith(
+        "- When saving output: Verify the deliverable (Do not apply when: no deliverable is requested)"
+    )
     assert content["resources"][1]["content"] == generic_contents
     assert len(feedbacks) == 1
     assert "fixed across executions" in prompts[0]

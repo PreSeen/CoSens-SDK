@@ -55,5 +55,6 @@ def test_local_update_keeps_base_resources_through_generation_test_and_frozen_zi
     task = RSIClient(data_dir=data_dir).task_get(execution["id"])
     package = read_recipe_package(Path(task["artifact"]["zip_path"]).read_bytes())
     markdown = package.pop("RECIPE.md")
-    assert b"Write 42 into answer.txt" in markdown
+    assert b"Write 42 into answer.txt" not in markdown
+    assert b"- When saving output: Verify the deliverable" in markdown
     assert package == resources

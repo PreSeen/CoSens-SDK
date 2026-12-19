@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { RSIClient, memoryExperienceSearch, memoryExperienceUpsert } from '../src/index.js';
 import { RSIClient as WorkerClient } from '../src/rsi/client.js';
+import { Engine } from '../src/rsi/engine.js';
 import { digest, jsonChecks } from '../src/rsi/materials.js';
-import { parseProposal, renderProposal, trialIndices } from '../src/rsi/experience.js';
-import type { Runtime } from '../src/rsi/models.js';
+import { parseProposal, planRemovals, renderProposal, trialIndices } from '../src/rsi/experience.js';
+import type { Runtime, TestResult } from '../src/rsi/models.js';
 
 const content = { name: 'Order records', description: 'Preserve the order of records.', instructions: 'Copy the list.' };
 const recalled = (experience_id: string, status: string) => ({
@@ -21,7 +22,9 @@ const recalled = (experience_id: string, status: string) => ({
     side_effect_notes: ['Private caution'] },
 });
 
-function fixture(t: TestContext) {
+const discipline = 'Apply only rules whose conditions hold. Respect each exclusion, the current task and observed tool results.';
+
+function fixture(t: TestContext, extraPattern: object = {}) {
   const data_dir = mkdtempSync(join(tmpdir(), 'rsi-pattern-'));
   const client = new RSIClient({ data_dir, region: 'US-dev', model_id: 'fixture',
     base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
@@ -56,7 +59,8 @@ function fixture(t: TestContext) {
       recalled('exp_old', 'superseded'), recalled('exp_solved', 'addressed'),
       { experience_id: 'ordinary', situation: 'List', action: 'Copy', result: 'Done' },
       { experience_id: 'exp_plain', situation: 'List', action: 'Review', pattern: null },
-      recalled('exp_other', 'open'), recalled('exp_order', 'persistent'),
+      recalled('exp_other', 'open'), { ...recalled('exp_order', 'persistent'),
+        pattern: { ...recalled('exp_order', 'persistent').pattern, ...extraPattern } },
     ] });
     if (url.endsWith('/experiences/batch')) {
       batches.push({ active: worker.recipe_get(base.id).active_version_id, body });
@@ -122,7 +126,10 @@ test('Experience Learning replays the baseline and removes a harmful rule before
   assert.equal(result.result?.published, true);
   assert.equal(result.result?.learning_decision, 'promote');
   assert.deepEqual(result.test_results.map(({ score }) => score), [0.3, 0.8, 1]);
-  assert.deepEqual(runs.slice(2, 4), ['Copy the list.\n\n- When unsorted: Sort alphabetically (Do not apply when: input order matters)', 'Copy the list.\n\n- When ordered: Verify position (Do not apply when: order is irrelevant)']);
+  assert.deepEqual(runs.slice(2, 4), [
+    discipline + '\n\n- When unsorted: Sort alphabetically (Do not apply when: input order matters)',
+    discipline + '\n\n- When ordered: Verify position (Do not apply when: order is irrelevant)',
+  ]);
   assert.deepEqual(runs.slice(4), [runs[3], runs[1]]);
   const confirmations = worker.execution_get(result.id).confirmation_tests!;
   assert.equal(confirmations.length, 2);
@@ -654,7 +661,9 @@ test('scope fields are separate, single-line, nonempty, private and part of rule
   assert.equal(trialIndices(before, lines).length, 0);
   const after = parse({ do_not_apply_when: 'explicitly waived' });
   assert.equal(trialIndices(after, lines).length, 1);
-  assert.equal(renderProposal(after, 0).instructions, content.instructions);
+  assert.deepEqual(renderProposal(after, [0]), {
+    name: content.name, description: 'Follow the current task and host requirements.', instructions: discipline,
+  });
 });
 
 test('copied base rules stay out of shared instructions and historical constraints stay in generation', async (t) => {
@@ -702,4 +711,216 @@ test('a tie on confirmation cannot verify a full winner or demote an addressed p
   assert.equal(items.length, 1);
   assert.equal(items[0].experience_id, 'exp_order');
   assert.equal(items[0].pattern.outcome, 'observed');
+});
+
+test('compiles even paraphrased instructions and descriptions exclusively from surviving rules', async (t) => {
+  const { runtime, run, worker } = fixture(t);
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => ({
+    ...await generate(...args) as object, description: 'Always reorder records', instructions: 'Reorder all records.',
+  });
+  const execute = runtime.execute;
+  const recipes: typeof content[] = [];
+  runtime.execute = async (...args) => {
+    recipes.push(args[0].recipe as typeof content);
+    return execute(...args);
+  };
+  const result = await run();
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.deepEqual(recipes.map((r) => r.description), [
+    'ordered; unsorted', content.description, 'unsorted', 'ordered', 'ordered', content.description,
+  ]);
+  assert.doesNotMatch(JSON.stringify([recipes, worker.execution_get(result.id).learning_draft]), /reorder/i);
+  const winner = worker.store.version(result.recipe_id!, result.recipe_version_id!).content;
+  assert.deepEqual(winner, { name: content.name, description: 'ordered',
+    instructions: discipline + '\n\n- When ordered: Verify position (Do not apply when: order is irrelevant)' });
+});
+
+const earlierRule = { rule_id: 'r', when: 'pending', do_not_apply_when: 'settled', instruction: 'Inspect the sequence',
+  verdict: 'neutral', score: 0.75, comparison_score: 0.75 };
+const earlierEvent = { revision: 2, outcome: 'observed', published: false, attribution: [earlierRule] };
+
+test('the generation model sees bounded prior verdicts and publication independently, without source or version IDs', async (t) => {
+  const { runtime, run } = fixture(t, { outcome: 'observed', published: false, history: [
+    { ...earlierEvent, source_ref: 'private-origin', attribution: [{ ...earlierRule, comparison_version_id: 'private-version' }] },
+    { revision: 1, outcome: 'accepted', attribution: [{ ...earlierRule, verdict: 'helpful' }] },
+  ] });
+  const generate = runtime.generate;
+  let pattern: any;
+  runtime.generate = async (...args) => {
+    pattern = (args[0].experience_learning as any).recalled[0].pattern;
+    return generate(...args);
+  };
+  const execute = runtime.execute;
+  runtime.execute = async (...args) => {
+    assert.doesNotMatch(JSON.stringify(args[0]), /pending|private-origin|private-version|prior|history|Inspect the sequence/);
+    return execute(...args);
+  };
+  const result = await run();
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.equal(pattern.outcome, 'observed');
+  assert.equal(pattern.published, false);
+  assert.deepEqual(pattern.history, [earlierEvent,
+    { revision: 1, outcome: 'accepted', attribution: [{ ...earlierRule, verdict: 'helpful' }] }]);
+});
+
+for (const [label, history] of Object.entries({
+  overflow: Array(9).fill(earlierEvent),
+  current: [{ ...earlierEvent, revision: 3 }],
+  unordered: [{ ...earlierEvent, revision: 1 }, earlierEvent],
+  invalid: [{ ...earlierEvent, published: 'false' }],
+})) test('rejects ' + label + ' history before generation', async (t) => {
+  const { run, runs } = fixture(t, { history });
+  assert.equal((await run()).error?.code, 'invalid_response');
+  assert.deepEqual(runs, []);
+});
+
+function addSuccessRules(runtime: Runtime) {
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const out = await generate(...args) as { patterns: any[]; rules: any[] };
+    out.patterns[1].kind = 'success_pattern';
+    for (const id of ['audit', 'compare'])
+      out.rules.push({ ...out.rules[1], id, instruction: id, when: 'requires ' + id });
+    return out;
+  };
+}
+
+test('diagnosing a regression tries the named subset first and never credits group removal to one rule', async (t) => {
+  const { runtime, run, worker, runs, batches } = fixture(t);
+  addSuccessRules(runtime);
+  const execute = runtime.execute;
+  runtime.execute = async (...args) => {
+    writeFileSync(args[3], JSON.stringify({ messages: [
+      { role: 'assistant', tool_calls: [{ function: { name: runs.length === 1 ? 'read_evidence' : 'write_output',
+        arguments: '{"content":"private-arguments"}' } }] },
+      { role: 'tool', content: 'private-output' },
+    ] }));
+    return execute(...args);
+  };
+  const observed: any[] = [];
+  runtime.diagnose = async (context) => {
+    observed.push(context);
+    return { drop_rule_ids: ['audit', 'change'], reason: 'private-diagnosis' };
+  };
+  const result = await run();
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.equal(observed.length, 1);
+  assert.deepEqual(observed[0].incumbent.actions, ['read_evidence']);
+  assert.deepEqual(observed[0].candidate.actions, ['write_output']);
+  assert.equal(observed[0].incumbent.score, 0.8);
+  assert.equal(observed[0].candidate.score, 0.3);
+  assert.doesNotMatch(JSON.stringify(observed), /private-|exp_order|source_pattern_ids|evidence_locators|workspace/);
+  assert.equal(runs.length, 5);
+  assert.match(runs[2], /compare/);
+  assert.match(runs[2], /Verify position/);
+  assert.doesNotMatch(runs[2], /audit|Sort/);
+  assert.deepEqual(runs.slice(3), [runs[2], runs[1]]);
+  assert.equal(result.result?.published, true);
+  const version = worker.store.version<typeof content>(result.recipe_id!, result.recipe_version_id!);
+  assert.equal(version.content.instructions, runs[2]);
+  assert.equal(version.content.description, 'ordered; requires compare');
+  assert.doesNotMatch(JSON.stringify([result, batches, worker.execution_get(result.id)]), /private-diagnosis/);
+  assert.equal(batches.length, 2);
+  for (const { pattern } of batches[0].body.items) {
+    assert.equal(pattern.outcome, 'observed');
+    for (const row of pattern.attribution) {
+      assert.equal(row.verdict, 'inconclusive');
+      assert.equal(row.comparison_score, null);
+      assert.equal(row.comparison_version_id, undefined);
+    }
+  }
+});
+
+test('regression trials deduplicate the failure core, stop at four and leave the incumbent active', async (t) => {
+  const { runtime, run, worker, base, runs } = fixture(t);
+  addSuccessRules(runtime);
+  runtime.diagnose = async () => ({ drop_rule_ids: ['change', 'audit', 'compare'], reason: 'Test the core' });
+  runtime.assess = async () => ({ verifiable: true, reason: 'Rank',
+    scores: [{ criterion_id: 'order', score: runs.length === 2 ? 0.9 : 0.7, evidence: 'result.txt' }] });
+  const result = await run();
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.equal(result.result?.published, false);
+  assert.equal(worker.recipe_get(base.id).active_version_id, base.active_version_id);
+  assert.equal(runs.length, 6);
+  assert.equal(new Set(runs).size, runs.length);
+  assert.match(runs[2], /Verify position/);
+  assert.doesNotMatch(runs[2], /Sort|audit|compare/);
+  assert.doesNotMatch(runs[3], /Verify position/);
+  assert.doesNotMatch(runs[4], /Sort/);
+  assert.doesNotMatch(runs[5], /audit/);
+});
+
+test('a failed first version tries only the failure core first, with no diagnosis or group attribution', async (t) => {
+  const { client, request, worker, runtime, runs, batches } = fixture(t);
+  addSuccessRules(runtime);
+  runtime.diagnose = async () => assert.fail('no incumbent');
+  const created = await client.execution_create({ evidence: request.evidence, idempotency_key: 'first' });
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(created.id);
+  assert.equal(result.result?.published, true);
+  assert.equal(runs.length, 4);
+  assert.doesNotMatch(runs[1], /Sort|audit|compare/);
+  assert.deepEqual(runs.slice(2), [runs[1], runs[0]]);
+  assert.equal(batches[0].body.items[1].pattern.outcome, 'observed');
+});
+
+for (const ids of [['unknown'], ['change', 'change']]) test('diagnosis rejects invalid rule IDs ' + ids, async (t) => {
+  const { runtime, run, runs, batches } = fixture(t);
+  runtime.diagnose = async () => ({ drop_rule_ids: ids, reason: 'Conflicting rule' });
+  assert.equal((await run()).error?.code, 'invalid_model_output');
+  assert.equal(runs.length, 2);
+  assert.equal(batches.length, 0);
+});
+
+test('failed versions with no regression test grouped removals without attributing blame', async () => {
+  const proposal = parseProposal({ ...content, no_action: false, patterns: [
+    { id: 'p', kind: 'failure_pattern', situation: 'Task', action: 'Check', root_cause: 'Skipped', evidence_locators: ['input'] },
+  ], rules: [0, 1, 2, 3].map((i) => ({ id: 'r' + i, when: 'case ' + i, do_not_apply_when: 'done',
+    instruction: 'Verify ' + i, source_pattern_ids: ['p'] })) }, [], [{ role: 'context', locator: 'input' } as any], true);
+  const base = { status: 'failed', score: 0.6, checks: [],
+    scores: [{ criterion_id: 'a', score: 0.6, evidence: 'check' }] } as unknown as TestResult;
+  assert.deepEqual(await planRemovals(proposal, new Set(), base, base, async () => assert.fail('tie')),
+    [[0], [1], [0, 1], [2, 3]]);
+  const unverified = { ...base, scores: [{ ...base.scores[0], score: null }] };
+  assert.deepEqual(await planRemovals(proposal, new Set(), unverified, base,
+    async () => ({ drop_rule_ids: ['r3', 'r1'], reason: 'Missing evidence' })), [[1, 3], [0], [1], [2]]);
+});
+
+test('recovery after a private trial interruption reuses the diagnosis and completed comparisons', async (t) => {
+  const { worker, client, request, runtime, runs } = fixture(t);
+  const job = await client.execution_create(request);
+  const claim = worker.store.claim('first-worker', 30, 2)!;
+  const interrupted = new Engine(worker, {
+    ...runtime,
+    diagnose: async () => ({ drop_rule_ids: ['change'], reason: 'Unwanted reordering.' }),
+    execute: async (...args) => {
+      if (runs.length === 2) throw new Error('trial interrupted');
+      return runtime.execute(...args);
+    },
+  }, 'first-worker', claim.fence, job.id);
+  await assert.rejects(interrupted.run(), /trial interrupted/);
+  worker.store.db.prepare('UPDATE executions SET lease_until = 0 WHERE id = ?').run(job.id);
+  await worker.run_pending({ runtime: { ...runtime, diagnose: async () => assert.fail('repeated diagnosis') } });
+  const result = await client.execution_get(job.id);
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  assert.equal(result.result?.published, true);
+  assert.equal(runs.length, 5);
+  assert.doesNotMatch(runs[2], /Sort/);
+  assert.deepEqual(runs.slice(3), [runs[2], runs[1]]);
+});
+
+test('removing the only rule is diagnostic and never releases an empty recipe', async (t) => {
+  const { client, request, worker, runtime } = fixture(t);
+  const created = await client.execution_create({ evidence: request.evidence, idempotency_key: 'first' });
+  const generate = runtime.generate;
+  runtime.generate = async (...args) => {
+    const data = await generate(...args) as any;
+    data.rules = data.rules.slice(1);
+    return data;
+  };
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(created.id);
+  assert.equal(result.result?.learning_decision, 'keep');
+  assert.equal(result.test_results.length, 1);
 });

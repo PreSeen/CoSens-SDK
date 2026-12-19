@@ -51,7 +51,9 @@ def chat(tmp_path, monkeypatch):
         client = runtime.ChatRuntime(SimpleNamespace(config=config), "owner", lambda: None)
         client.model_slot = nullcontext
         args = [] if method == "extract_feedback" else [context or {}]
-        if method == "execute":
+        if method == "diagnose":
+            result = client.diagnose(context, trace)
+        elif method == "execute":
             result = client.execute({"no_code_execution": True, **(context or {})}, files, tmp_path / "work", trace)
         else:
             result = getattr(client, method)(*args, files, trace)
@@ -255,3 +257,11 @@ def test_strict_json_keeps_extra_analysis_in_separate_files(chat):
     requests, _ = chat("execute", [[]], context={"environment_constraints": ["strict_json"]})
     prompt = requests[0]["messages"][0]["content"]
     assert "separate file" in prompt and "additional fields" in prompt
+
+
+def test_diagnosis_has_no_evidence_access(chat):
+    diagnosis = dict(drop_rule_ids=["a", "b"], reason="Conflicting rounding.")
+    requests, result = chat("diagnose", [[("RegressionDiagnosis", diagnosis)]], context={"rules": []})
+    assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["RegressionDiagnosis"]
+    assert "executor-trace" not in str(requests)
+    assert result == diagnosis

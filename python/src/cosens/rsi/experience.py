@@ -25,9 +25,24 @@ class Attribution(BaseModel):
     when: Text | None = None
     do_not_apply_when: Text | None = None
     instruction: Text | None = None
+    score: float | None = Field(default=None, strict=True, ge=0, le=1)
+    comparison_score: float | None = Field(default=None, strict=True, ge=0, le=1)
+
+
+Outcome = Literal["observed", "accepted", "rejected", "helpful", "harmful", "suspected_harmful"]
+
+
+class Impact(BaseModel):
+    revision: int = Field(strict=True, gt=0)
+    published: StrictBool | None = None
+    outcome: Outcome
+    attribution: list[Attribution] = Field(min_length=1, max_length=4)
 
 
 class PatternState(BaseModel):
+    outcome: Outcome | None = None
+    published: StrictBool | None = None
+    history: list[Impact] | None = Field(default=None, max_length=8)
     kind: Kind
     root_cause: str
     status: Literal["persistent", "open", "addressed", "superseded"]
@@ -36,6 +51,15 @@ class PatternState(BaseModel):
     side_effect_notes: list[str]
     attribution: list[Attribution] | None = Field(default=None, max_length=4)
     environment_constraints: list[Constraint] | None = Field(default=None, max_length=3)
+
+    @model_validator(mode="after")
+    def validate_history(self):
+        previous = self.revision
+        for event in self.history or ():
+            if event.revision >= previous:
+                raise ValueError("History must precede the current revision in descending order")
+            previous = event.revision
+        return self
 
 
 class ContextEpisode(BaseModel):
@@ -87,6 +111,11 @@ class Rule(Contract):
         if self.when.casefold() == self.do_not_apply_when.casefold():
             raise ValueError("Rule activation and exclusion must differ")
         return self
+
+
+class RegressionDiagnosis(Contract):
+    drop_rule_ids: list[Identifier] = Field(max_length=4)
+    reason: Text
 
 
 class LearningRecipe(RecipeContent):
@@ -175,6 +204,16 @@ def render(instructions, rules):
     return instructions.rstrip() + "\n\n" + "\n".join(map(render_rule, rules))
 
 
+def render_subset(content, instructions, rules):
+    # A removed rule must disappear from both the body and the package front matter.
+    description = "; ".join(rule["when"][:90] for rule in rules)[:240]
+    return {
+        **content,
+        "description": description or "Follow the current task and host requirements.",
+        "instructions": render(instructions, rules),
+    }
+
+
 def trial_indices(plan, existing, base):
     """Spend at most two extra replays on changes that can affect the decision."""
     if base and base["status"] == "passed" and base["score"] == 1:
@@ -198,7 +237,7 @@ JSON_DELIVERY = (
 )
 
 
-def compile_plan(content, recalled, files, literals, *, existing="", constraints=()):
+def compile_plan(content, recalled, files, literals, *, constraints=()):
     patterns = content.pop("patterns")
     rules = content.pop("rules")
     no_action = content.pop("no_action")
@@ -220,24 +259,17 @@ def compile_plan(content, recalled, files, literals, *, existing="", constraints
     for rule in rules:
         if not set(rule["source_pattern_ids"]) <= sources:
             raise ModelOutputError("Rule must cite a currently evidenced pattern")
-    # A copied rule in the common procedure would survive its own removal trial.
-    generated = {line.strip() for line in existing.splitlines() if line.strip().startswith("- When ")}
-    generated.update(map(render_rule, rules))
-    if generated:
-        content["instructions"] = "\n".join(
-            line for line in content["instructions"].splitlines() if line.strip() not in generated
-        ).strip()
-        if not no_action and not content["instructions"]:
-            raise ModelOutputError("A reusable core procedure is required apart from the rules")
-    # Keep the host's output contract in the shared procedure, even when replay removes a rule.
-    if not no_action and any(f.get("verify_json_as") for f in files) and JSON_DELIVERY not in content["instructions"]:
-        content["instructions"] = content["instructions"].rstrip() + "\n\n" + JSON_DELIVERY
+    # Keep only host-owned statements outside rule units. Free prose can repeat
+    # a rule in a different form and make its removal impossible to measure.
+    common = "Apply only rules whose conditions hold. Respect each exclusion, the current task and observed tool results."
+    if any(f.get("verify_json_as") for f in files):
+        common += "\n\n" + JSON_DELIVERY
     # Retain version references for the later write, without copying Memory into the queue.
     revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
     verified = [item["experience_id"] for item in recalled if item.get("pattern", {}).get("status") == "addressed"]
     plan = dict(patterns=patterns, rules=rules, revisions=revisions, verified=verified,
-                instructions=content["instructions"], no_action=no_action, environment_constraints=list(constraints))
-    content["instructions"] = render(plan["instructions"], rules)
+                instructions=common, no_action=no_action, environment_constraints=list(constraints))
+    proposed = render_subset(content, common, rules)
     private = set(get_args(Constraint)) | locators | {item["experience_id"] for item in recalled}
     private.update(note for item in recalled if "pattern" in item for note in item["pattern"]["side_effect_notes"] if note)
     for item in recalled:
@@ -245,8 +277,9 @@ def compile_plan(content, recalled, files, literals, *, existing="", constraints
             private.update(context["related_experience_ids"])
             for record in (*context["episodes"], *context["entities"]):
                 private.update(value for value in record.values() if value)
-    if any(token in text for text in recipe_rule_text(content) for token in private):
+    if any(token in text for doc in (content, proposed) for text in recipe_rule_text(doc) for token in private):
         raise ModelOutputError("Recipe contains private evidence or experience identifiers")
+    content.update(proposed)
     return plan
 
 
@@ -267,6 +300,43 @@ def wins(candidate, base):
         if previous["passed"] and (index >= len(checks) or not checks[index]["passed"]):
             return False
     return base["status"] == "failed" or candidate["score"] > base["score"]
+
+
+def regressed(full, base):
+    if not base:
+        return False
+    scores = {s["criterion_id"]: s["score"] for s in full["scores"]}
+    return (
+        (base["status"] == "passed" and full["status"] == "failed")
+        or any(prev["passed"] and not curr["passed"] for prev, curr in zip(base["checks"], full["checks"]))
+        or any(p["score"] is not None and (scores.get(p["criterion_id"]) is None
+               or scores[p["criterion_id"]] < p["score"]) for p in base["scores"])
+    )
+
+
+def candidate_subsets(plan, existing, full, base, blamed):
+    """Return distinct omitted index tuples. Budget includes the full proposal."""
+    rules = plan["rules"]
+    singles = trial_indices(plan, existing, base)
+    if not singles:
+        return []
+    regression = regressed(full, base)
+    # Without an incumbent the first passed proposal still needs independent evidence.
+    if not regression and full["status"] != "failed":
+        return [(i,) for i in singles]
+    failures = {p["id"] for p in plan["patterns"] if p["kind"] == "failure_pattern"}
+    core_drop = tuple(i for i, r in enumerate(rules) if failures.isdisjoint(r["source_pattern_ids"]))
+    blame_drop = tuple(i for i, r in enumerate(rules) if r["id"] in blamed)
+    groups = [drop for drop in (blame_drop, core_drop) if 0 < len(drop) < len(rules)]
+    if regression:
+        # Once a new interaction regresses, even an unchanged rule may be involved.
+        groups.extend((i,) for i in range(len(rules)))
+    else:
+        groups.extend((i,) for i in singles)
+        if base and len(rules) > 1:
+            mid = len(rules) // 2
+            groups.extend((tuple(range(mid)), tuple(range(mid, len(rules)))))
+    return list(dict.fromkeys(groups))[:4 if base else 2]
 
 
 def objective_gain(candidate, comparison):

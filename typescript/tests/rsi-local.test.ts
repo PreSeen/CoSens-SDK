@@ -1592,12 +1592,13 @@ test('all clarification answers create one continuation and only the corrected v
             assert.ok(continuationId);
             assert.equal(client.execution_list().length, 2);
           }
+          const fields = proposalFields(files);
+          fields.rules[0].instruction = generationCalls === 1 ? 'Write decimal' : 'Write hexadecimal';
           return {
             name: 'Number format',
             description: 'Format a number',
-            ...proposalFields(files),
-            instructions:
-              generationCalls === 1 ? 'Write decimal' : 'Write hexadecimal',
+            ...fields,
+            instructions: 'Write in the selected format.',
           };
         },
         async execute(context, files, workspace) {
@@ -1608,7 +1609,8 @@ test('all clarification answers create one continuation and only the corrected v
           );
           assert.equal(
             (context.recipe as { instructions: string }).instructions,
-            replayCalls++ === 0 ? 'Write hexadecimal\n\n- When finished: Check the output (Do not apply when: only planning)' : 'Write hexadecimal',
+            'Apply only rules whose conditions hold. Respect each exclusion, the current task and observed tool results.'
+              + (replayCalls++ === 0 ? '\n\n- When finished: Write hexadecimal (Do not apply when: only planning)' : ''),
           );
           writeFileSync(join(workspace, 'result.txt'), '0x2a');
         },
@@ -1868,7 +1870,9 @@ test('an expired worker lease resumes the graph without regenerating the candida
           ...runtime,
           async generate(context, files, trace) {
             assert.deepEqual(context.base_recipe, latest!.content);
-            return { ...await runtime.generate(context, files, trace) as object, instructions: 'Write a concise answer.' };
+            const next = await runtime.generate(context, files, trace) as { rules: { instruction: string }[] };
+            next.rules[0].instruction = 'Write a concise answer.';
+            return next;
           },
           async execute(context, files, workspace) {
             assert.ok(!files.some((file) => file.role === 'recipe'));
@@ -1878,7 +1882,7 @@ test('an expired worker lease resumes the graph without regenerating the candida
           async assess(context, files) {
             assert.ok(!files.some((file) => file.role === 'recipe'));
             assert.ok(!JSON.stringify(context).includes(recipeText));
-            const score = (context.recipe as { instructions: string }).instructions.startsWith('Write a concise') ? 1 : 0.8;
+            const score = (context.recipe as { instructions: string }).instructions.includes('Write a concise') ? 1 : 0.8;
             return { verifiable: true, reason: 'Checked', scores: [{ criterion_id: 'exists', score, evidence: 'test/answer.txt' }] };
           },
         },

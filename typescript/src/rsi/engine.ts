@@ -1,6 +1,6 @@
 import { compactAnalysis } from './execution-data.js';
 import {
-  environmentConstraints, objectiveGain, improves, parseProposal, recallExperiences, renderProposal, trialIndices, sendEvents, experienceEvents, type LearningDraft,
+  environmentConstraints, objectiveGain, improves, parseProposal, recallExperiences, renderProposal, planRemovals, sendEvents, experienceEvents, type LearningDraft,
 } from './experience.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
@@ -51,13 +51,13 @@ import {
   type Version,
 } from './models.js';
 
-function trialId(versionId: string, index: number) {
-  return 'version_' + digest(Buffer.from(`ablation:${versionId}:${index}`)).slice(0, 32);
+function trialId(versionId: string, omitted: number[]) {
+  return 'version_' + digest(Buffer.from(`ablation:${versionId}:${omitted.join(',')}`)).slice(0, 32);
 }
 
 interface Trial {
   original: Version<RecipeContent>;
-  index: number;
+  omitted: number[];
 }
 
 interface Candidate {
@@ -411,16 +411,17 @@ export class Engine {
         join(this.directory(state.revision), `generate-${round}.json`),
         reuseRecipe,
       );
-      const proposal = parseProposal(generated, recalled, files, !!base, base?.content.instructions);
+      const proposal = parseProposal(generated, recalled, files, !!base);
+      const { description, instructions, ...plan } = proposal;
       draft = {
-        source_ref, proposal, environment_constraints,
+        source_ref, proposal: plan, environment_constraints,
         revisions: recalled.map((row) => [row.experience_id, row.pattern?.revision ?? 0]),
         verified: recalled.filter((row) => row.pattern?.status === 'addressed').map((row) => row.experience_id),
       };
-      content = proposal.no_action ? { ...base!.content } : renderProposal(proposal);
+      content = proposal.no_action ? { ...base!.content } : renderProposal(proposal, [], environment_constraints);
       if (typeof context.recipe_name === 'string')
         content.name = context.recipe_name;
-      const fields = Object.values(content);
+      const fields = [...Object.values(content), proposal.name, description, instructions];
       for (const item of draft.proposal.patterns)
         fields.push(item.situation, item.action, item.root_cause);
       if (!literals.foundIn(fields)) break;
@@ -498,13 +499,24 @@ export class Engine {
     const wins = improves(full, base);
     let selected = full;
     let removal: Trial | undefined;
-    for (const { index, rule } of trialIndices(draft.proposal, existing, base)) {
-      const version_id = trialId(original.id, index);
-      const trial = (await this.test({ ...state, candidate: { ...candidate, version_id } }, { original, index })).test;
-      trials.set(rule.id, trial);
-      if (!wins && improves(trial, base) && improves(trial, selected)) {
+    // Persist only the ordered subsets, so a resumed evaluation cannot diagnose twice or change its budget.
+    const removals = draft.removals ?? await planRemovals(
+      draft.proposal, existing, full, base, this.runtime.diagnose?.bind(this.runtime),
+    );
+    if (!draft.removals && removals.length) {
+      this.store.tx(() => {
+        const current = this.guard(state.revision);
+        this.store.save({ ...current, learning_draft: { ...draft, removals } });
+      });
+    }
+    for (const omitted of removals) {
+      const version_id = trialId(original.id, omitted);
+      const trial = (await this.test({ ...state, candidate: { ...candidate, version_id } }, { original, omitted })).test;
+      if (omitted.length === 1) trials.set(draft.proposal.rules[omitted[0]].id, trial);
+      if (omitted.length < draft.proposal.rules.length && !wins && improves(trial, base) && improves(trial, full)) {
         selected = trial;
-        removal = { original, index };
+        removal = { original, omitted };
+        break;
       }
     }
     let promote = improves(selected, base);
@@ -518,7 +530,8 @@ export class Engine {
       promote = improves(winner.test, other.test);
       if (!promote) selected = full;
       // A repeated win over the incumbent tells us nothing more about the omitted rule.
-      else if (removal && comparison === full) confirmedRemoval = draft.proposal.rules[removal.index].id;
+      else if (removal?.omitted.length === 1 && comparison === full)
+        confirmedRemoval = draft.proposal.rules[removal.omitted[0]].id;
     }
     return {
       candidate: { ...candidate, version_id: selected.version_id }, test: selected,
@@ -590,8 +603,9 @@ export class Engine {
     }
   }
 
-  private trialContent(execution: Execution, { original, index }: Trial) {
-    return { ...renderProposal(execution.learning_draft!.proposal, index), name: original.content.name };
+  private trialContent(execution: Execution, { original, omitted }: Trial) {
+    const { proposal, environment_constraints } = execution.learning_draft!;
+    return { ...renderProposal(proposal, omitted, environment_constraints), name: original.content.name };
   }
 
   private async runTest(
@@ -837,11 +851,11 @@ export class Engine {
     const original = this.store.operation<RecipeContent>('recipe:' + draft.source_ref)!;
     if (candidate.version_id !== original.id) {
       // Only a promotion may turn a private comparison into a Recipe version.
-      const index = draft.proposal.rules.findIndex((_, i) => trialId(original.id, i) === candidate.version_id);
-      if (index < 0) fail('invalid_state', 'Unknown rule comparison');
+      const omitted = draft.removals?.find((indices) => trialId(original.id, indices) === candidate.version_id);
+      if (!omitted) return fail('invalid_state', 'Unknown rule comparison');
       const recipe = this.store.get<Recipe>(candidate.recipe_id, 'recipe');
-      const version = this.store.append(recipe, this.trialContent(execution, { original, index }),
-        `ablation:${original.id}:${index}`, original.provenance, undefined, candidate.version_id);
+      const version = this.store.append(recipe, this.trialContent(execution, { original, omitted }),
+        `ablation:${original.id}:${omitted.join(',')}`, original.provenance, undefined, candidate.version_id);
       const resources = this.recipeResources(original);
       if (resources.size) stageRecipePackageFiles(this.recipeVersionDirectory(version), resources);
       execution.test_results.push(state.test!);

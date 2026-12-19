@@ -107,8 +107,16 @@ def test_paired_replay_keeps_ties_and_skips_unchanged_rules(client, tmp_path, ev
     assert "exp_old" not in str(second["test_results"])
 
 
+class TwoRuleRuntime(LearningRuntime):
+    def generate(self, *args):
+        data = super().generate(*args)
+        data["rules"].append(dict(data["rules"][0], id="save", when="writing the final answer",
+                                  instruction="Save the verified answer"))
+        return data
+
+
 def test_ablation_only_changes_the_rule(client, tmp_path, events):
-    class FormattingRegression(LearningRuntime):
+    class FormattingRegression(TwoRuleRuntime):
         def execute(self, context, *args):
             self.output = "42.0" if "Check decimal" in context["recipe"]["instructions"] else "42"
             return super().execute(context, *args)
@@ -569,7 +577,7 @@ def test_model_only_promotion_needs_a_fresh_private_pair(client, tmp_path, event
 def test_unconfirmed_model_regression_is_only_a_caution(client, tmp_path, events, second, outcome, published):
     scores = iter([.4, 1, *second])
 
-    class Weak(LearningRuntime):
+    class Weak(TwoRuleRuntime):
         def assess(self, *args):
             result = super().assess(*args)
             result["scores"][0]["score"] = next(scores)
@@ -594,3 +602,116 @@ def test_unconfirmed_preference_never_demotes_verified_pattern():
                 revisions={"p": 3}, verified=["p"])
     state = dict(execution_id="e", recipe_id="r", input_revision=1, round=1)
     assert feedback(state, plan, False, full, full, {"r": trial}, None) == []
+
+
+def test_atomic_recipe_never_repeats_an_ablated_decision(client, tmp_path, events):
+    seen = []
+
+    class Echo(LearningRuntime):
+        def generate(self, *args):
+            return dict(super().generate(*args), description="Only for numbers. Always check decimal notation.",
+                        instructions="Procedure: require decimals. Verify: all numbers must use decimals.")
+
+        def execute(self, context, *args):
+            seen.append(context["recipe"])
+            return super().execute(context, *args)
+
+    result = learn(client, tmp_path, Echo())
+    assert result["result"]["published"]
+    full, reduced = seen
+    assert full["description"] == "writing numbers"
+    assert full["instructions"].lower().count("decimal") == 1
+    assert "decimal" not in str(reduced).lower() and "writing numbers" not in str(reduced)
+    assert reduced["instructions"]
+
+
+def test_older_rule_impacts_survive_new_inconclusive_evidence():
+    from cosens.rsi.experience import recall
+    old = dict(revision=1, published=False, outcome="suspected_harmful", attribution=[
+        dict(rule_id="label", when="writing labels", do_not_apply_when="writing numbers",
+             instruction="Use units", verdict="suspected_harmful", score=.5, comparison_score=.9),
+    ])
+    row = dict(experience_id="a", situation="Units", action="Check", pattern=dict(
+        kind="failure_pattern", root_cause="Units", revision=2, recurrence_count=1,
+        status="open", side_effect_notes=[], outcome="observed", published=False,
+        history=[{**old, "source_ref": "private trajectory"}], attribution=[],
+    ))
+    store = type("Fake", (), {"search": lambda *args, **kwargs: [row]})()
+    result, = recall(store, [{"description": "Check units"}])
+    assert result["pattern"]["history"] == [old]
+    assert result["pattern"]["outcome"] == "observed" and not result["pattern"]["published"]
+
+
+def test_diagnosed_pair_is_removed_together_without_individual_blame(client, tmp_path, events):
+    base = learn(client, tmp_path, LearningRuntime())
+    seen, diagnoses = [], []
+
+    class Regress(LearningRuntime):
+        def generate(self, *args):
+            data = super().generate(*args)
+            data["rules"] = [dict(data["rules"][0], id=f"r{i}", when=f"trigger {i}", instruction=f"step {i}")
+                             for i in range(4)]
+            return data
+
+        def diagnose(self, context, trace_path):
+            diagnoses.append(context)
+            return dict(drop_rule_ids=["r3", "r1"], reason="Together these introduce rounding.")
+
+        def execute(self, context, *args):
+            seen.append(context["recipe"])
+            return super().execute(context, *args)
+
+        def assess(self, *args):
+            result = super().assess(*args)
+            text = seen[-1]["instructions"]
+            result["scores"][0]["score"] = .85 if "decimal" in text else .4 if "step 1" in text or "step 3" in text else 1
+            return result
+
+    result = learn(client, tmp_path, Regress(), base["recipe_version_id"])
+    assert result["status"] == "completed", result["error"]
+    assert len(diagnoses) == 1
+    assert diagnoses[0]["candidate"]["score"] == .4 and diagnoses[0]["incumbent"]["score"] == .85
+    assert "trace_path" not in str(diagnoses)
+    assert result["result"]["published"]
+    assert len(result["rule_trials"]) == 1 and len(result["confirmation_tests"]) == 2
+    assert seen[2] == seen[3]
+    assert "trigger 1" not in str(seen[2]) and "trigger 3" not in str(seen[2])
+    assert seen[2]["description"] == "trigger 0; trigger 2"
+    assert all(r["verdict"] == "inconclusive" for r in events[-1]["pattern"]["attribution"])
+
+
+def test_regression_subsets_are_bounded_deduplicated_and_core_first():
+    from cosens.rsi.experience import candidate_subsets
+    plan = dict(patterns=[dict(id="p", kind="failure_pattern"), dict(id="q", kind="success_pattern")],
+                rules=[dict(id=f"r{i}", when="on", instruction=str(i), do_not_apply_when="off",
+                            source_pattern_ids=["p" if i < 2 else "q"]) for i in range(4)])
+    base = dict(status="passed", score=.85, checks=[], scores=[])
+    full = dict(status="failed", score=.4, checks=[], scores=[])
+    assert candidate_subsets(plan, "", full, base, ["r2", "r3"]) == [(2, 3), (0,), (1,), (2,)]
+    assert candidate_subsets(plan, "", full, base, ["r1", "r3"]) == [(1, 3), (2, 3), (0,), (1,)]
+
+
+@pytest.mark.parametrize("revisions", [[4], [3, 3], [2, 3]])
+def test_rule_impacts_must_precede_current_revision_in_descending_order(revisions):
+    from pydantic import ValidationError
+    from cosens.rsi.experience import PatternState
+
+    with pytest.raises(ValidationError):
+        PatternState.model_validate(dict(
+            kind="failure_pattern", root_cause="Units", revision=4, recurrence_count=1, status="open",
+            side_effect_notes=[], history=[dict(
+                revision=revision, outcome="observed", attribution=[dict(rule_id="r", verdict="neutral")],
+            ) for revision in revisions],
+        ))
+
+
+def test_removing_only_rule_is_evidence_not_an_empty_release(client, tmp_path, events):
+    class BadRule(LearningRuntime):
+        def execute(self, context, *args):
+            self.output = "42.0" if "Check decimal" in context["recipe"]["instructions"] else "42"
+            return super().execute(context, *args)
+
+    result = learn(client, tmp_path, BadRule())
+    assert result["result"]["learning_decision"] == "keep"
+    assert not result["result"]["published"] and len(result["test_results"]) == 1
+    assert events[0]["pattern"]["outcome"] == "harmful"

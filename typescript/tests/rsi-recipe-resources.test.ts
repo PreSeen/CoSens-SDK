@@ -59,7 +59,10 @@ test('local update keeps Recipe resources through generation, testing, and the f
           { path: 'scripts/report.py', size: 17, text: 'print("fixture")\n' },
           { path: 'templates/example.txt', size: 18, text: 'Reusable template\n' },
         ]);
-        return { ...proposalFields(files), ...content, instructions: 'Create answer.txt from the template.' };
+        const fields = proposalFields(files);
+        fields.rules[0].when = 'creating a report';
+        fields.rules[0].instruction = 'Create answer.txt from the template.';
+        return { ...fields, ...content };
       },
       async execute(context, _files, workspace, trace) {
         assert.deepEqual(context.environment_constraints, ['package_read_only']);

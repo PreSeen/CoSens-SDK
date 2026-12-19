@@ -462,6 +462,7 @@ export interface ClarificationAnswer {
   idempotency_key?: string;
 }
 export interface Runtime {
+  diagnose?(context: Record<string, unknown>): Promise<unknown>;
   extract_feedback?(
     files: EvidenceFile[],
     trace_path: string,

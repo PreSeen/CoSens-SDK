@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import TypedDict
 
 from pydantic import ValidationError
@@ -361,10 +363,9 @@ class Engine:
                     self.directory(state) / f"generate-{round_number}.json",
                 )
             ).model_dump(exclude_defaults=True)
-            existing = context.get("base_recipe", "")
+            original_fields = list(recipe_rule_fields(content))
             plan = experience.compile_plan(
                 content, recalled, files, literals, constraints=constraints,
-                existing=existing["instructions"] if isinstance(existing, dict) else existing,
             )
             if plan["no_action"]:
                 if not base:
@@ -384,7 +385,7 @@ class Engine:
                     "Recipe resources exceed the configured file limits"
                 )
             blocked_field = next(
-                (name for name, value in recipe_rule_fields(content) if literals.found_in((value,))),
+                (name for name, value in original_fields + list(recipe_rule_fields(content)) if literals.found_in((value,))),
                 None,
             )
             if blocked_field is None:
@@ -712,6 +713,52 @@ class Engine:
             results.append({**check, "passed": passed})
         return results
 
+    def _diagnose_regression(self, state, plan, full, base, existing):
+        diagnose = getattr(self.runtime, "diagnose", None)
+        if (not diagnose or len(plan["rules"]) < 2 or not experience.regressed(full, base)
+                or not experience.trial_indices(plan, existing, base)):
+            return []
+        key = state["version_id"]
+        if "drop_rule_ids" in plan:
+            return plan["drop_rule_ids"]
+
+        def summary(test):
+            # Read only the recorded action names. Never give the diagnosis tools,
+            # raw arguments, tool output, the answer key, or historical Memory.
+            trace = Path(test["trace_path"])
+            if not trace.is_absolute():
+                trace = self.store.root / trace
+            expected = Path(test["workspace"]).parent / "executor-trace.json"
+            root = (self.store.root / "executions" / self.execution_id).resolve()
+            if trace.resolve() != (self.store.root / expected).resolve() or not trace.resolve().is_relative_to(root):
+                raise ValueError("Unexpected regression trace location")
+            messages = json.loads(trace.read_text(encoding="utf-8")).get("messages", [])
+            actions = [
+                call["function"]["name"][:64] for message in messages if message["role"] == "assistant"
+                for call in message.get("tool_calls") or []
+            ]
+            return {
+                "status": test["status"], "score": test["score"], "actions": actions[-32:],
+                "checks": [{"kind": c["kind"], "passed": c["passed"]} for c in test["checks"][:32]],
+                "scores": [{"criterion_id": s["criterion_id"][:100], "score": s["score"],
+                            "evidence": (s.get("evidence") or "")[:180]} for s in test["scores"][:32]],
+            }
+
+        rules = [{k: r[k] for k in ("id", "when", "do_not_apply_when", "instruction")} for r in plan["rules"]]
+        response = diagnose(
+            {"rules": rules, "incumbent": summary(base), "candidate": summary(full)},
+            self.directory(state) / f"diagnose-{state['round']}.json",
+        )
+        ids = experience.RegressionDiagnosis.model_validate(response).drop_rule_ids
+        if len(set(ids)) != len(ids) or not set(ids) <= {r["id"] for r in rules}:
+            raise ModelOutputError("Regression diagnosis must name unique candidate rules")
+        # Persist only the choice with the private plan so retries cannot change the experiment.
+        with self.store.transaction() as conn:
+            execution = self.store.guard(conn, self.execution_id, self.owner, self.fence, state["input_revision"])
+            execution["learning_plans"][key]["drop_rule_ids"] = ids
+            self.store.save(conn, execution)
+        return ids
+
     def evaluate_candidates(self, state):
         execution = self.guard(state["input_revision"])
         if execution.get("test_request"):
@@ -732,21 +779,25 @@ class Engine:
         trials = {}
         selected = full
         rescue = None
-        for index in experience.trial_indices(plan, existing, base):
-            rule = plan["rules"][index]
-            remaining = plan["rules"][:index] + plan["rules"][index + 1:]
-            key = f"ablation:{version['id']}:{index}"
+        blamed = self._diagnose_regression(state, plan, full, base, existing)
+        for omitted in experience.candidate_subsets(plan, existing, full, base, blamed):
+            remaining = [rule for i, rule in enumerate(plan["rules"]) if i not in omitted]
+            key = f"ablation:{version['id']}:" + ",".join(map(str, omitted))
             trial = {
                 **version, "id": "version_" + digest(key.encode())[:32],
-                "content": {**version["content"], "instructions": experience.render(plan["instructions"], remaining)},
+                "content": experience.render_subset(version["content"], plan["instructions"], remaining),
             }
             reduced = self.test({
                 **state, "version_id": trial["id"], "trial": trial, "trial_base": version,
             })["test"]
-            trials[rule["id"]] = reduced
-            if (not experience.wins(full, base) and experience.wins(reduced, base)
+            # Group removal can rescue a proposal, but cannot establish individual causality.
+            removed = plan["rules"][omitted[0]]["id"] if len(omitted) == 1 else None
+            if removed is not None:
+                trials[removed] = reduced
+            if (remaining and not experience.wins(full, base) and experience.wins(reduced, base)
                     and experience.wins(reduced, selected)):
-                selected, rescue = reduced, (trial, key, remaining, rule["id"])
+                selected, rescue = reduced, (trial, key, remaining, removed)
+                break
 
         promote = experience.wins(selected, base)
         comparison = base or (full if rescue else None)
