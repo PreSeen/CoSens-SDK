@@ -32,13 +32,23 @@ def _bounded_integer(value, name, minimum, maximum):
     return value
 
 
+def _is_header_token(value):
+    return isinstance(value, str) and bool(value) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def _bare_access_token(value):
+    if not _is_header_token(value):
+        raise ValueError("access_token must be a bare OAuth access token")
+    return value
+
+
 def _path_part(value):
     if not isinstance(value, str) or not value or value in {".", ".."}:
         raise ValueError("resource ID must be a nonempty safe path segment")
     return quote(value, safe="")
 
 
-async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_url=None, api_key=None):
+async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     return await _request(
         "POST",
         "/recall",
@@ -46,47 +56,47 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
             "query": query,
             "token_budget": _bounded_integer(token_budget, "token_budget", 1, 8000),
         },
-        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
     )
 
 
 
-async def agent_memory_recall(*, query, thread_id=None, valid_at=None, sort_by=None, start_time=None, end_time=None, limit=None, detailed=None, virtual_user_id=None, base_url=None, api_key=None):
-    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
-    return await _request("POST", "/sdk/memory_recall", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+async def agent_memory_recall(*, query, thread_id=None, valid_at=None, sort_by=None, start_time=None, end_time=None, limit=None, detailed=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}
+    return await _request("POST", "/sdk/memory_recall", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def memory_get(*, uuid, object_type=None, hops=None, limit=None, virtual_user_id=None, base_url=None, api_key=None):
-    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
-    return await _request("POST", "/sdk/memory_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+async def memory_get(*, uuid, object_type=None, hops=None, limit=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}
+    return await _request("POST", "/sdk/memory_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def timeline_get(*, thread_id, start_time=None, end_time=None, limit=None, order=None, include_summary=None, include_episodes=None, virtual_user_id=None, base_url=None, api_key=None):
-    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key") and v is not None}
-    return await _request("POST", "/sdk/timeline_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+async def timeline_get(*, thread_id, start_time=None, end_time=None, limit=None, order=None, include_summary=None, include_episodes=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}
+    return await _request("POST", "/sdk/timeline_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def recall_feedback(*, items, virtual_user_id=None, base_url=None, api_key=None):
-    return await _request("POST", "/sdk/recall_feedback", {"items": items}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+async def recall_feedback(*, items, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    return await _request("POST", "/sdk/recall_feedback", {"items": items}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
-async def memory_write(*, data, created_at=None, virtual_user_id=None, base_url=None, api_key=None):
+async def memory_write(*, data, created_at=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     if not isinstance(data, str) or not data.strip() or len(data.encode("utf-8")) > 30000:
         raise ValueError("data must be nonempty and at most 30000 UTF-8 bytes")
     body = {"data": data}
     if created_at is not None:
         body["created_at"] = created_at
-    return await _request("POST", "/write", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("POST", "/write", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def memory_delete(*, uuid, target_type, virtual_user_id=None, base_url=None, api_key=None):
+async def memory_delete(*, uuid, target_type, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     if not isinstance(uuid, str) or not uuid.strip():
         raise ValueError("uuid must be a nonempty string")
     if target_type not in ("episode", "entity", "edge", "document"):
         raise ValueError("invalid target_type")
-    return await _request("POST", "/delete", {"uuid": uuid, "target_type": target_type}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("POST", "/delete", {"uuid": uuid, "target_type": target_type}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def user_get(*, query=None, include_private=False, virtual_user_id=None, base_url=None, api_key=None):
+async def user_get(*, query=None, include_private=False, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     """Read the selected user's profile; private memories are excluded by default."""
     if not isinstance(include_private, bool):
         raise ValueError("include_private must be a boolean")
@@ -95,7 +105,7 @@ async def user_get(*, query=None, include_private=False, virtual_user_id=None, b
     body = {"include_private": include_private}
     if query is not None:
         body["query"] = query
-    return await _request("POST", "/user/get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("POST", "/user/get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
 async def memory_ingest(
@@ -109,6 +119,7 @@ async def memory_ingest(
     virtual_user_id=None,
     base_url=None,
     api_key=None,
+    access_token=None,
 ):
     if (
         not isinstance(request_key, str)
@@ -133,10 +144,10 @@ async def memory_ingest(
         body["expected_revision"] = _bounded_integer(
             expected_revision, "expected_revision", 0, 2**53 - 1
         )
-    return await _request("POST", "/ingest", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("POST", "/ingest", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virtual_user_id=None, base_url=None, api_key=None):
+async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     """Store a local file in the CoSens file service, the first step of a document upload.
 
     Returns the stored file, including its ``file_id``. With ``unpack=True`` the file
@@ -163,7 +174,7 @@ async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virt
                 files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
                 default_url=_FILE_SERVICE_URL,
                 timeout=300.0,
-                virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+                virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
             )
             if (not isinstance(payload, dict) or not isinstance(payload.get("data"), dict)
                     or (not unpack and (not isinstance(payload["data"].get("file_id"), str) or not payload["data"]["file_id"]))):
@@ -194,6 +205,7 @@ async def document_upload(
     virtual_user_id=None,
     base_url=None,
     api_key=None,
+    access_token=None,
 ):
     """Ingest files stored with :func:`upload_file` as memory documents.
 
@@ -217,7 +229,11 @@ async def document_upload(
     if file_id is not None:
         file_ids = [file_id]
     if path is not None:
-        if (base_url is None) != (api_key is None):
+        if access_token is not None:
+            if api_key is not None:
+                raise ValueError("give api_key or access_token, not both")
+            _bare_access_token(access_token)
+        elif (base_url is None) != (api_key is None):
             raise ValueError("base_url and api_key must be supplied together")
         if base_url is not None:
             _service_url(base_url)
@@ -225,14 +241,17 @@ async def document_upload(
             raise ValueError("virtual_user_id must be a nonempty header value")
         if base_url is not None and file_base_url is None:
             raise ValueError("file_base_url is required with a custom Memory base_url")
-        if file_base_url is not None and api_key is None:
-            raise ValueError("api_key is required with file_base_url")
+        if file_base_url is not None and api_key is None and access_token is None:
+            raise ValueError("api_key or access_token is required with file_base_url")
     elif file_base_url is not None:
         raise ValueError("file_base_url requires path")
     if wait_seconds is not None:
         _bounded_integer(wait_seconds, "wait_seconds", 0, 3600)
     if path is not None:
-        stored = await upload_file(path=path, virtual_user_id=virtual_user_id, base_url=file_base_url, api_key=api_key if file_base_url is not None else None)
+        stored = await upload_file(
+            path=path, virtual_user_id=virtual_user_id, base_url=file_base_url,
+            api_key=api_key if file_base_url is not None else None, access_token=access_token,
+        )
         file_ids = [stored.get("file_id")]
     if (
         not isinstance(file_ids, (list, tuple))
@@ -258,7 +277,7 @@ async def document_upload(
             "/document/upload",
             body,
             timeout=120.0 + (wait_seconds or 0),
-            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
         )
     except (Exception, asyncio.CancelledError) as error:
         if path is not None:
@@ -269,31 +288,31 @@ async def document_upload(
         raise
 
 
-async def get_document_batch(batch_id, *, virtual_user_id=None, base_url=None, api_key=None):
+async def get_document_batch(batch_id, *, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     """Read the processing status of an upload batch and of each of its files."""
-    return await _request("GET", f"/document/batches/{_path_part(batch_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("GET", f"/document/batches/{_path_part(batch_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory_items(*, limit=200, virtual_user_id=None, base_url=None, api_key=None):
+async def get_memory_items(*, limit=200, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     limit = _bounded_integer(limit, "limit", 1, 500)
-    return await _request("GET", f"/items?limit={limit}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("GET", f"/items?limit={limit}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory_job(job_id, *, virtual_user_id=None, base_url=None, api_key=None):
-    return await _request("GET", f"/jobs/{_path_part(job_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+async def get_memory_job(job_id, *, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    return await _request("GET", f"/jobs/{_path_part(job_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory_experience(experience_id, *, revision=None, virtual_user_id=None, base_url=None, api_key=None):
+async def get_memory_experience(experience_id, *, revision=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     if virtual_user_id is not None:
         raise ValueError("Virtual User selection is not supported for experience details")
     suffix = "?" + urlencode({"revision": revision}) if revision is not None else ""
-    return await _request("GET", f"/experiences/{_path_part(experience_id)}{suffix}", base_url=base_url, api_key=api_key)
+    return await _request("GET", f"/experiences/{_path_part(experience_id)}{suffix}", base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory(*, virtual_user_id=None, base_url=None, api_key=None):
+async def get_memory(*, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     if virtual_user_id is not None:
         raise ValueError("Virtual User selection is not supported for memory overview")
-    return await _request("GET", "", base_url=base_url, api_key=api_key)
+    return await _request("GET", "", base_url=base_url, api_key=api_key, access_token=access_token)
 
 
 async def _read_off_loop(stream):
@@ -327,22 +346,31 @@ def _service_url(base_url):
 
 async def _request(
     method, path, body=None, *, form=None, files=None, default_url=_SERVICE_URL, timeout=30.0,
-    virtual_user_id=None, base_url=None, api_key=None,
+    virtual_user_id=None, base_url=None, api_key=None, access_token=None,
 ):
     if virtual_user_id is not None and (not isinstance(virtual_user_id, str) or not virtual_user_id or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in virtual_user_id)):
         raise ValueError("virtual_user_id must be a nonempty header value")
-    if (base_url is None) != (api_key is None):
-        raise ValueError("base_url and api_key must be supplied together")
+    if access_token is not None:
+        # An OAuth access token is always explicit: it never falls back to the environment.
+        if api_key is not None:
+            raise ValueError("give api_key or access_token, not both")
+        authorization = f"Bearer {_bare_access_token(access_token)}"
+        auth_type = "mcp_access_token"
+    else:
+        if (base_url is None) != (api_key is None):
+            raise ValueError("base_url and api_key must be supplied together")
+        authorization = bearer_header(api_key)
+        auth_type = "api_key"
     service_url = default_url if base_url is None else _service_url(base_url)
     headers = httpx.Headers({
         "User-Agent": USER_AGENT,
-        "X-Auth-Type": "api_key",
-        "Authorization": bearer_header(api_key),
+        "X-Auth-Type": auth_type,
+        "Authorization": authorization,
     })
     if virtual_user_id is not None:
         headers["X-Virtual-User-Id"] = virtual_user_id
     if base_url is not None:
-        headers["X-CoSens-Auth-Type"] = "api_key"
+        headers["X-CoSens-Auth-Type"] = auth_type
 
     def redact(value):
         return redact_data(value, headers["Authorization"])

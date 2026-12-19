@@ -49,3 +49,21 @@ To add a document to Memory, store the file first and then submit its ID: `store
 Use `rsi.task_list()` for local task cards and `rsi.task_get(task_id)` for clarification history and the final ZIP. To start a fresh Execution in the same task, call `rsi.task_restart(task_id, idempotency_key=request_id)`. Reuse the key when resending the same restart request.
 
 `rsi.task_get(task_id)` returns `recipe_version_id` and `recipe_zip_path` once the final ZIP is ready. Publish the task with `rsi.recipes_upsert(task_id=task_id)`. Pass `recipe_id=existing_id` to target an existing cloud Recipe. Use the original gateway URL when retrying a pending upload. A cloud client takes a ZIP path with `rsi.recipes_upsert(path)`.
+
+### OAuth access tokens
+
+An app that signs its users in with CoSens OAuth can call the APIs with each user's access token instead of an API key. Every Memory function (including `upload_file` and `document_upload`) takes `access_token=...`, and so does the cloud client: `RSIClient(access_token=..., region="US")`. A token is never read from the environment, `base_url` is optional with it, and passing both `api_key` and `access_token` raises `ValueError`. With `document_upload(path=...)`, a custom Memory `base_url` still needs `file_base_url`. The token is redacted from error messages like an API key.
+
+### Virtual User management
+
+The account service (default `https://api.cosens.ai`) creates and reads Virtual Users. It accepts only OAuth access tokens, not API keys:
+
+```python
+from cosens import create_virtual_user, get_virtual_user, list_virtual_users
+
+vu = await create_virtual_user(name="Visitor 42", access_token=token)
+await list_virtual_users(access_token=token)
+await get_virtual_user(vu["vuId"], access_token=token)
+```
+
+Each call returns the service's Virtual User records unchanged (`vuId`, `name`, `ownerAccountId`, `role`, `createdAt`, `updatedAt`); pass `vuId` as `virtual_user_id` to Memory or `RSIClient`. `name` is 1–160 characters after trimming. Pass `base_url` for another account service. Failures raise `VirtualUserError` with `status`, `code`, and `request_id`.

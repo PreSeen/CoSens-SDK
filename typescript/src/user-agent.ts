@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { setSdkUserAgent } from './sdk-user-agent.js';
 
 function userAgent(): string {
   try {
@@ -15,3 +16,4 @@ function userAgent(): string {
 }
 
 export const USER_AGENT = userAgent();
+setSdkUserAgent(USER_AGENT);
