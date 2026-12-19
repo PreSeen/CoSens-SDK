@@ -5,7 +5,7 @@ import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import { cosens } from '../src/wrapper.js';
 import { wrapStream } from '../src/stream.js';
-import { ToolCancelled } from '../src/tools.js';
+import { ToolCancelled, validate } from '../src/tools.js';
 
 const sse = (events: any[]) => new Response(events.map(x => `data: ${JSON.stringify(x)}\n\n`).join('') + 'data: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
 for (const chat of [false,true]) test(`OpenAI ${chat ? 'Chat' : 'Responses'} stream combines split tool calls and continues`, async () => {
@@ -352,4 +352,19 @@ test('native runner preserves completed receipt if downstream structured parser 
     const receipt=(runner as typeof runner & import('../src/wrapper.js').CoSensStreamRunner).cosens?.error;
     assert.ok(receipt instanceof (await import('../src/tools.js')).ToolBatchError);assert.equal(receipt.completed[0].call_id,'one');assert.equal(requests,2);assert.equal(finalSignal?.aborted,true);
   } finally {globalThis.fetch=oldFetch;if(oldKey===undefined)delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('memory schema failures return redacted stream results without dispatch', async () => {
+  const name = 'cosens_memory_get';
+  const call = {index:0,id:'call',type:'function',function:{name,arguments:'{}'}};
+  const chunk = (delta:any, finish_reason:string|null) => ({id:'r',choices:[{index:0,delta,finish_reason}]});
+  const first = {async *[Symbol.asyncIterator]() { yield chunk({tool_calls:[call]},null); yield chunk({},'tool_calls'); }};
+  const final = [chunk({content:'ok'},null), chunk({},'stop')];
+  const stream = wrapStream(first,{messages:[]},async request => {
+    assert.deepEqual(JSON.parse(request.messages.at(-1).content), {
+      error:'invalid_tool_arguments',tool:name,path:'$.uuid',received:'missing'
+    });
+    return {async *[Symbol.asyncIterator]() { yield* final; }};
+  },async () => assert.fail('invalid call dispatched'),new Set([name]),validate,()=>{});
+  assert.deepEqual(await Array.fromAsync(stream),final);
 });

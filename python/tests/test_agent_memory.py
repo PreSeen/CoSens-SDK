@@ -48,3 +48,39 @@ async def test_feedback_failure_is_reported_without_aborting_agent(monkeypatch):
         await recall_feedback(items=items)
     with pytest.raises(MemoryError):
         await dispatch('cosens_memory_get', {'uuid':'u'}, scope)
+
+
+@pytest.mark.asyncio
+async def test_invalid_memory_call_continues_without_replay_or_partial_dispatch():
+    from cosens.tools import drive
+    seen = []
+
+    async def send(name, args):
+        seen.append(name)
+        return {'ok': True}
+
+    def call(name, args):
+        return dict(type='function_call', call_id=name, name=name, arguments=json.dumps(args))
+
+    read = call('cosens_memory_get', {'uuid': 'abc'})
+    bad = call('cosens_recall_feedback', {'items': [{'uuid': 'abc', 'recall_id': 'private', 'verdict': ['private']}]})
+    write = call('cosens_memory_write', {'data': 'private', 'created_at': '2025-01-01T00:00:00Z'})
+    turns = iter([[read], [bad], []])
+
+    async def create(request):
+        output = next(turns)
+        if not output:
+            assert json.loads(request['input'][-1]['output']) == {
+                'error': 'invalid_tool_arguments', 'tool': bad['name'],
+                'path': '$.items[0].verdict', 'received': 'array'}
+        return dict(status='completed', output=output)
+
+    enabled = {read['name'], bad['name'], write['name']}
+    await drive({'input': []}, create, send, enabled, validate)
+    turns = iter([[write, bad]])
+    with pytest.raises(ValueError, match=r'invalid tool arguments.*cosens_recall_feedback.*verdict.*array'):
+        await drive({'input': []}, create, send, enabled, validate)
+    assert seen == [read['name']]
+    with pytest.raises(ValueError) as exc:
+        validate(read['name'], {'uuid': 'abc', 'private': 'private'})
+    assert 'private' not in str(exc.value)

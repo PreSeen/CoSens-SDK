@@ -2,6 +2,10 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
+## Unreleased
+
+- Python and TypeScript return a redacted `invalid_tool_arguments` result for a single automatic Memory lookup or recall feedback call that fails schema validation. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Multi-call batches still fail before any dispatch.
+
 ## Python 0.12.0 and TypeScript 0.11.0
 
 - Python and TypeScript keep tool calls and results without replaying hidden answer drafts during automatic non-streaming Chat Completions tool loops. With a populated catalogue, remind the Agent to read matching Recipes and verify field values before delivery.

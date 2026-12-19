@@ -67,14 +67,14 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     if (ids.some((x: any) => typeof x !== 'string' || !x) || new Set(ids).size !== ids.length) throw new Error('invalid or duplicate tool call ID');
     const args = parsed.map((x: any[]) => JSON.parse(x[2]));
     if (args.some((x: any) => !x || typeof x !== 'object' || Array.isArray(x))) throw new Error('tool arguments must be JSON objects');
-    if (validate) parsed.forEach((x: any[], i: number) => validate(x[1], args[i]));
+    const rejected = validate && validateBatch(validate, parsed.map((x:any[]) => x[1]), args);
     if (parsed.some((x: any[]) => x[1] === 'cosens_recipe_get') && parsed.some((x: any[], i: number) => x[1] === 'cosens_execution_create' && 'recipe_id' in args[i])) throw new Error('Recipe read and baseline learning cannot occur in the same tool batch');
     ids.forEach((id: string) => usedIds.add(id));
     const results: string[] = [];
     for (let i = 0; i < parsed.length; i++) {
       checkAbort();
       state.unknownCallId = parsed[i][0];
-      const result = await dispatch(parsed[i][1], args[i], response.id, parsed[i][0]);
+      const result = rejected ?? await dispatch(parsed[i][1], args[i], response.id, parsed[i][0]);
       state.unknownCallId = undefined;
       const receipt: ToolReceipt = {call_id:parsed[i][0], result};
       completed.push(receipt);
@@ -234,26 +234,65 @@ export async function dispatch(name: string, args: any, scope: {checkRecipeAcces
   throw new Error('unknown or disabled CoSens tool');
 }
 
-function validateSchema(value: any, schema: any): boolean {
-  if (schema.anyOf) return schema.anyOf.some((s:any) => validateSchema(value,s));
-  if (schema.type === 'null') return value === null;
-  if (schema.type === 'object') {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const props = schema.properties ?? {};
-    return (schema.required ?? []).every((k:string) => Object.hasOwn(value,k)) &&
-      (schema.additionalProperties !== false || Object.keys(value).every(k => Object.hasOwn(props,k))) &&
-      Object.entries(value).every(([k,v]) => !Object.hasOwn(props,k) || validateSchema(v,props[k]));
+type SchemaError = {path: string; received: string};
+
+class MemoryArgumentError extends Error {
+  constructor(readonly tool: string, readonly detail: SchemaError) {
+    super(`invalid tool arguments: ${tool} ${detail.path} received ${detail.received}`);
   }
-  if (schema.type === 'array') return Array.isArray(value) && value.length >= (schema.minItems ?? 0) && value.every(v => validateSchema(v,schema.items));
-  if (schema.type === 'string' && (typeof value !== 'string' || value.length < (schema.minLength ?? 0))) return false;
-  if (schema.type === 'boolean' && typeof value !== 'boolean') return false;
-  if (schema.type === 'integer' && (!Number.isInteger(value) || value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) return false;
-  return !schema.enum || schema.enum.includes(value);
 }
+
+export function validateBatch(validate: (name:string, args:any) => void, names:string[], args:any[]) {
+  try {
+    names.forEach((name, i) => validate(name, args[i]));
+  } catch (err) {
+    // Never execute part of a batch, or ask the model to replay sibling calls.
+    if (!(err instanceof MemoryArgumentError) || names.length !== 1) throw err;
+    return {error:'invalid_tool_arguments', tool:err.tool, ...err.detail};
+  }
+}
+
+function jsonType(value: unknown) {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+}
+
+function schemaError(value:any, schema:any, path = '$'): SchemaError | undefined {
+  // Only schema-defined keys may appear in diagnostics.
+  const failure = {path, received:jsonType(value)};
+  if (schema.anyOf) return schema.anyOf.some((s:any) => !schemaError(value,s,path)) ? undefined : failure;
+  if (schema.type === 'null' && value !== null) return failure;
+  if (schema.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return failure;
+    const props = schema.properties ?? {};
+    for (const k of schema.required ?? []) {
+      if (!Object.hasOwn(value,k)) return {path:`${path}.${k}`, received:'missing'};
+    }
+    for (const [k,v] of Object.entries(value)) {
+      if (!Object.hasOwn(props,k)) {
+        if (schema.additionalProperties === false) return {path:`${path}.*`, received:jsonType(v)};
+        continue;
+      }
+      const error = schemaError(v,props[k],`${path}.${k}`);
+      if (error) return error;
+    }
+  }
+  if (schema.type === 'array') {
+    if (!Array.isArray(value) || value.length < (schema.minItems ?? 0)) return failure;
+    for (const [i,item] of value.entries()) {
+      const error = schemaError(item,schema.items,`${path}[${i}]`);
+      if (error) return error;
+    }
+  }
+  if (schema.type === 'string' && (typeof value !== 'string' || value.length < (schema.minLength ?? 0))) return failure;
+  if (schema.type === 'boolean' && typeof value !== 'boolean') return failure;
+  if (schema.type === 'integer' && (!Number.isInteger(value) || value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) return failure;
+  if (schema.enum && !schema.enum.includes(value)) return failure;
+}
+
 export function validate(name: string, args: any): void {
   if (Object.hasOwn(AGENT_MEMORY_SCHEMAS, name)) {
-    const schema = AGENT_MEMORY_SCHEMAS[name];
-    if (!validateSchema(args, schema)) throw new Error('invalid tool arguments');
+    const error = schemaError(args, AGENT_MEMORY_SCHEMAS[name]);
+    if (error) throw new MemoryArgumentError(name, error);
     return;
   }
   const allowed: Record<string,string[]> = {cosens_memory_recall:['query'],cosens_recipe_get:['recipe_id'],cosens_memory_write:['data','created_at'],cosens_memory_delete:['uuid','target_type']};

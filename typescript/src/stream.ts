@@ -1,4 +1,4 @@
-import { ToolBatchError, ToolCancelled, ToolHandoff, type ToolReceipt } from './tools.js';
+import { validateBatch, ToolBatchError, ToolCancelled, ToolHandoff, type ToolReceipt } from './tools.js';
 
 type Call = {id?: string; itemId?: string; name: string; arguments: string; type?: string};
 type NativeStream = AsyncIterable<any> & {controller?: AbortController};
@@ -196,14 +196,14 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         if (new Set(ids).size !== ids.length || ids.some(id => used.has(id))) throw new Error('invalid or duplicate tool call ID');
         const args = ordered.map(([,c]) => JSON.parse(c.arguments));
         if (args.some(a => !a || typeof a !== 'object' || Array.isArray(a))) throw new Error('tool arguments must be JSON objects');
-        ordered.forEach(([,c],i) => validate(c.name,args[i]));
+        const rejected = validateBatch(validate, ordered.map(([,c]) => c.name), args);
         if (ordered.some(([,c]) => c.name === 'cosens_recipe_get') && ordered.some(([,c],i) => c.name === 'cosens_execution_create' && 'recipe_id' in args[i])) throw new Error('Recipe read and baseline learning cannot occur in the same tool batch');
         ids.forEach(id => used.add(id));
         const outputs: string[] = [];
         for (let i = 0; i < ordered.length; i++) {
           if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
           const c = ordered[i][1]; unknownCallId = c.id;
-          const result = await dispatch(c.name,args[i],responseId!,c.id!);
+          const result = rejected ?? await dispatch(c.name,args[i],responseId!,c.id!);
           unknownCallId = undefined;
           const receipt: ToolReceipt = {call_id:c.id!, result}; completed.push(receipt);
           const encoded = JSON.stringify(result);
