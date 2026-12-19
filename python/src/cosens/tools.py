@@ -115,17 +115,17 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
         arguments = [json.loads(raw) for _, _, raw in parsed]
         if any(not isinstance(arg, dict) for arg in arguments):
             raise ValueError('tool arguments must be JSON objects')
-        if validate is not None:
-            for (_, name, _), arg in zip(parsed, arguments):
-                validate(name, arg)
+        rejected = _validate_batch(validate, [name for _, name, _ in parsed], arguments) if validate is not None else None
         if any(name == 'cosens_recipe_get' for _, name, _ in parsed) and any(name == 'cosens_execution_create' and 'recipe_id' in arg for (_, name, _), arg in zip(parsed, arguments)):
             raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
         used_ids.update(id for id, _, _ in parsed)
         results = []
-        for (id, name, _), arg in zip(parsed, arguments):
-            state['unknown_call_id'] = id
-            result = await dispatch(name, arg, _get(response, 'id'), id) if include_ids else await dispatch(name, arg)
-            state['unknown_call_id'] = None
+        for i, ((id, name, _), arg) in enumerate(zip(parsed, arguments)):
+            result = rejected[i] if rejected else None
+            if rejected is None:
+                state['unknown_call_id'] = id
+                result = await dispatch(name, arg, _get(response, 'id'), id) if include_ids else await dispatch(name, arg)
+                state['unknown_call_id'] = None
             receipt = {'call_id': id, 'result': result}
             completed.append(receipt)
             encoded = json.dumps(result, ensure_ascii=False)
@@ -319,32 +319,72 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
 _AGENT_MEMORY_SCHEMAS = {'cosens_memory_recall': {'additionalProperties': False, 'properties': {'query': {'description': 'One focused question about one retrieval target (a person, event, decision, document or project) with the concrete anchors that identify it. Keep answer instructions, comparison criteria and guessed conclusions out of the query; apply them when you write the answer. Readable scope is resolved from the authenticated gateway identity and ACL.', 'minLength': 1, 'title': 'Query', 'type': 'string'}, 'thread_id': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional exact thread/session id for continuity retrieval. Use only when visible context, user_get, memory_recall, or memory_write returned a concrete thread_id/session_id.', 'title': 'Thread Id'}, 'valid_at': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional ISO-8601 timestamp for point-in-time relation eligibility, used when asking what relation was true at that time.', 'title': 'Valid At'}, 'sort_by': {'anyOf': [{'enum': ['latest', 'earliest', 'relevance'], 'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Temporal sort policy, default latest. latest prefers evidence close to now (or to valid_at / end_time / start_time when given): older evidence ranks lower; earliest prefers the oldest evidence relative to that time; relevance applies no time preference. Pass relevance for questions about causes, history, or why, where older evidence is exactly what is asked for.', 'title': 'Sort By'}, 'start_time': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional ISO-8601 lower bound for source/evidence created_at in a bounded retrieval window. Pass start_time/end_time only when the user stated the time range. A date you are not sure of goes neither in the query text nor in the window: the window drops memories written outside it, and dates in the query text are not read as a window.', 'title': 'Start Time'}, 'end_time': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional ISO-8601 upper bound for source/evidence created_at in a bounded retrieval window. Pass start_time/end_time only when the user stated the time range. A date you are not sure of goes neither in the query text nor in the window: the window drops memories written outside it, and dates in the query text are not read as a window.', 'title': 'End Time'}, 'limit': {'anyOf': [{'minimum': 1, 'type': 'integer'}, {'type': 'null'}], 'default': None, 'description': 'Maximum search candidates before answer-focused packing; default 10, maximum 20. Use a lower value for narrow details and a higher value for broad project/history questions.', 'title': 'Limit'}, 'detailed': {'anyOf': [{'type': 'boolean'}, {'type': 'null'}], 'default': None, 'description': "When true, the recall token budget is 3000 instead of 1000 estimated tokens. Set detailed=true when the answer combines many memories: a list, a history, a handoff or status summary of a project, or any summary across several records. When you split such a question into parts, set it on each part's recall. It returns about three times as many memories (3000 instead of 1000 estimated tokens). Leave it off for a question that one memory answers, when a default recall already answered, or under a tight token or tool-call cap. In a memory's text, what follows `summary:` is the summary of a long episode, not its original text (a sentence before `summary:` is quoted from the episode); to read the original, call memory_get with that memory's uuid (the episode uuid).", 'title': 'Detailed'}}, 'required': ['query'], 'title': 'MemoryRecallArgs', 'type': 'object'}, 'cosens_memory_get': {'additionalProperties': False, 'properties': {'uuid': {'description': 'Required stable object id, document id, or thread id to retrieve after memory_recall, user_get, timeline_get, or another trusted source provides it; parameter name is kept as uuid for existing MCP clients.', 'minLength': 1, 'title': 'Uuid', 'type': 'string'}, 'object_type': {'anyOf': [{'enum': ['entity', 'edge', 'episode', 'thread', 'community', 'document'], 'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional exact object type hint: entity, edge, episode, thread, community, or document.', 'title': 'Object Type'}, 'hops': {'anyOf': [{'maximum': 2, 'minimum': 0, 'type': 'integer'}, {'type': 'null'}], 'default': None, 'description': 'Optional graph-neighborhood expansion depth from 0 to 2.', 'title': 'Hops'}, 'limit': {'anyOf': [{'maximum': 100, 'minimum': 1, 'type': 'integer'}, {'type': 'null'}], 'default': None, 'description': 'Maximum related nodes and edges returned when hops is greater than 0.', 'title': 'Limit'}}, 'required': ['uuid'], 'title': 'MemoryGetArgs', 'type': 'object'}, 'cosens_timeline_get': {'additionalProperties': False, 'properties': {'thread_id': {'description': 'Required exact thread/session id returned by recall, bootstrap context, memory_write, or visible context. For fuzzy project or decision recall, use memory_recall.', 'minLength': 1, 'title': 'Thread Id', 'type': 'string'}, 'start_time': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional ISO-8601 lower bound for thread episode created_at.', 'title': 'Start Time'}, 'end_time': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Optional ISO-8601 upper bound for thread episode created_at.', 'title': 'End Time'}, 'limit': {'anyOf': [{'minimum': 1, 'type': 'integer'}, {'type': 'null'}], 'default': None, 'description': 'Maximum thread episodes to return; default 20, maximum 100.', 'title': 'Limit'}, 'order': {'anyOf': [{'enum': ['asc', 'desc'], 'type': 'string'}, {'type': 'null'}], 'default': None, 'description': 'Thread episode order: asc or desc.', 'title': 'Order'}, 'include_summary': {'anyOf': [{'type': 'boolean'}, {'type': 'null'}], 'default': None, 'description': 'Include thread summary when true; default true.', 'title': 'Include Summary'}, 'include_episodes': {'anyOf': [{'type': 'boolean'}, {'type': 'null'}], 'default': None, 'description': 'Include thread episodes when true; default true.', 'title': 'Include Episodes'}}, 'required': ['thread_id'], 'title': 'TimelineGetArgs', 'type': 'object'}, 'cosens_recall_feedback': {'additionalProperties': False, 'properties': {'items': {'description': 'One item per memory you judged, across any memory_recall calls you made for this answer. Leave out memories you did not read.', 'items': {'properties': {'recall_id': {'description': 'The recall_id of the memory_recall response the memory came from.', 'title': 'Recall Id', 'type': 'string'}, 'uuid': {'description': "The uuid of a memory in that response's memories.", 'title': 'Uuid', 'type': 'string'}, 'verdict': {'description': 'used: your answer relied on this memory. not_relevant: you read it and judged it unrelated to the question.', 'enum': ['used', 'not_relevant'], 'title': 'Verdict', 'type': 'string'}}, 'required': ['recall_id', 'uuid', 'verdict'], 'title': 'RecallFeedbackItem', 'type': 'object'}, 'minItems': 1, 'title': 'Items', 'type': 'array'}}, 'required': ['items'], 'title': 'recall_feedbackArguments', 'type': 'object'}}
 _AGENT_MEMORY_NAMES = set(_AGENT_MEMORY_SCHEMAS)
 
-def _validate_schema(value, schema):
-    if 'anyOf' in schema:
-        if not any(_validate_schema(value, branch) for branch in schema['anyOf']): return False
-        return True
+class _MemoryArgumentError(ValueError):
+    def __init__(self, tool, path, received):
+        super().__init__(f'invalid tool arguments: {tool} {path} received {received}')
+        self.result = dict(error='invalid_tool_arguments', tool=tool, path=path, received=received)
+
+
+def _validate_batch(validate, names, args):
+    # Keep mixed batches strict. Never dispatch siblings of an invalid call.
+    memory_only = all(n in _AGENT_MEMORY_NAMES for n in names)
+    errors = []
+    for name, arg in zip(names, args):
+        try:
+            validate(name, arg)
+        except _MemoryArgumentError as exc:
+            if not memory_only:
+                raise
+            errors.append(exc.result)
+        else:
+            errors.append(None)
+    if any(errors):
+        return [error or {'error': 'batch_not_executed'} for error in errors]
+
+
+def _json_type(value):
+    return {dict: 'object', list: 'array', str: 'string', bool: 'boolean',
+                int: 'number', float: 'number', type(None): 'null'}.get(type(value), 'unknown')
+
+
+def _schema_error(value, schema, path='$'):
+    # Only schema-defined keys may appear in diagnostics.
     kind = schema.get('type')
-    if kind == 'null': return value is None
+    received = _json_type(value)
+    failure = path, received
+    if 'anyOf' in schema:
+        return None if any(_schema_error(value, branch, path) is None for branch in schema['anyOf']) else failure
+    if kind == 'null' and value is not None: return failure
     if kind == 'object':
-        if not isinstance(value, dict): return False
+        if not isinstance(value, dict): return failure
         props = schema.get('properties', {})
-        if not set(schema.get('required', [])) <= set(value): return False
-        if schema.get('additionalProperties') is False and not set(value) <= set(props): return False
-        return all(k not in props or _validate_schema(v, props[k]) for k, v in value.items())
+        for key in schema.get('required', []):
+            if key not in value: return f'{path}.{key}', 'missing'
+        for key, item in value.items():
+            if key not in props:
+                if schema.get('additionalProperties') is False:
+                    return f'{path}.*', _json_type(item)
+                continue
+            error = _schema_error(item, props[key], f'{path}.{key}')
+            if error: return error
     if kind == 'array':
-        return isinstance(value, list) and len(value) >= schema.get('minItems', 0) and all(_validate_schema(v, schema['items']) for v in value)
-    if kind == 'string' and (not isinstance(value, str) or len(value) < schema.get('minLength', 0)): return False
-    if kind == 'boolean' and not isinstance(value, bool): return False
-    if kind == 'integer' and (isinstance(value, bool) or not isinstance(value, int) or value < schema.get('minimum', float('-inf')) or value > schema.get('maximum', float('inf'))): return False
-    return 'enum' not in schema or value in schema['enum']
+        if not isinstance(value, list) or len(value) < schema.get('minItems', 0): return failure
+        for i, item in enumerate(value):
+            error = _schema_error(item, schema['items'], f'{path}[{i}]')
+            if error: return error
+    if kind == 'string' and (not isinstance(value, str) or len(value) < schema.get('minLength', 0)): return failure
+    if kind == 'boolean' and not isinstance(value, bool): return failure
+    if kind == 'integer' and (isinstance(value, bool) or not isinstance(value, int) or value < schema.get('minimum', float('-inf')) or value > schema.get('maximum', float('inf'))): return failure
+    if 'enum' in schema and value not in schema['enum']: return failure
+
 
 def validate(name, args):
     if not isinstance(args, dict):
         raise ValueError('tool arguments must be objects')
     if name in _AGENT_MEMORY_NAMES:
-        schema = _AGENT_MEMORY_SCHEMAS[name]
-        if not _validate_schema(args, schema):
-            raise ValueError('invalid tool arguments')
+        error = _schema_error(args, _AGENT_MEMORY_SCHEMAS[name])
+        if error:
+            raise _MemoryArgumentError(name, *error)
         return
     allowed = {'cosens_memory_recall': {'query'}, 'cosens_recipe_get': {'recipe_id'}, 'cosens_memory_write': {'data', 'created_at'}, 'cosens_memory_delete': {'uuid', 'target_type'}}
     allowed['cosens_document_upload'] = {'file_ref'}

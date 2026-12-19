@@ -886,3 +886,41 @@ def test_chat_stream_agent_submits_learning_and_resumes_with_receipt(monkeypatch
     assert len(submitted) == 1
     assert len(requests) == 2
     assert json.loads(requests[1]['messages'][-1]['content']) == {'id': 'e1', 'status': 'queued'}
+
+
+@pytest.mark.asyncio
+async def test_memory_validation_result_in_sync_and_async_streams():
+    from cosens.stream import AsyncStream, Stream
+    from cosens.tools import validate
+
+    name = 'cosens_memory_get'
+    call = dict(index=0, id='call', type='function', function=dict(name=name, arguments='{}'))
+    first = [chat_chunk({'tool_calls': [call]}), chat_chunk({}, 'tool_calls')]
+    final = [chat_chunk({'content': 'ok'}), chat_chunk({}, 'stop')]
+
+    def create(request):
+        assert json.loads(request['messages'][-1]['content']) == {
+            'error': 'invalid_tool_arguments', 'tool': name, 'path': '$.uuid', 'received': 'missing'}
+        return (event for event in final)
+
+    class Events:
+        def __init__(self, chunks):
+            self.chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self.chunks:
+                yield chunk
+
+        async def close(self):
+            pass
+
+    async def create_async(request):
+        return Events(create(request))
+
+    async def unexpected(*args):
+        pytest.fail('invalid call dispatched')
+
+    options = (unexpected, {name}, validate, lambda _: None)
+    assert list(Stream((event for event in first), {'messages': []}, create, *options)) == final
+    stream = AsyncStream(Events(first), {'messages': []}, create_async, *options)
+    assert [chunk async for chunk in stream] == final
