@@ -83,3 +83,16 @@ test('recipe tool detaches transport failures and malformed responses', async t 
   malformed = true;
   await assert.rejects(run(), /invalid JSON/);
 });
+
+test('custom authorization is preserved and redacted', async t => {
+  for (const scheme of ['Token', 'Basic', 'Bearer']) {
+    const authorization = scheme + ' ' + key;
+    const mock = t.mock.method(globalThis, 'fetch', async (_url:string, options:RequestInit) => {
+      assert.equal(new Headers(options.headers).get('authorization'), authorization);
+      return Response.json({error:{message:'denied '+key}}, {status:403});
+    });
+    const client = new CloudClient({region:'CN'}, new Headers({authorization}));
+    await assert.rejects(client.recipe_list(), /denied \[REDACTED\]/);
+    mock.mock.restore();
+  }
+});

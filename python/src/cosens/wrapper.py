@@ -317,7 +317,7 @@ class Scope:
 
     async def _prepare(self, args, kwargs, turn):
         key = optional_key()
-        if (turn.continuation or turn.text) and not key:
+        if (self.memory or self.recipes) and (turn.continuation or turn.text) and not key:
             self.last_diagnostic = "CoSens context unavailable: set COSENS_API_KEY to a valid key"
             request = args[0] if args and isinstance(args[0], dict) else kwargs
             if request.get("previous_response_id"):

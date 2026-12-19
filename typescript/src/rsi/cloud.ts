@@ -321,7 +321,7 @@ export class CloudClient {
     const answer = await response.json().catch(() => undefined);
     if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
     if (response.ok) return answer;
-    const token = this.#headers.get('Authorization')?.replace(/^Bearer /i, '');
+    const token = this.#headers.get('Authorization')?.trim().replace(/^\S+\s+/, '');
     const rawError = (answer as { error?: unknown } | undefined)?.error;
     const detail = (token ? redactData(rawError, text => text.split(token).join('[REDACTED]')) : rawError) as
       { code?: string; message?: string; issues?: unknown[] } | undefined;

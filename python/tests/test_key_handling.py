@@ -124,3 +124,16 @@ def test_recipe_tool_and_catalogue_detach_request_and_response(status, monkeypat
         if isinstance(exc, httpx.HTTPStatusError):
             assert "authorization" not in exc.request.headers
             assert not exc.response.content
+
+
+@pytest.mark.parametrize("scheme", ["Token", "Basic", "Bearer"])
+def test_custom_authorization_preserved_and_redacted(scheme):
+    headers = {"Authorization": scheme + " " + KEY}
+    def reply(request):
+        assert request.headers["Authorization"] == headers["Authorization"]
+        return httpx.Response(403, json={"error": {"message": "denied " + KEY}})
+    with closing(CloudRSIClient(region="US", _shared_headers=headers,
+                                transport=httpx.MockTransport(reply))) as client:
+        with pytest.raises(RSIError, match="REDACTED") as exc:
+            client.recipe_list()
+        assert KEY not in str(exc.value)

@@ -29,7 +29,7 @@ def redact_data(value, authorization):
     """Redact after decoding JSON, including strings escaped on the wire."""
     if not authorization:
         return value
-    secret = authorization[7:] if authorization[:7].lower() == "bearer " else authorization
+    secret = authorization.strip().split(maxsplit=1)[-1] if authorization.strip() else ""
     if not secret:
         return value
 
