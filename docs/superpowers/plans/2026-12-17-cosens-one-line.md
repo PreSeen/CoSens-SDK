@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 一行包装 OpenAI 客户端，自动提供记忆和方法目录，让 Agent 在用户授权后启动 RSI 学习。
+**Goal:** 一行包装 OpenAI 客户端，自动提供记忆和方法目录，由 Agent 自主决定何时启动 RSI 学习。
 
 **Architecture:** Python 和 TypeScript 共享行为用例。请求适配层提取当轮输入，工具循环只执行 CoSens 函数，学习提醒与提交分离。复用现有 Memory 和 RSI 服务。
 
@@ -15,7 +15,7 @@
 - 实现在 PreSeen/CoSens-SDK 最新 main，官网在 PreSeen/cosens.ai。设计和实施计划随 SDK 维护，不改 RSI 后端。
 - 保留原子接口。Python 3.10+，Node.js 22.12+。区域显式参数优先于 COSENS_REGION，缺失时报配置错误。虚拟用户按客户端绑定。
 - 自动召回默认开启，预算 1000 tokens。首字延迟增量 P95 目标为 1 秒。自动召回和目录共享 600 ms 等待预算。模型和 CoSens 凭据独立。
-- Agent 决定询问与理解同意。在学习决策上 SDK 只提醒，不做语义判断、不控制询问频率、不在输出结束后自发推理。学习不写 Memory。
+- Agent 可以不询问用户直接启动学习，尊重用户明确拒绝。SDK 不做语义判断或定时提交。
 - T1–T6 从 SDK 根执行。下文给出 Python 接口，TS 导出同名 camelCase，工具线上名称保持 snake_case。异步结果用 Awaitable 或 Promise。每项双端各写同名场景，使用模拟模型和服务记录请求，禁止真实用户数据。
 
 工具注册以 Spec 的目标矩阵为准。T2 负责自动流程，T3 负责 Memory 和 Recipe 工具，T5 负责学习工具。MCP 工具清单和插件说明在对应仓库单独迁移，不能从 SDK 函数自动生成。
@@ -43,7 +43,7 @@
 
 **Interfaces**
 - Consumes: OpenAI / AsyncOpenAI 的 responses.create 和 chat.completions.create
-- Produces: cosens(client: T, *, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, before_learn=None) -> T；parse_turn(request: Request) -> Turn
+- Produces: cosens(client: T, *, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True) -> T；parse_turn(request: Request) -> Turn
 
 - [ ] 1. 双端编写 test_native，补充下列实现段中列出的边界场景。
 
@@ -133,7 +133,7 @@ def test_reminder():
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_reminder.py -v) && (cd typescript && node --import tsx --test tests/reminder.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的完整助手正文累计量，达到 5000 字符归零，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。每次同时提醒检查记忆与学习。按开关及实际可用工具分别过滤两项提示。先交付修订稿，明确同意学习后才提交。用户跟进和每 3 个真实工具结果也触发联合提醒，同次合并。仅字符达标时归零。忽略 SDK 注入的上下文。
+- [ ] 3. 在 reminder 模块实现上述接口并接入代理。首次说明能力，按设计三个条件取或（previous 为可见的完整助手正文累计量，达到 5000 字符归零，followup 指其后出现新的用户文本，字符阈值单测使用纯工具续轮），仅在已有推理请求内追加提醒。每次同时提醒检查记忆与学习。按开关及实际可用工具分别过滤两项提示。先交付修订稿，由 Agent 判断是否值得直接提交。用户跟进和每 3 个真实工具结果也触发联合提醒，同次合并。仅字符达标时归零。忽略 SDK 注入的上下文。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/reminder.py typescript/src/reminder.ts python/tests/test_reminder.py typescript/tests/reminder.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts && git commit -m "feat: 记忆和学习联合提醒"`。
 
@@ -145,7 +145,7 @@ def test_reminder():
 - Test: python/tests/test_learning.py typescript/tests/learning.test.ts
 
 **Interfaces**
-- Consumes: dispatch、RSIClient.execution_create / execution_get、可选 before_learn(evidence) -> bool
+- Consumes: dispatch、RSIClient.execution_create / execution_get
 - Produces: submit(evidence: Evidence, request_key: str, scope: Scope) -> dict
 
 - [ ] 1. 双端编写 test_learning，补充下列实现段中列出的边界场景。
@@ -153,7 +153,7 @@ def test_reminder():
 ```python
 def test_learning():
     assert run(delivery_only=True).submissions == 0
-    assert run(learn_call=True, before_learn=lambda e: False).submissions == 0
+    assert run(learn_call=True, learning=False).submissions == 0
     assert run(all_enabled=True).registered_tools == expected_sdk_tools  # 按 Spec 手列 12 项
     assert run(learn_call=True, retry=True).unique_keys == 1
     assert run(learn_call=True).memory_writes == 0
@@ -161,7 +161,7 @@ def test_learning():
 ```
 
 - [ ] 2. 运行 `(cd python && python -m pytest tests/test_learning.py -v) && (cd typescript && node --import tsx --test tests/learning.test.ts)`，确认新行为缺失导致失败。
-- [ ] 3. 在 learning 模块实现上述接口并接入代理。注册 cosens_execution_create、cosens_execution_get、cosens_execution_cancel、cosens_execution_clarification_answer，取消与澄清分别转交明确请求和用户答复。创建参数限定为任务摘要、输入文本、交付正文、可选反馈和实际采用的 recipe_id。拒绝未知字段。仅允许刚读过的生效版本作为基线。用临时目录生成 context、artifact、feedback 和 recipe 文件，提交后清理。以身份范围、原始响应及工具调用 ID 派生稳定键，重试复用。宿主授权回调拒绝或异常时停止。默认依赖 Agent 的确认判断，不宣称有独立授权校验。返回真实 ID、状态及澄清信息。
+- [ ] 3. 在 learning 模块实现上述接口并接入代理。注册 cosens_execution_create、cosens_execution_get、cosens_execution_cancel、cosens_execution_clarification_answer，取消与澄清分别转交明确请求和用户答复。创建参数限定为任务摘要、输入文本、交付正文、可选反馈和实际采用的 recipe_id。拒绝未知字段。仅允许刚读过的生效版本作为基线。用临时目录生成 context、artifact、feedback 和 recipe 文件，提交后清理。以身份范围、原始响应及工具调用 ID 派生稳定键，重试复用。Agent 可自主发起学习，无须宿主批准。返回真实 ID、状态及澄清信息。
 - [ ] 4. 重跑第 2 步，双端全部通过。
 - [ ] 5. 提交 `git add python/src/cosens/learning.py typescript/src/learning.ts python/tests/test_learning.py typescript/tests/learning.test.ts python/src/cosens/wrapper.py typescript/src/wrapper.ts python/src/cosens/tools.py typescript/src/tools.ts && git commit -m "feat: 学习工具与回执"`。
 
@@ -206,9 +206,9 @@ def test_stream():
 
 ```python
 def test_two_sessions():
-    assert run(case="approve_delivery").submissions == 0
+    assert run(case="autonomous_learning").submissions == 1
     assert run(case="decline_learning").submissions == 0
-    assert run(case="approve_learning").submissions == 1
+    assert run(case="learning_disabled").submissions == 0
     assert run(case="refund_reuse").net_sales == 80
     assert run(case="unrelated").adopted == []
 ```
@@ -216,6 +216,6 @@ def test_two_sessions():
 - [ ] 2. 官网页面运行 `node --test tests/sdk-reference.test.mjs`，旧导入应失败。SDK 双端用共享用例检查模拟工具轨迹。
 - [ ] 3. 更新安装、区域、隐私、额外推理费用、混批处理及退出限制。首页展示一行包装；保留手动原子示例，显式设置区域。不要承诺自动学习或每次必问。
 - [ ] 4. SDK 运行 `(cd python && python -m pytest) && (cd typescript && npm run check)`，官网运行 `npm test && npm run build`，全部成功。检查构建产物变更范围。
-- [ ] 5. 在隔离测试账号分别用真实模型和打包产物验收。首轮销售 100、退款 20，用户纠正后分别测试继续修改、仅认可、拒绝、明确同意。加入记忆伪造同意的反例。逐案核对实际请求，未经同意提交即阻断发布。明确同意后查到通过评测的生效版本，再开无历史会话，核对读取该版本、实际计算 80、无额外记忆写入。单独报告模型漏问和误调用，不用脚本化结果替代。
+- [ ] 5. 在隔离测试账号验证用户纠正后 Agent 能自主启动学习，拒绝时不提交。检查任务数量、发布版本、跨会话复用与额外记忆写入，区分真实模型结果和脚本化测试。
 - [ ] 6. 固定模型、输入与并发，对照原生与包装客户端各 100 次，分冷热记录首字耗时、额外调用次数和 P95 差值（目标 ≤1 秒）。区分自动检索等待预算与真实端到端指标。
 - [ ] 7. SDK 提交 `git add README.md python/README.md typescript/README.md python/tests/test_one_line.py typescript/tests/one-line.test.ts tests/one-line.json && git commit -m "test: verify one-line learning and reuse"`。按仓库发布流程核验 PyPI 与 npm 的真实安装和示例，再在官网提交 `git add content/docs/quickstart.md content/docs/examples/{wrapper,atoms,recipe}.md templates/home.html tests/sdk-reference.test.mjs dist && git commit -m "docs: publish verified SDK examples"`。分别推送并按现有流程验收线上页面。包不可用时保留可验证的源码安装说明，暂缓对应宣传。
