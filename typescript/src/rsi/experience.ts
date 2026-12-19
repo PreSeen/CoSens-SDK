@@ -177,7 +177,11 @@ export function renderProposal(
   const active = rules.filter((_, index) => !omitted.includes(index));
   const description = prefix(active.map(({ when }) => prefix(when, 90)).join('; '), 240)
     || 'Follow the current task and host requirements.';
-  const instructions = [discipline, constraints.includes('strict_json') && jsonDelivery, active.map(renderRule).join('\n')]
+  const delivery = constraints.includes('strict_json') && jsonDelivery
+    + ' Final delivery check: the entire JSON file or direct JSON reply must parse '
+    + 'as one JSON value as written. Start immediately with the value and stop at its end. '
+    + 'Never wrap it in a code block or add a label, explanation or trailing text.';
+  const instructions = [discipline, active.map(renderRule).join('\n'), delivery]
     .filter(Boolean).join('\n\n');
   return { name, description, instructions };
 }

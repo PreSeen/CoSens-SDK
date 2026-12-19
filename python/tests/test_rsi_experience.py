@@ -419,6 +419,7 @@ def test_shared_rule_gain_does_not_verify_each_source_or_erase_past_success():
     ('{"amount":"42","stale_event_ids":["evt_01","evt_02"]}', False),
     ('{"amount":42,"amount":42,"stale_event_ids":["evt_01","evt_02"]}', False),
     ("invalid", False),
+    ('```json\n{"amount":42,"stale_event_ids":["evt_01","evt_02"]}\n```', False),
 ])
 def test_host_json_verification_overrides_perfect_model(client, tmp_path, events, output, passed):
     reference = tmp_path / "confirmed.json"
@@ -435,6 +436,8 @@ def test_host_json_verification_overrides_perfect_model(client, tmp_path, events
         def execute(self, context, *args):
             instructions = context["recipe"]["instructions"]
             assert instructions.count("write only the raw JSON value") == 1
+            assert instructions.index("Final delivery check") > instructions.rfind("- When ")
+            assert instructions.endswith("or trailing text.")
             assert "separate file" in instructions
             assert "confirmed.json" not in instructions
             assert "strict_json" in context["environment_constraints"]
@@ -546,6 +549,7 @@ def test_boundary_only_update_is_a_real_edit_and_ablation_removes_it(client, tmp
 def test_model_only_promotion_needs_a_fresh_private_pair(client, tmp_path, events, second, published):
     base = learn(client, tmp_path, LearningRuntime())
     scores = iter([1, .85, *second])
+    phases = []
 
     class Improve(LearningRuntime):
         def generate(self, *args):
@@ -553,6 +557,7 @@ def test_model_only_promotion_needs_a_fresh_private_pair(client, tmp_path, event
 
         def assess(self, *args):
             result = super().assess(*args)
+            phases.append(args[0].get("confirmation", False))
             result["scores"][0]["score"] = next(scores)
             return result
 
@@ -560,6 +565,7 @@ def test_model_only_promotion_needs_a_fresh_private_pair(client, tmp_path, event
     assert changed["status"] == "completed", changed["error"]
     assert changed["result"]["published"] is published
     assert len(changed["test_results"]) == 2
+    assert phases == [False, False, True, True]
     confirmations = list(changed["confirmation_tests"].values())
     assert {t["version_id"]: t["score"] for t in confirmations} == {
         changed["recipe_version_id"]: second[0], base["recipe_version_id"]: second[1],

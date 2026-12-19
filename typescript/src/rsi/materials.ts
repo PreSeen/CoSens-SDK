@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import {
@@ -311,9 +312,7 @@ export function dropUnchangedContext<T extends { manifest: { context_path?: stri
 }
 
 export function read_snapshot_text(file: EvidenceFile): string {
-  const data = readFileSync(file.snapshot);
-  if (digest(data) !== file.sha256)
-    fail('invalid_argument', 'evidence snapshot integrity check failed');
+  const data = checkedBytes(file);
   const suffix = extname(file.path).toLowerCase();
   let text: string;
   if (['.docx', '.xlsx'].includes(suffix)) {
@@ -368,6 +367,23 @@ export function read_snapshot(file: EvidenceFile) {
 }
 
 export const EVIDENCE_PAGE_CHARS = 8192;
+
+// Share a single page budget across complete, authorized UTF-8 snapshots.
+export function inlineReplayText(files: EvidenceFile[], catalog: { locator: string; text?: string }[], evaluating: boolean) {
+  let remaining = EVIDENCE_PAGE_CHARS;
+  for (const [index, file] of files.entries()) {
+    if (file.role !== 'input' && !(evaluating && file.role === 'artifact')) continue;
+    if (file.verify_json_as || file.size <= 0 || file.size > remaining) continue;
+    const data = checkedBytes(file);
+    if (data.includes(0) || !isUtf8(data)) continue;
+    const text = data.toString('utf8');
+    const size = Buffer.byteLength(JSON.stringify(text));
+    if (size <= remaining) {
+      catalog[index].text = text;
+      remaining -= size;
+    }
+  }
+}
 
 export function evidencePage(text: string, offset: number, limit: number, query?: string) {
   const total_chars = text.length;

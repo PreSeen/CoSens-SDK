@@ -502,6 +502,8 @@ class Engine:
                 },
             )
             host_limits = {} if self.runs_replay_scripts else {"no_code_execution": True}
+            if state.get("confirmation"):
+                host_limits["confirmation"] = True
             constraints = experience.environment_constraints(
                 scripts=self.runs_replay_scripts, package=bool(package_files),
                 files=self.files(execution) if task.get("replay_current_case") else (),
@@ -785,7 +787,9 @@ class Engine:
             key = f"ablation:{version['id']}:" + ",".join(map(str, omitted))
             trial = {
                 **version, "id": "version_" + digest(key.encode())[:32],
-                "content": experience.render_subset(version["content"], plan["instructions"], remaining),
+                "content": experience.render_subset(
+                    version["content"], plan["instructions"], remaining, plan["environment_constraints"],
+                ),
             }
             reduced = self.test({
                 **state, "version_id": trial["id"], "trial": trial, "trial_base": version,

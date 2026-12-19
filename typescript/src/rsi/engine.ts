@@ -568,7 +568,7 @@ export class Engine {
       artifacts: [],
     };
     const task = execution.policy.test_task;
-    if (task) await this.runTest(state, execution, result, task, trial);
+    if (task) await this.runTest(state, execution, result, task, confirmation, trial);
     else result.reason = state.analysis?.task_presentation?.missing_task
       ?? "There wasn't enough information to repeat the task and check the Recipe.";
 
@@ -613,6 +613,7 @@ export class Engine {
     execution: Execution,
     result: TestResult,
     task: NonNullable<Execution['policy']['test_task']>,
+    confirmation: boolean,
     trial?: Trial,
   ) {
     const recipe = trial
@@ -679,6 +680,7 @@ export class Engine {
     const referenceFiles = task.replay_current_case ? this.evidence(execution) : [];
     const replay = await this.replayStep(state, execution, result, () => this.runtime.execute(
       {
+        ...(confirmation ? { confirmation } : {}),
         recipe: recipe.content,
         environment_constraints: environmentConstraints(referenceFiles, resources.size > 0),
         test_task: { instruction: testTask.instruction },
@@ -759,6 +761,7 @@ export class Engine {
     const evaluated = await this.replayStep(state, execution, result, async () => {
       const parsed = AssessmentSchema.safeParse(await this.runtime.assess(
         {
+          ...(confirmation ? { confirmation } : {}),
           test_task: testTask,
           rubrics: testRubrics,
           objective_checks: result.checks,

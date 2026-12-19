@@ -15,11 +15,11 @@ from cosens.rsi.models import ModelConfig, ModelOutputError
 
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
-    def run(method, replies, *, text="write_output", context=None, limit=40, verified=False):
+    def run(method, replies, *, text="write_output", context=None, limit=40, verified=False, role="trace"):
         trace, path = tmp_path / "trace.json", tmp_path / "source.txt"
         path.write_text(text)
         files = [{
-            "locator": "test/executor-trace.json", "role": "trace", "description": "Trace",
+            "locator": "test/executor-trace.json", "role": role, "description": "Trace",
             "snapshot": str(path), "path": str(path), "size": len(text.encode()),
             "sha256": runtime.digest(text.encode()),
         }]
@@ -265,3 +265,32 @@ def test_diagnosis_has_no_evidence_access(chat):
     assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["RegressionDiagnosis"]
     assert "executor-trace" not in str(requests)
     assert result == diagnosis
+
+
+@pytest.mark.parametrize("role,text,inline", [
+    ("input", "small", True), ("artifact", "actual", True),
+    ("trace", "trace", False), ("input", "x" * 8193, False),
+    ("input", "\x00", False), ("input", '"' * 5000, False),
+], ids=["input", "output", "trace", "large", "binary", "escaped"])
+def test_only_confirmation_inlines_bounded_text(chat, role, text, inline):
+    for confirm in (False, True):
+        requests, _ = chat("assess", [final(UNVERIFIABLE)], context={"confirmation": confirm},
+                           role=role, text=text)
+        payload = json.loads(requests[0]["messages"][1]["content"])
+        assert "confirmation" not in payload["context"]
+        assert payload["evidence_catalog"][0].get("text") == (text if confirm and inline else None)
+        assert requests[0]["tools"][0]["function"]["name"] == "read_evidence"
+
+
+def test_confirmation_catalog_shares_budget_and_checks_snapshot_integrity(tmp_path):
+    path = tmp_path / "input"
+    data = b"x" * 4096
+    path.write_bytes(data)
+    file = dict(snapshot=str(path), role="input", size=len(data), sha256=runtime.digest(data))
+    files = [dict(file, role="artifact"), dict(file, verify_json_as="result.json"), file, file]
+    catalog = [{} for _ in files]
+    runtime.inline_replay_text(files, catalog, evaluating=False)
+    assert catalog == [{}, {}, {"text": data.decode()}, {}]
+    path.write_bytes(b"y" * len(data))
+    with pytest.raises(ValueError, match="integrity"):
+        runtime.inline_replay_text([file], [{}], evaluating=False)

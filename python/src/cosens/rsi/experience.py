@@ -198,19 +198,20 @@ def render_rule(rule):
             f"(Do not apply when: {rule['do_not_apply_when']})")
 
 
-def render(instructions, rules):
-    if not rules:
-        return instructions
-    return instructions.rstrip() + "\n\n" + "\n".join(map(render_rule, rules))
-
-
-def render_subset(content, instructions, rules):
+def render_subset(content, instructions, rules, constraints):
+    parts = [instructions, "\n".join(map(render_rule, rules))]
+    if "strict_json" in constraints:
+        parts.append(
+            JSON_DELIVERY + " Final delivery check: the entire JSON file or direct JSON reply must parse "
+            "as one JSON value as written. Start immediately with the value and stop at its end. "
+            "Never wrap it in a code block or add a label, explanation or trailing text."
+        )
     # A removed rule must disappear from both the body and the package front matter.
     description = "; ".join(rule["when"][:90] for rule in rules)[:240]
     return {
         **content,
         "description": description or "Follow the current task and host requirements.",
-        "instructions": render(instructions, rules),
+        "instructions": "\n\n".join(filter(None, parts)),
     }
 
 
@@ -284,14 +285,12 @@ def compile_plan(content, recalled, files, literals, *, constraints=()):
     # Keep only host-owned statements outside rule units. Free prose can repeat
     # a rule in a different form and make its removal impossible to measure.
     common = "Apply only rules whose conditions hold. Respect each exclusion, the current task and observed tool results."
-    if any(f.get("verify_json_as") for f in files):
-        common += "\n\n" + JSON_DELIVERY
     # Retain version references for the later write, without copying Memory into the queue.
     revisions = {item["experience_id"]: item.get("pattern", {}).get("revision", 0) for item in recalled}
     verified = [item["experience_id"] for item in recalled if item.get("pattern", {}).get("status") == "addressed"]
     plan = dict(patterns=patterns, rules=rules, revisions=revisions, verified=verified,
                 instructions=common, no_action=no_action, environment_constraints=list(constraints))
-    proposed = render_subset(content, common, rules)
+    proposed = render_subset(content, common, rules, constraints)
     private = set(get_args(Constraint)) | locators | {item["experience_id"] for item in recalled}
     private.update(note for item in recalled if "pattern" in item for note in item["pattern"]["side_effect_notes"] if note)
     for item in recalled:

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { RSIClient } from '../src/rsi/client.js';
+import { digest, inlineReplayText } from '../src/rsi/materials.js';
 import { ChatRuntime } from '../src/rsi/runtime.js';
 
 function setup(t: TestContext, responses = false, recursion_limit = 40, text = 'unique trace text') {
@@ -50,7 +51,7 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
       return runtime.execute(context, files, workspace, trace);
     },
     read: (args: object = {}): [string, object] => ['read_evidence', { locator: files[0].locator, ...args }],
-    assess: () => runtime.assess({}, files, trace, () => true),
+    assess: (context = {}) => runtime.assess(context, files, trace, () => true),
     analyze: () => runtime.analyze({}, files, trace),
     generate: (verified: boolean) => runtime.generate({}, verified
       ? [{ ...files[0], role: 'artifact', verify_json_as: 'result.json' }]
@@ -221,4 +222,35 @@ test('diagnosis can submit only a structured regression result and cannot open f
   assert.deepEqual(await diagnose(), diagnosis);
   assert.deepEqual(requests[0].tools.map((tool: any) => tool.function.name), ['RegressionDiagnosis']);
   assert.throws(trace, { code: 'ENOENT' });
+});
+
+test('confirmation inlines only bounded text and keeps the evidence tool', async (t) => {
+  for (const text of ['small', 'x'.repeat(8193), '"'.repeat(5000), '\0']) {
+    const { model, requests, assess } = setup(t, false, 40, text);
+    model(() => [['Assessment', assessment]]);
+    for (const confirmation of [false, true]) {
+      await assess({ confirmation });
+      const request = requests.at(-1);
+      const payload = JSON.parse(request.messages[1].content);
+      assert.equal(payload.context.confirmation, undefined);
+      assert.equal(payload.evidence_catalog[0].text, confirmation && text === 'small' ? text : undefined);
+      assert.equal(request.tools[0].function.name, 'read_evidence');
+    }
+  }
+});
+
+test('confirmation shares one budget, excludes answer keys and verifies snapshot integrity', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rsi-confirm-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'input');
+  const data = Buffer.alloc(4096, 'x');
+  writeFileSync(path, data);
+  const file = { path, snapshot: path, role: 'input', description: '', size: data.length, sha256: digest(data) };
+  const files = [{ ...file, role: 'artifact' }, { ...file, verify_json_as: 'result.json' }, file, file]
+    .map((item, i) => ({ ...item, locator: String(i) }));
+  const catalog = files.map(({ locator }) => ({ locator }));
+  inlineReplayText(files, catalog, false);
+  assert.deepEqual(catalog, [{ locator: '0' }, { locator: '1' }, { locator: '2', text: data.toString() }, { locator: '3' }]);
+  writeFileSync(path, Buffer.alloc(4096, 'y'));
+  assert.throws(() => inlineReplayText(files, catalog, false), /integrity/);
 });

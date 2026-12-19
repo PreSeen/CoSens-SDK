@@ -18,6 +18,7 @@ from .materials import (
     atomic_json,
     digest,
     evidence_page,
+    inline_replay_text,
     read_snapshot_text,
 )
 from .model_headers import model_headers
@@ -416,6 +417,19 @@ class ChatRuntime:
             }
             for f in files
         ]
+        if workspace is not None or evaluation is not None:
+            context = dict(context)
+            if context.pop("confirmation", False):
+                inline_replay_text(files, catalog, evaluating=evaluation is not None)
+                instruction += (
+                    " Read complete catalog text directly. Use read_evidence only for missing text or trace details. "
+                    "Batch independent tool calls in one turn."
+                )
+                if workspace is not None:
+                    instruction += (
+                        " After successful writes, use the returned receipts instead of rereading unchanged files "
+                        "unless a check requires it. Finish with a brief summary."
+                    )
         prompt = (
             "You are the RSI "
             + stage
@@ -824,8 +838,10 @@ class ChatRuntime:
             workspace=workspace,
             trace_path=trace_path,
             instruction=(
-                "Actually perform test_task using recipe.instructions. Read task inputs with read_evidence; "
-                "produce the resulting deliverable files in the test workspace with the available tools. "
+                "Actually perform test_task using recipe.instructions. "
+                + ("Read task inputs from the catalog or with read_evidence; " if context.get("confirmation")
+                   else "Read task inputs with read_evidence; ")
+                + "produce the resulting deliverable files in the test workspace with the available tools. "
                 f"{file_instruction}"
                 f"{script_instruction}"
                 "Apply rules only within their scope, respecting exclusions. Current requests and observed tool "

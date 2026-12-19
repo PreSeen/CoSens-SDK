@@ -277,10 +277,15 @@ def drop_unchanged_context(data, files):
     }
 
 
-def read_snapshot_text(file):
+def _checked_bytes(file):
     data = Path(file["snapshot"]).read_bytes()
     if digest(data) != file["sha256"]:
         raise ValueError("evidence snapshot integrity check failed")
+    return data
+
+
+def read_snapshot_text(file):
+    data = _checked_bytes(file)
     suffix = Path(file["path"]).suffix.lower()
     if suffix in {".docx", ".xlsx"}:
         # Extract text only, never evaluate formulas, macros or external links.
@@ -325,6 +330,28 @@ def read_snapshot(file, *, max_chars=100000):
 
 
 EVIDENCE_PAGE_CHARS = 8192
+
+
+def inline_replay_text(files, catalog, *, evaluating):
+    """Share a single page budget across complete, authorized UTF-8 snapshots."""
+    remaining = EVIDENCE_PAGE_CHARS
+    for file, entry in zip(files, catalog, strict=True):
+        if file["role"] != "input" and not (evaluating and file["role"] == "artifact"):
+            continue
+        if file.get("verify_json_as") or not 0 < file["size"] <= remaining:
+            continue
+        data = _checked_bytes(file)
+        if b"\x00" in data:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue  # Binary documents require the normal extraction tool.
+        size = len(json.dumps(text, ensure_ascii=False).encode())
+        if size <= remaining:
+            entry["text"] = text
+            remaining -= size
+
 
 
 def evidence_page(text, offset, limit, query=None):
