@@ -288,6 +288,16 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
             headers['X-Virtual-User-Id'] = scope.virtual_user_id
         async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
             response = await client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
+            if response.status_code == 404:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    response.raise_for_status()
+                error = payload.get('error') if isinstance(payload, dict) else None
+                if not isinstance(error, dict) or error.get('code') != 'not_found':
+                    response.raise_for_status()
+                scope._pending_recipe = None
+                return {'error': 'recipe_not_found', 'message': 'No active Recipe found. Use only IDs from the current catalogue. Continue without this Recipe.'}
             if response.status_code in (401, 403):
                 scope._recipe_store.clear(scope._context_scope(key).identity)
             response.raise_for_status()
