@@ -268,12 +268,17 @@ class CloudRSIClient:
                 data=data,
                 headers=headers,
             )
-        except httpx.HTTPError:
+        except httpx.HTTPError as failure:
             # Raise outside the handler so __context__ cannot expose the request.
+            timed_out = isinstance(failure, httpx.TimeoutException)
             response = None
         if response is None:
-            error = RSIError("CoSens RSI service could not be reached")
-            error.code = "service_unavailable"
+            if timed_out:
+                error = RSIError("CoSens RSI request timed out")
+                error.code = "timeout"
+            else:
+                error = RSIError("CoSens RSI service could not be reached")
+                error.code = "service_unavailable"
             raise error from None
         payload = safe_response_json(response)
         if response.is_success:
@@ -372,6 +377,10 @@ class CloudRSIClient:
                 return []
             params = {"recipe_ids": ",".join(ids)}
         rows = self._request("GET", "/recipes", params=params)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            error = RSIError("CoSens RSI returned an invalid Recipe list")
+            error.code = "invalid_response"
+            raise error
         return [{key: value for key, value in row.items() if key != "status"} for row in rows]
 
     def recipes_upsert(

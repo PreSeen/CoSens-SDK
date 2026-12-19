@@ -1,14 +1,21 @@
-/** Validates a service address: absolute HTTPS, no credentials, query, fragment or path traversal. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Validates a service address: absolute HTTPS (plain HTTP only on this
+ * machine: localhost, 127.0.0.1 or [::1]), no credentials, query, fragment or
+ * path traversal.
+ */
 export function serviceUrl(baseUrl: string): string {
   if (typeof baseUrl !== 'string' || /[\s\x00-\x1f\x7f\\]/.test(baseUrl))
     throw new TypeError('baseUrl must be an absolute HTTPS URL');
-  const match = /^https:\/\/([^/?#]+)(\/[^?#]*)?$/i.exec(baseUrl);
-  if (!match || match[1].includes('@')) throw new TypeError('baseUrl must be an absolute HTTPS URL without credentials, query or fragment');
+  const match = /^(https?):\/\/([^/?#]+)(\/[^?#]*)?$/i.exec(baseUrl);
+  if (!match || match[2].includes('@')) throw new TypeError('baseUrl must be an absolute HTTPS URL without credentials, query or fragment');
   let parsed: URL;
   try { parsed = new URL(baseUrl); } catch { throw new TypeError('Invalid baseUrl'); }
-  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password)
-    throw new TypeError('baseUrl must be an absolute HTTPS URL without credentials');
-  for (const segment of (match[2] ?? '').split('/')) {
+  const secure = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname));
+  if (!secure || !parsed.hostname || parsed.username || parsed.password)
+    throw new TypeError('baseUrl must be an absolute HTTPS URL without credentials (plain HTTP only for localhost)');
+  for (const segment of (match[3] ?? '').split('/')) {
     let decoded = segment;
     try {
       for (let i = 0; i < 5; i++) {
@@ -26,6 +33,11 @@ export function serviceUrl(baseUrl: string): string {
 /** True for a nonempty printable-ASCII value, safe to send as a bearer credential. */
 export function isBareCredential(value: unknown): value is string {
   return typeof value === 'string' && /^[\x21-\x7e]+$/.test(value);
+}
+
+/** The code of a failed fetch: `timeout` when the SDK's time limit ran out, else `network_error`. */
+export function transportCode(error: unknown): 'timeout' | 'network_error' {
+  return (error as { name?: unknown } | null)?.name === 'TimeoutError' ? 'timeout' : 'network_error';
 }
 
 /** Reads an environment variable where the runtime has one (Node); undefined elsewhere. */

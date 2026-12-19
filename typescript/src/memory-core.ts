@@ -2,7 +2,7 @@
 // entry point (memory.ts) adds uploads from local paths.
 import { apiKey as validateKey, redactData } from './credentials.js';
 import { sdkUserAgent } from './sdk-user-agent.js';
-import { environmentValue, isBareCredential, serviceUrl, utf8Length } from './service-url.js';
+import { environmentValue, isBareCredential, serviceUrl, transportCode, utf8Length } from './service-url.js';
 import { rejectVirtualUser, selectedVirtualUser, type VirtualUserSelection } from './virtual-user.js';
 
 const SERVICE_URL = 'https://rsi.cosens.ai/api/memory';
@@ -463,9 +463,10 @@ async function request<T = Record<string, unknown>>(
       redirect: 'manual',
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
-  } catch {
+  } catch (error) {
     if (options.signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
-    throw new MemoryError('CoSens Memory request failed');
+    const code = transportCode(error);
+    throw new MemoryError(code === 'timeout' ? 'CoSens Memory request timed out' : 'CoSens Memory request failed', undefined, code);
   }
   const header = response.headers.get('x-request-id');
   const requestId = header ? redact(header) : undefined;
@@ -487,7 +488,7 @@ async function request<T = Record<string, unknown>>(
     throw new MemoryError(
       redact(message),
       response.status,
-      undefined,
+      response.ok ? 'invalid_response' : undefined,
       requestId,
     );
   }

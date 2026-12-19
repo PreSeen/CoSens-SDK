@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { selectedVirtualUser, type VirtualUserSelection } from '../virtual-user.js';
 import { apiKey, redactData } from '../credentials.js';
 import { sdkUserAgent } from '../sdk-user-agent.js';
-import { environmentValue, isBareCredential, utf8Length } from '../service-url.js';
+import { environmentValue, isBareCredential, transportCode, utf8Length } from '../service-url.js';
 import {
   RSIError,
   parseStoredRubrics,
@@ -209,6 +209,8 @@ export class CloudClientBase {
       });
     } catch (error) {
       if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+      if (transportCode(error) === 'timeout')
+        throw new RSIError('timeout', 'CoSens RSI request timed out');
       throw new RSIError(
         'service_unavailable',
         'CoSens RSI service could not be reached',
@@ -277,6 +279,7 @@ export class CloudClientBase {
     const rows: (import('./public-client.js').RecipeListEntry & { status?: unknown })[] = await this.request('GET', '/recipes', {
       params: query ? { recipe_ids: query.recipe_ids.join(',') } : {},
     });
+    if (!Array.isArray(rows)) throw new RSIError('invalid_response', 'CoSens RSI returned an invalid Recipe list');
     return rows.map(({ status: _status, ...row }) => row);
   }
 

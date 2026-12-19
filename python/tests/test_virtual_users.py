@@ -143,3 +143,51 @@ def test_validation_happens_before_any_request(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+def test_failures_carry_a_code(monkeypatch):
+    replies = []
+
+    def respond(request):
+        return replies.pop(0)(request)
+
+    serve(monkeypatch, respond)
+
+    def timeout(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def down(request):
+        raise httpx.ConnectError("down")
+
+    async def run():
+        replies.append(timeout)
+        with pytest.raises(VirtualUserError, match="timed out") as exc:
+            await list_virtual_users(access_token="oauth-token")
+        assert exc.value.code == "timeout" and exc.value.__context__ is None
+        replies.append(down)
+        with pytest.raises(VirtualUserError) as exc:
+            await list_virtual_users(access_token="oauth-token")
+        assert exc.value.code == "network_error"
+        for body in (b"not json", json.dumps(envelope({"vuId": "vu_1"})).encode(), json.dumps(envelope([{"name": "x"}])).encode()):
+            replies.append(lambda request, body=body: httpx.Response(200, content=body))
+            with pytest.raises(VirtualUserError) as exc:
+                await list_virtual_users(access_token="oauth-token")
+            assert exc.value.code == "invalid_response"
+
+    asyncio.run(run())
+
+
+def test_plain_http_only_for_this_machine(monkeypatch):
+    seen = serve(monkeypatch, lambda request: httpx.Response(200, json=envelope([])))
+
+    async def run():
+        for base in ("http://localhost:8080", "http://127.0.0.1:9000/api", "http://[::1]:7000"):
+            await list_virtual_users(access_token="oauth-token", base_url=base)
+            assert seen[-1].url.scheme == "http"
+        seen.clear()
+        for base in ("http://api.example.com", "http://localhost.example.com", "http://10.0.0.1"):
+            with pytest.raises(ValueError, match="HTTPS"):
+                await list_virtual_users(access_token="oauth-token", base_url=base)
+        assert seen == []
+
+    asyncio.run(run())

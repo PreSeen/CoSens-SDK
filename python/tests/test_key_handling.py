@@ -94,7 +94,7 @@ def test_shared_bearer_validated_before_use():
         CloudRSIClient(region="CN", _shared_headers={"X-Auth-Type": "api_key", "Authorization": "Bearer a b"})
     def reply(request):
         assert request.headers["Authorization"] == "Bearer " + KEY
-        return httpx.Response(200, json={})
+        return httpx.Response(200, json=[])
     with closing(CloudRSIClient(region="US", _shared_headers={"X-Auth-Type": "api_key", "Authorization": "bearer   " + KEY},
                                 transport=httpx.MockTransport(reply))) as client:
         client.recipe_list()
