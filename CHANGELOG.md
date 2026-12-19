@@ -2,10 +2,12 @@
 
 Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
-## Python 0.11.12 and TypeScript 0.11.1
+## Python 0.11.12
 
 - Python now installs from PyPI as `cosens`. The import path remains `cosens`. When upgrading, uninstall `cosens-sdk` first because the two distributions share files.
 - Python hardens cloud credential handling and reports the installed SDK version in its User-Agent.
+
+## TypeScript 0.11.1
 
 - Publish the SDK on npm as `cosens`. Harden cloud credential handling and redact sensitive diagnostics.
 
