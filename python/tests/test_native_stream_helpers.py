@@ -5,6 +5,7 @@ import httpx
 import pytest
 import openai
 
+from _service_http import mock_service_http
 from cosens import cosens
 from test_stream import sse, chat_chunk, response_events
 
@@ -30,15 +31,14 @@ def test_native_stream_helper_tool_rounds(monkeypatch, async_client, mode, choic
     async def service(request):
         service_calls.append(request.url.path)
         return httpx.Response(200, json={'id': 'r'} if request.url.path.endswith('/r') else [])
-    original_async = httpx.AsyncClient
     async def run():
         if async_client:
             async def async_model(request): return model(request)
-            native = openai.AsyncOpenAI(api_key='model', http_client=original_async(transport=httpx.MockTransport(async_model)))
+            native = openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(async_model)))
         else:
             native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
         client = cosens(native, region='US', memory=False, recipes=True, learning=False)
-        monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original_async(transport=httpx.MockTransport(service), **kwargs))
+        mock_service_http(monkeypatch, service)
         kwargs = {'model': 'test', **({'messages': [{'role': 'user', 'content': 'hello'}]} if mode == 'chat' else {'input': 'hello'})}
         if choice is not None: kwargs['tool_choice'] = choice
         endpoint = client.chat.completions if mode == 'chat' else client.responses
@@ -74,15 +74,14 @@ def test_native_helper_mixed_tools_and_early_close(monkeypatch, async_client):
     async def service(request):
         service_calls.append(request.url.path)
         return httpx.Response(200, json={'id':'r'} if request.url.path.endswith('/r') else [])
-    original_async = httpx.AsyncClient
     async def run():
         if async_client:
             async def amodel(request): return model(request)
-            native = openai.AsyncOpenAI(api_key='model', http_client=original_async(transport=httpx.MockTransport(amodel)))
+            native = openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(amodel)))
         else:
             native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
         client = cosens(native, region='US', memory=False, recipes=True, learning=False)
-        monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original_async(transport=httpx.MockTransport(service), **kwargs))
+        mock_service_http(monkeypatch, service)
         def manager(): return client.chat.completions.stream(model='test', messages=[{'role':'user','content':'hello'}])
         if async_client:
             async with manager() as stream:
@@ -147,7 +146,6 @@ def test_streaming_response_leaves_body_unread_until_host_reads(monkeypatch, asy
 def test_async_native_helper_cancellation_during_tool_dispatch(monkeypatch):
     from cosens.tools import ToolCancelled
     monkeypatch.setenv('COSENS_API_KEY', 'test-key')
-    original_async = httpx.AsyncClient
     async def run():
         started = asyncio.Event()
         requests = []
@@ -160,9 +158,9 @@ def test_async_native_helper_cancellation_during_tool_dispatch(monkeypatch):
                 started.set()
                 await asyncio.Event().wait()
             return httpx.Response(200, json=[])
-        native = openai.AsyncOpenAI(api_key='model', http_client=original_async(transport=httpx.MockTransport(model)))
+        native = openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(model)))
         client = cosens(native, region='US', memory=False, recipes=True, learning=False)
-        monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original_async(transport=httpx.MockTransport(service), **kwargs))
+        mock_service_http(monkeypatch, service)
         async def consume():
             async with client.chat.completions.stream(model='test', messages=[{'role':'user','content':'hello'}]) as stream:
                 return [event async for event in stream]
@@ -189,17 +187,16 @@ def test_responses_stream_retrieve_passes_through_without_enrichment(monkeypatch
     def model(request):
         requests.append(request)
         return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, True))
-    original_async = httpx.AsyncClient
     async def run():
         if async_client:
             async def amodel(request): return model(request)
-            native = openai.AsyncOpenAI(api_key='model', http_client=original_async(transport=httpx.MockTransport(amodel)))
+            native = openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(amodel)))
         else:
             native = openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model)))
         client = cosens(native, region='US')
-        def unexpected_service(**kwargs):
+        def unexpected_service(self, **kwargs):
             raise AssertionError('retrieval must not query CoSens')
-        monkeypatch.setattr(httpx, 'AsyncClient', unexpected_service)
+        monkeypatch.setattr(httpx.AsyncClient, '__init__', unexpected_service)
         manager = client.responses.stream(response_id='resp-1')
         assert requests == []
         assert 'retrieve' in client._cosens_scope.last_diagnostic
