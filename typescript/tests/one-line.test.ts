@@ -11,7 +11,7 @@ const c = JSON.parse(readFileSync(new URL('../../tests/one-line.json', import.me
 const assertStatusGuidance = (body:any, chat = false) => {
   const descriptions = Object.fromEntries(body.tools.map((tool:any) => {const item = chat ? tool.function : tool; return [item.name,item.description];})) as Record<string,string>;
   for (const name of ['cosens_execution_create','cosens_execution_get']) {
-    for (const phrase of ['Report the exact status','queued means only accepted','running means learning is still in progress','For queued or running, do not claim learning is completed or published','promise automatic adoption','Do not promise proactive notification or automatic tracking', 'completed does not mean published','Future use depends on the Agent','Query the execution when needed for the current task or when asked']) assert.ok(descriptions[name].includes(phrase), `${name}: ${phrase}`);
+    for (const phrase of ['Respect output-only requests', 'Report the exact status','queued means only accepted','running means learning is still in progress','For queued or running, do not claim learning is completed or published','promise automatic adoption','Do not promise proactive notification or automatic tracking', 'completed does not mean published','Future use depends on the Agent','Query the execution when needed for the current task or when asked']) assert.ok(descriptions[name].includes(phrase), `${name}: ${phrase}`);
   }
 };
 
