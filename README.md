@@ -27,7 +27,7 @@ The Agent decides whether to learn from completed work and may ask if uncertain.
 
 ### From feedback to a reusable Recipe
 
-Suppose a user revises a weekly sales report. “Subtract refunds and show the calculation on the second line.” The Agent delivers the corrected report. When the user adds “We need this every Friday,” the Agent can learn the method directly. If the user says “Don't learn this,” the Agent should skip learning.
+Suppose a user revises a weekly sales report. “Subtract refunds and show the calculation on the second line.” The Agent delivers the corrected report. When the user adds “We need this every week,” the Agent can learn the method directly. If the user says “Don't learn this,” the Agent should skip learning.
 
 ```mermaid
 flowchart TD
