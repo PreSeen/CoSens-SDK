@@ -852,3 +852,37 @@ def test_handoff_remembers_each_identifier_once():
     events = [{"id":"a"}, {"id":"a"}, {"id":"b"}]
     assert list(_sync_chain(events, None, lambda item: seen.append(item.id))) == events
     assert seen == ["a", "b"]
+
+
+def test_chat_stream_agent_submits_learning_and_resumes_with_receipt(monkeypatch):
+    from cosens.rsi.cloud import CloudRSIClient
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    submitted = []
+    def create_execution(self, **kwargs):
+        submitted.append(kwargs)
+        return {'id': 'e1', 'status': 'queued'}
+
+    monkeypatch.setattr(CloudRSIClient, 'execution_create', create_execution)
+    requests = []
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            evidence = dict(task_summary='Report', input_text='Sales', artifact='80')
+            call = {'index': 0, 'id': 'call-1', 'type': 'function',
+                    'function': {'name': 'cosens_execution_create', 'arguments': json.dumps(evidence)}}
+            events = [chat_chunk({'role': 'assistant', 'tool_calls': [call]}), chat_chunk({}, 'tool_calls')]
+        else:
+            events = [chat_chunk({'content': 'queued'}), chat_chunk({}, 'stop')]
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, False))
+
+    with OpenAI(api_key='test', http_client=httpx.Client(transport=httpx.MockTransport(handler))) as native:
+        client = cosens(native, region='US', memory=False, recipes=False)
+        stream = client.chat.completions.create(
+            model='test', stream=True, messages=[{'role': 'user', 'content': 'Sales'},
+                {'role': 'assistant', 'content': '80'}, {'role': 'user', 'content': 'Looks good.'}])
+        with stream:
+            assert [chunk.choices[0].delta.content for chunk in stream] == ['queued', None]
+    assert len(submitted) == 1
+    assert len(requests) == 2
+    assert json.loads(requests[1]['messages'][-1]['content']) == {'id': 'e1', 'status': 'queued'}
