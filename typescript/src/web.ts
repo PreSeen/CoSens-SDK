@@ -1,4 +1,4 @@
-// `cosens/web`: the cloud clients on fetch alone, for browsers, Cloudflare
+// `cosens-sdk/web`: the cloud clients on fetch alone, for browsers, Cloudflare
 // Workers and other runtimes without Node's file system or subprocesses. Local
 // RSI, path uploads and the OpenAI-client wrapper need the Node entry points.
 export {

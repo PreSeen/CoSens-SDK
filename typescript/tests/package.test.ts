@@ -87,12 +87,12 @@ test('the package loads with import and with require', () => {
     ) as string[];
   const esm = names(
     'module',
-    `import * as sdk from 'cosens'; import * as rsi from 'cosens/rsi'; import * as memory from 'cosens/memory'; import * as web from 'cosens/web';
+    `import * as sdk from 'cosens-sdk'; import * as rsi from 'cosens-sdk/rsi'; import * as memory from 'cosens-sdk/memory'; import * as web from 'cosens-sdk/web';
      console.log(JSON.stringify([...Object.keys(sdk), ...Object.keys(rsi).map((k) => 'rsi.' + k), ...Object.keys(memory).map((k) => 'memory.' + k), ...Object.keys(web).map((k) => 'web.' + k)].sort()));`,
   );
   const cjs = names(
     'commonjs',
-    `const sdk = require('cosens'), rsi = require('cosens/rsi'), memory = require('cosens/memory'), web = require('cosens/web');
+    `const sdk = require('cosens-sdk'), rsi = require('cosens-sdk/rsi'), memory = require('cosens-sdk/memory'), web = require('cosens-sdk/web');
      const keys = (m) => Object.keys(m).filter((k) => k !== '__esModule' && k !== 'module.exports');
      console.log(JSON.stringify([...keys(sdk), ...keys(rsi).map((k) => 'rsi.' + k), ...keys(memory).map((k) => 'memory.' + k), ...keys(web).map((k) => 'web.' + k)].sort()));`,
   );

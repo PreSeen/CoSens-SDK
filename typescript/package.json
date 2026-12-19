@@ -1,5 +1,5 @@
 {
-  "name": "cosens",
+  "name": "cosens-sdk",
   "version": "0.11.1",
   "description": "CoSens TypeScript SDK for cloud and local RSI, reusable Recipes and Memory",
   "keywords": [

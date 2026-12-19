@@ -1,6 +1,6 @@
 # Changelog
 
-Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
+Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
 ## Python 0.11.15
 
@@ -11,8 +11,8 @@ Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned s
 - Breaking: the Agent can delete a known memory directly, without host approval. Use `memory=False` in Python or `memory: false` in TypeScript to disable Memory entirely. A mistaken deletion may be irreversible.
 - Eight Agent tools are enabled by default. Recall feedback, execution cancellation and clarification answers remain SDK methods. Document upload remains opt-in.
 - Joint reminders follow user feedback and 5,000 completed assistant characters. Tool results do not trigger them.
-- TypeScript is published on npm as `cosens`. It hardens cloud credential handling and redacts sensitive diagnostics.
-- TypeScript adds the `cosens/web` entry point for browsers and edge runtimes such as Cloudflare Workers. It uses only `fetch` and provides Memory, Virtual User management and a cloud `CloudClient` that takes material content instead of file paths. Node `uploadFile` and `documentUpload` also accept a `Blob` as `file`.
+- TypeScript is published on npm as `cosens-sdk`, because npm refuses the name `cosens`. Import from `cosens-sdk`, `cosens-sdk/rsi`, `cosens-sdk/memory` and `cosens-sdk/web`. It hardens cloud credential handling and redacts sensitive diagnostics.
+- TypeScript adds the `cosens-sdk/web` entry point for browsers and edge runtimes such as Cloudflare Workers. It uses only `fetch` and provides Memory, Virtual User management and a cloud `CloudClient` that takes material content instead of file paths. Node `uploadFile` and `documentUpload` also accept a `Blob` as `file`.
 - TypeScript accepts the OAuth access token of a signed-in CoSens user in place of an API key: `accessToken` on Memory calls and on the cloud `CloudClient`. Tokens are never read from the environment.
 - TypeScript adds Virtual User management with an access token: `createVirtualUser`, `listVirtualUsers` and `getVirtualUser`.
 - Python and TypeScript errors from Memory, Virtual User management and cloud RSI carry a code for failures without an HTTP answer: `timeout` when the time limit ran out, `network_error` (`service_unavailable` for RSI) otherwise. A 2xx reply that is not the expected JSON has code `invalid_response`, including a Recipe list that is not a list (previously a bare TypeError in TypeScript, an empty list or AttributeError in Python).

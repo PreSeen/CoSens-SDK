@@ -1,6 +1,6 @@
 # Publishes a package when its release tag is pushed:
 #   python-v<version>      -> PyPI cosens (python/pyproject.toml version)
-#   typescript-v<version>  -> npm cosens (typescript/package.json version)
+#   typescript-v<version>  -> npm cosens-sdk (typescript/package.json version)
 #
 # PyPI uses Trusted Publishing (OIDC); no PyPI token is stored. The PyPI project must
 # list this repository, this workflow file (release.yml) and the "pypi" environment as
