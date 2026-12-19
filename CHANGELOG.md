@@ -1,11 +1,30 @@
 # Changelog
 
-Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
+Python (`cosens` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
 ## Unreleased
 
-- Breaking: Agent learning and memory deletion execute directly. Remove host approval callbacks. Disable learning or memory when these actions are unsuitable.
-- Joint reminders use 5,000 assistant characters and user follow-ups. Feedback, cancellation and clarification answers remain SDK methods outside the default tool set.
+- Breaking: the Agent can delete a known memory directly, without host approval. Use `memory=False` in Python or `memory: false` in TypeScript to disable Memory entirely. A mistaken deletion may be irreversible.
+- Eight Agent tools are enabled by default. Recall feedback, execution cancellation and clarification answers remain SDK methods. Document upload remains opt-in.
+- Joint reminders follow user feedback and 5,000 completed assistant characters. Tool results do not trigger them.
+
+## Python 0.11.13
+
+- Python accepts the OAuth access token of a signed-in CoSens user in place of an API key: `access_token` on Memory calls, `CloudRSIClient` and cloud `RSIClient`. Tokens are never read from the environment.
+- Python adds Virtual User management with an access token: `create_virtual_user`, `list_virtual_users` and `get_virtual_user` in the CoSens account service.
+
+## Python 0.11.12
+
+- Python now installs from PyPI as `cosens`. The import path remains `cosens`. When upgrading, uninstall `cosens-sdk` first because the two distributions share files.
+- Python hardens cloud credential handling and reports the installed SDK version in its User-Agent.
+
+## TypeScript 0.11.1
+
+- Publish the SDK on npm as `cosens`. Harden cloud credential handling and redact sensitive diagnostics.
+- TypeScript adds the `cosens/web` entry point for browsers and edge runtimes such as Cloudflare Workers. It uses only `fetch` and provides Memory, Virtual User management and a cloud `CloudClient` that takes material content instead of file paths. Node `uploadFile` and `documentUpload` also accept a `Blob` as `file`.
+- TypeScript accepts the OAuth access token of a signed-in CoSens user in place of an API key: `accessToken` on Memory calls and on the cloud `CloudClient`. Tokens are never read from the environment.
+- TypeScript adds Virtual User management with an access token: `createVirtualUser`, `listVirtualUsers` and `getVirtualUser`.
+- Python and TypeScript return a redacted `invalid_tool_arguments` result when a batch of automatic Memory lookups or recall feedback calls fails schema validation. Valid siblings receive `batch_not_executed`. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Mixed batches still raise before any dispatch.
 
 ## Python 0.12.0 and TypeScript 0.11.0
 
@@ -18,11 +37,12 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 - Increase the shared profile, Memory and Recipe retrieval budget from 200 ms to 600 ms. Requests continue as soon as retrieval finishes.
 
 - Agent recall feedback reports an unconfirmed result on Memory service errors so the model can continue the task. Direct feedback API calls still raise errors. Clarify the distinction between saving preferences and learning a Recipe, and preserve the requested format when using a Recipe.
-- Wrap OpenAI clients to retrieve relevant Memory and Recipe context, expose CoSens tools and remind the Agent to seek explicit user consent before learning. A host approval callback must return true to submit. Without one the model call is handed to the host.
+- **Breaking** Python and TypeScript OpenAI wrappers now let the Agent submit reusable work to RSI without asking first. Remove `before_learn` / `beforeLearn` and any approval argument to `handle_tool_call`. For applications requiring manual review, disable the learning tools with `learning=False` or `learning: false` before upgrading. In Python pass `resolve_document` and `file_base_url` by keyword.
 - Add Memory detail and feedback operations, one-call document ingestion and native streaming tool handling. Agent Memory detail operations require a compatible Gateway deployment.
 - Learning tool descriptions instruct the Agent to report the returned execution status accurately, distinguish queue acceptance, running, completion and publication, avoid promising proactive notifications or automatic tracking, and query status when needed for the current task or when asked. Later use remains the Agent's decision. These instructions do not guarantee model behavior.
 
 - Identify Memory requests with the same versioned User-Agent as RSI. Document runtime checks, package names, key setup and regional cloud paths.
+- **Breaking** Python and TypeScript trim surrounding spaces, tabs and line endings from CoSens keys. Embedded whitespace, non-ASCII characters and explicit empty keys are rejected. Python cloud RSI no longer falls back to the environment for empty strings. Omit the option to use the environment. Cloud errors redact keys. See SECURITY.md for error-reporting configuration.
 
 ## Python 0.11.6 and TypeScript 0.10.8
 

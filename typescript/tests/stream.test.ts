@@ -5,7 +5,7 @@ import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import { cosens } from '../src/wrapper.js';
 import { wrapStream } from '../src/stream.js';
-import { ToolCancelled } from '../src/tools.js';
+import { ToolCancelled, validate } from '../src/tools.js';
 
 const sse = (events: any[]) => new Response(events.map(x => `data: ${JSON.stringify(x)}\n\n`).join('') + 'data: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
 for (const chat of [false,true]) test(`OpenAI ${chat ? 'Chat' : 'Responses'} stream combines split tool calls and continues`, async () => {
@@ -36,6 +36,30 @@ for (const chat of [false,true]) test(`OpenAI ${chat ? 'Chat' : 'Responses'} str
     assert.equal(executed,1); assert.equal(requests.length,2);
     assert.ok(JSON.stringify(requests[1]).includes('call1'));
   } finally { globalThis.fetch = oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey; }
+});
+
+test('a streamed Agent learning call submits once without a host callback', async t => {
+  const oldKey = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = oldKey;
+  });
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({id:'e1',status:'queued'}));
+  const evidence = {task_summary:'Net sales',input_text:'Gross 100, refunds 20',artifact:'Net 80'};
+  const call = {index:0,id:'call1',type:'function',function:{name:'cosens_execution_create',arguments:JSON.stringify(evidence)}};
+  const first = [{id:'res1',choices:[{index:0,delta:{tool_calls:[call]},finish_reason:'tool_calls'}]}];
+  const final = [{id:'res2',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]}];
+  const requests: any[] = [];
+  const client = cosens(new OpenAI({apiKey:'model',fetch:async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return sse(requests.length === 1 ? first : final);
+  }}), {region:'US',memory:false,recipes:false});
+  const stream = await client.chat.completions.create({model:'test',messages:[{role:'user',content:'Looks good.'}],stream:true});
+  assert.deepEqual(await Array.fromAsync(stream),final);
+  assert.equal(send.mock.callCount(),1);
+  assert.equal(requests.length,2);
+  assert.equal(JSON.parse(requests[1].messages.at(-1).content).status,'queued');
 });
 
 test('aborting during dispatch reports unknown call receipt', async () => {
@@ -328,4 +352,19 @@ test('native runner preserves completed receipt if downstream structured parser 
     const receipt=(runner as typeof runner & import('../src/wrapper.js').CoSensStreamRunner).cosens?.error;
     assert.ok(receipt instanceof (await import('../src/tools.js')).ToolBatchError);assert.equal(receipt.completed[0].call_id,'one');assert.equal(requests,2);assert.equal(finalSignal?.aborted,true);
   } finally {globalThis.fetch=oldFetch;if(oldKey===undefined)delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('memory schema failures return redacted stream results without dispatch', async () => {
+  const name = 'cosens_memory_get';
+  const call = {index:0,id:'call',type:'function',function:{name,arguments:'{}'}};
+  const chunk = (delta:any, finish_reason:string|null) => ({id:'r',choices:[{index:0,delta,finish_reason}]});
+  const first = {async *[Symbol.asyncIterator]() { yield chunk({tool_calls:[call]},null); yield chunk({},'tool_calls'); }};
+  const final = [chunk({content:'ok'},null), chunk({},'stop')];
+  const stream = wrapStream(first,{messages:[]},async request => {
+    assert.deepEqual(JSON.parse(request.messages.at(-1).content), {
+      error:'invalid_tool_arguments',tool:name,path:'$.uuid',received:'missing'
+    });
+    return {async *[Symbol.asyncIterator]() { yield* final; }};
+  },async () => assert.fail('invalid call dispatched'),new Set([name]),validate,()=>{});
+  assert.deepEqual(await Array.fromAsync(stream),final);
 });

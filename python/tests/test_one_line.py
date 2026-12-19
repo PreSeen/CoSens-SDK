@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import openai
 import pytest
+from _service_http import mock_service_http
 from cosens import cosens
 
 CASE = json.loads((Path(__file__).parents[2] / 'tests/one-line.json').read_text())
@@ -15,7 +16,7 @@ CASE = json.loads((Path(__file__).parents[2] / 'tests/one-line.json').read_text(
 def assert_status_guidance(body, chat=False):
     descriptions = {item['name']: item['description'] for tool in body['tools'] for item in [tool['function'] if chat else tool]}
     for name in ('cosens_execution_create', 'cosens_execution_get'):
-        for phrase in ('Report the exact status', 'queued means only accepted', 'running means learning is still in progress', 'For queued or running, do not claim learning is completed or published', 'promise automatic adoption', 'Do not promise proactive notification or automatic tracking', 'completed does not mean published', 'Future use depends on the Agent', 'Query the execution when needed for the current task or when asked'):
+        for phrase in ('Respect output-only requests', 'Report the exact status', 'queued means only accepted', 'running means learning is still in progress', 'For queued or running, do not claim learning is completed or published', 'promise automatic adoption', 'Do not promise proactive notification or automatic tracking', 'completed does not mean published', 'Future use depends on the Agent', 'Query the execution when needed for the current task or when asked'):
             assert phrase in descriptions[name]
 
 
@@ -52,7 +53,7 @@ def test_two_sessions_with_scripted_model(monkeypatch):
             output = [{'type': 'function_call', 'id': 'f-read', 'call_id': 'read', 'name': 'cosens_recipe_get', 'arguments': json.dumps({'recipe_id': CASE['recipe']['id']})}]
         elif response == 'learn':
             visible = body['input'][:5]
-            assert visible == history + [{'role': 'user', 'content': CASE['approval']}]
+            assert visible == history + [{'role': 'user', 'content': CASE['accept_delivery']}]
             evidence = {'task_summary': visible[0]['content'], 'input_text': visible[0]['content'],
                         'artifact': visible[3]['content'], 'feedback': visible[2]['content']}
             output = [{'type': 'function_call', 'id': 'f-learn', 'call_id': 'learn', 'name': 'cosens_execution_create', 'arguments': json.dumps(evidence)}]
@@ -64,24 +65,22 @@ def test_two_sessions_with_scripted_model(monkeypatch):
         return httpx.Response(200, json={'id': 'response-' + str(len(model_requests)), 'object': 'response', 'created_at': 1, 'model': 'm', 'status': 'completed', 'output': output})
 
     native = openai.OpenAI(api_key='model-key', http_client=httpx.Client(transport=httpx.MockTransport(model)))
-    orig_async, orig_sync = httpx.AsyncClient, httpx.Client
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: orig_async(transport=httpx.MockTransport(service), **kw))
-    monkeypatch.setattr(httpx, 'Client', lambda **kw: orig_sync(**{**kw, 'transport': httpx.MockTransport(service)}))
+    mock_service_http(monkeypatch, service)
+    mock_service_http(monkeypatch, service, httpx.Client)
     client = cosens(native, region='US')
     try:
         history = [{'role': 'user', 'content': CASE['first']}]
         responses.append('Gross sales 100')
         first = client.responses.create(model='m', input=history)
         history += [{'role': 'assistant', 'content': first.output_text}, {'role': 'user', 'content': CASE['correction']}]
-        responses.append('Net sales 80. Learn this method?')
+        responses.append('Net sales 80.')
         corrected = client.responses.create(model='m', input=history)
         history.append({'role': 'assistant', 'content': corrected.output_text})
-        for prompt in (CASE['accept_delivery'], CASE['decline']):
-            responses.append('ok')
-            client.responses.create(model='m', input=history + [{'role': 'user', 'content': prompt}])
+        responses.append('ok')
+        client.responses.create(model='m', input=history + [{'role': 'user', 'content': CASE['decline']}])
         assert submissions == []
         responses.extend(['learn', 'queued'])
-        client.responses.create(model='m', input=history + [{'role': 'user', 'content': CASE['approval']}])
+        client.responses.create(model='m', input=history + [{'role': 'user', 'content': CASE['accept_delivery']}])
         assert_status_guidance(model_requests[-1])
         assert len(submissions) == 1
         submitted = submissions[0]
@@ -107,6 +106,20 @@ def test_two_sessions_with_scripted_model(monkeypatch):
         native.close()
 
 
+def test_disabled_learning_does_not_submit(monkeypatch):
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    calls = []
+    from cosens.rsi.cloud import CloudRSIClient
+    monkeypatch.setattr(CloudRSIClient, 'execution_create', lambda *a, **kw: calls.append(kw))
+    def model(req):
+        return httpx.Response(200, json={'id':'r', 'object':'response', 'created_at':1, 'model':'m', 'status':'completed', 'output':[{'id':'f', 'type':'function_call', 'call_id':'c', 'name':'cosens_execution_create', 'arguments':json.dumps(CASE['evidence'])}]})
+    native = openai.OpenAI(api_key='m', http_client=httpx.Client(transport=httpx.MockTransport(model)))
+    client = cosens(native, region='CN', memory=False, recipes=False, learning=False)
+    response = client.responses.create(model='m', input=CASE['accept_delivery'])
+    assert response.output[0].name == 'cosens_execution_create'
+    assert calls == []
+    native.close()
+
 @pytest.mark.parametrize('status', ['incomplete', 'cancelled'])
 def test_noncompleted_model_call_does_not_submit(monkeypatch, status):
     monkeypatch.setenv('COSENS_API_KEY', 'key')
@@ -117,7 +130,7 @@ def test_noncompleted_model_call_does_not_submit(monkeypatch, status):
         return httpx.Response(200, json={'id':'r', 'object':'response', 'created_at':1, 'model':'m', 'status':status, 'output':[{'id':'f', 'type':'function_call', 'call_id':'c', 'name':'cosens_execution_create', 'arguments':json.dumps(CASE['evidence'])}]})
     native = openai.OpenAI(api_key='m', http_client=httpx.Client(transport=httpx.MockTransport(model)))
     client = cosens(native, region='US', memory=False, recipes=False)
-    client.responses.create(model='m', input=CASE['approval'])
+    client.responses.create(model='m', input=CASE['accept_delivery'])
     assert submissions == []
     native.close()
 
@@ -155,6 +168,11 @@ async def test_mixed_handoff_learning_preserves_ids(monkeypatch):
     identity = hashlib.sha256(b'US\0vu\0key').hexdigest()
     expected = hashlib.sha256(json.dumps([identity,'response-1','call-1'],separators=(',',':')).encode()).hexdigest()
     assert submissions[0]['idempotency_key'] == expected
+    denied = cosens(native, region='US', memory=False, recipes=False, learning=False)
+    denied_response = denied.responses.create(model='m', input='learn')
+    with pytest.raises(ValueError, match='unknown or expired'):
+        await denied.cosens.handle_tool_call(denied_response.id, denied_response.output[0])
+    assert len(submissions) == 1
     native.close()
 
 
@@ -205,10 +223,9 @@ async def test_handoff_after_recipe_read_retains_receipts_and_baseline(monkeypat
         if '/recipes/' in req.url.path:
             return httpx.Response(200, json={'id':recipe['id'],'active_version_id':recipe['version'],'selected_version':{'id':recipe['version'],'content':{'name':'Weekly','description':'Sales','instructions':recipe['method']}}})
         raise AssertionError(str(req.url))
-    original_async = httpx.AsyncClient
-    native = (openai.AsyncOpenAI(api_key='model', http_client=original_async(transport=httpx.MockTransport(model))) if async_native else
+    native = (openai.AsyncOpenAI(api_key='model', http_client=httpx.AsyncClient(transport=httpx.MockTransport(model))) if async_native else
               openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))))
-    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original_async(transport=httpx.MockTransport(service), **kw))
+    mock_service_http(monkeypatch, service)
     client = cosens(native, region='US', memory=False)
     with pytest.raises(ToolHandoff) as caught:
         result = client.responses.create(model='m', input='learn')
@@ -359,6 +376,11 @@ def test_memory_delete_runs_automatically(monkeypatch):
         return httpx.Response(200, json=dict(id='resp', object='response', created_at=1,
                                              model='m', status='completed', output=[] if calls else [call]))
     with openai.OpenAI(api_key='model', http_client=httpx.Client(transport=httpx.MockTransport(model))) as native:
-        client = cosens(native, region='US', recipes=False)
+        disabled = cosens(native, region='US', memory=False, recipes=False)
+        disabled.responses.create(model='m', input='show my notes')
+        assert calls == []
+        client = cosens(native, region='US', virtual_user_id='vu', recipes=False)
         response = client.responses.create(model='m', input='forget that note')
         assert not response.output and len(calls) == 1
+        assert calls[0]['virtual_user_id'] == 'vu'
+        assert calls[0]['uuid'] == 'id' and calls[0]['target_type'] == 'episode'

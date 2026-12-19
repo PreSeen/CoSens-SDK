@@ -41,7 +41,7 @@ def test_learning_only_runs_cloud_create_and_returns_receipt(monkeypatch):
             return NS(id='resp-1', status='completed', output=[NS(type='function_call', call_id='call-1', name='cosens_execution_create', arguments='{"task_summary":"task","input_text":"input","artifact":"delivery"}')])
         return NS(id='resp-2', status='completed', output=[])
     client = cosens(NS(responses=NS(create=create)), region='US', memory=False, recipes=False)
-    client.responses.create(input='learn')
+    client.responses.create(input='The report is fine.')
     assert len(calls) == 2 and submissions[0][1:] == ('task','input')
     assert any(x['name'] == 'cosens_execution_create' for x in calls[0]['tools'])
     assert 'execution-1' in calls[1]['input'][-1]['output']
@@ -64,7 +64,7 @@ async def test_cancel_and_clarification_forward_exactly(monkeypatch):
     await dispatch('cosens_execution_clarification_answer', {'execution_id':'e', 'question_id':'q', 'question_revision':2, 'answer':'yes'}, scope)
     assert calls == [('cancel','e'), ('answer','e',{'question_id':'q','question_revision':2,'answer':'yes'})]
 
-@pytest.mark.parametrize('mode', ['valid', 'expired', 'identity_changed', 'revoked'])
+@pytest.mark.parametrize('mode', ['valid', 'expired', 'identity_changed', 'revoked', 'during_verify'])
 def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
     from types import SimpleNamespace as NS
     import cosens.wrapper as wrapper_module
@@ -79,6 +79,8 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def get(self, *args, **kwargs):
+            if mode == 'during_verify' and count == 5:
+                revoke()
             class Response:
                 def raise_for_status(self): pass
                 def json(self): return {'id':'r1','active_version_id':'v1','selected_version':{'id':'v1'}}
@@ -111,7 +113,11 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
         if count == 4:
             return NS(id='scope-answer', status='completed', output=[])
         if count == 5:
-            return NS(id='learn-response', status='completed', output=[NS(type='function_call',call_id='learn-call',name='cosens_execution_create',arguments='{"task_summary":"task","input_text":"input","artifact":"delivery","recipe_id":"r1"}')] + ([NS(type='function_call',call_id='h',name='host',arguments='{}')] if mode=='revoked' else []))
+            output = [NS(type='function_call', call_id='learn-call', name='cosens_execution_create',
+                         arguments='{"task_summary":"task","input_text":"input","artifact":"delivery","recipe_id":"r1"}')]
+            if mode in ('revoked', 'during_verify'):
+                output.append(NS(type='function_call', call_id='host', name='host_tool', arguments='{}'))
+            return NS(id='learn-response', status='completed', output=output)
         if count == 6:
             return NS(id='reread', status='completed', output=[NS(type='function_call', call_id='read2', name='cosens_recipe_get', arguments='{"recipe_id":"r1"}')])
         if count == 7:
@@ -129,7 +135,7 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
     clock[0] = 1301.0 if mode == 'expired' else 1250.0
     if mode == 'identity_changed':
         monkeypatch.setenv('COSENS_API_KEY', 'different-key')
-    if mode == 'revoked':
+    if mode in ('revoked', 'during_verify'):
         import asyncio
         pending = client.responses.create(previous_response_id='scope-answer',input='yes learn')
         scope = client._cosens_scope
@@ -141,7 +147,7 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
             asyncio.run(client.cosens.handle_tool_call(pending.id, pending.output[0]))
         assert not submissions
         client.responses.create(input='read again')
-        fresh = client.responses.create(previous_response_id='ready2', input='confirm again')
+        client.responses.create(previous_response_id='ready2', input='use the latest version')
         assert submissions == ['# Recipe\nFresh read']
         return
     if mode != 'valid':
@@ -152,6 +158,25 @@ def test_recipe_read_is_retained_for_following_response(monkeypatch, mode):
     else:
         client.responses.create(previous_response_id='scope-answer',input='yes learn')
         assert submissions == ['# Recipe\nDo work']
+
+@pytest.mark.asyncio
+async def test_cancel_swallowed_by_recipe_verification_never_submits():
+    import asyncio
+    entered = asyncio.Event()
+    class Client:
+        def execution_create(self, **kwargs):
+            raise AssertionError('must not submit')
+    async def verify():
+        entered.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            return True
+    task = asyncio.create_task(submit({'task_summary':'task','input_text':'input','artifact':'delivery'}, 'scope','response','call', Client(), verify_recipe=verify))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 @pytest.mark.asyncio
 async def test_cancel_waits_for_inflight_thread_before_deleting_evidence():
@@ -254,7 +279,6 @@ async def test_changed_active_recipe_version_requires_reread(monkeypatch):
     from types import SimpleNamespace as NS
     from cosens.tools import dispatch
     import httpx
-    version = ['v2']
     class VerifyClient:
         def __init__(self, **kwargs): pass
         async def __aenter__(self): return self
@@ -262,13 +286,24 @@ async def test_changed_active_recipe_version_requires_reread(monkeypatch):
         async def get(self, *args, **kwargs):
             class Response:
                 def raise_for_status(self): pass
-                def json(self): return {'id':'r1','active_version_id':version[0],'selected_version':{'id':version[0]}}
+                def json(self): return {'id':'r1','active_version_id':'v2','selected_version':{'id':'v2'}}
             return Response()
     monkeypatch.setattr(httpx, 'AsyncClient', VerifyClient)
     scope = NS(region='CN',virtual_user_id=None,learning=True,_tool_api_key='key',
                _read_recipe={'id':'r1','version_id':'v1','text':'# Recipe'}, _context_scope=lambda key:NS(identity='scope'), _response_id='resp', _call_id='call', _read_recipe_expires=10, _recipe_store=NS(clock=lambda:0))
     with pytest.raises(ValueError, match='read it again'):
         await dispatch('cosens_execution_create', {'task_summary':'task','input_text':'input','artifact':'delivery','recipe_id':'r1'}, scope)
+
+@pytest.mark.asyncio
+async def test_recipe_expires_before_submit():
+    from types import SimpleNamespace as NS
+    from cosens.tools import dispatch
+    scope = NS(region='CN',virtual_user_id=None,learning=True,_tool_api_key='key',
+               _read_recipe={'id':'r1','version_id':'v1','text':'# Recipe'},_context_scope=lambda key:NS(identity='scope'),
+               _response_id='resp',_call_id='call',_read_recipe_expires=10,_recipe_store=NS(clock=lambda:10))
+    with pytest.raises(ValueError, match='expired'):
+        await dispatch('cosens_execution_create', {'task_summary':'task','input_text':'input','artifact':'delivery','recipe_id':'r1'}, scope)
+
 
 def test_system_only_passthrough(monkeypatch):
     from types import SimpleNamespace as NS

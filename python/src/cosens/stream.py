@@ -5,7 +5,7 @@ import json
 import threading
 from types import SimpleNamespace
 
-from .tools import ToolBatchError, ToolCancelled, ToolHandoff, _get, _plain
+from .tools import ToolBatchError, ToolCancelled, ToolHandoff, _get, _plain, _validate_batch
 
 
 def _run(coro):
@@ -372,15 +372,14 @@ class Stream:
                 if len(set(ids)) != len(ids) or any(id in used for id in ids):
                     raise ValueError('invalid or duplicate tool call ID')
                 args = [json.loads(c['arguments']) for c in ordered]
-                for call, arg in zip(ordered, args):
-                    validate(call['name'], arg)
+                rejected = _validate_batch(validate, [call['name'] for call in ordered], args)
                 if any(c['name'] == 'cosens_recipe_get' for c in ordered) and any(c['name'] == 'cosens_execution_create' and 'recipe_id' in arg for c, arg in zip(ordered, args)):
                     raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
                 used.update(ids)
                 outputs = []
-                for call, arg in zip(ordered, args):
+                for i, (call, arg) in enumerate(zip(ordered, args)):
                     try:
-                        result = _run(dispatch(call['name'], arg, response_id, call['id']))
+                        result = rejected[i] if rejected is not None else _run(dispatch(call['name'], arg, response_id, call['id']))
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         raise ToolCancelled(list(completed), call['id']) from exc
                     except Exception as exc:
@@ -675,15 +674,14 @@ class AsyncStream:
                 if len(set(ids)) != len(ids) or any(id in used for id in ids):
                     raise ValueError('invalid or duplicate tool call ID')
                 args = [json.loads(c['arguments']) for c in ordered]
-                for call, arg in zip(ordered, args):
-                    validate(call['name'], arg)
+                rejected = _validate_batch(validate, [call['name'] for call in ordered], args)
                 if any(c['name'] == 'cosens_recipe_get' for c in ordered) and any(c['name'] == 'cosens_execution_create' and 'recipe_id' in arg for c, arg in zip(ordered, args)):
                     raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
                 used.update(ids)
                 outputs = []
-                for call, arg in zip(ordered, args):
+                for i, (call, arg) in enumerate(zip(ordered, args)):
                     try:
-                        result = await dispatch(call['name'], arg, response_id, call['id'])
+                        result = rejected[i] if rejected is not None else await dispatch(call['name'], arg, response_id, call['id'])
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         raise ToolCancelled(list(completed), call['id']) from exc
                     except Exception as exc:

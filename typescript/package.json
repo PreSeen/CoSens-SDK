@@ -1,6 +1,6 @@
 {
   "name": "cosens",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "CoSens TypeScript SDK for cloud and local RSI, reusable Recipes and Memory",
   "keywords": [
     "cosens",
@@ -44,6 +44,10 @@
     "./rsi": {
       "types": "./dist/rsi/index.d.ts",
       "default": "./dist/rsi/index.js"
+    },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.js"
     },
     "./package.json": "./package.json"
   },

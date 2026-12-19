@@ -2,8 +2,8 @@
 
 CoSens turns confirmed task evidence into reusable Recipes. The SDK is available in TypeScript and Python. Both provide Execution, Rubrics, and Recipe atomic functions in two modes with the same methods and results:
 
-- **Cloud** sends the evidence files you name to the CoSens RSI gateway. Use `RSIClient(region="US")` in Python or `new RSIClient({ mode: "cloud", region: "US" })` in TypeScript. Select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or set `COSENS_RSI_BASE_URL`. Use `COSENS_API_KEY` or pass `api_key` when constructing the client.
-- **Local** runs the Worker on your machine with your own tool-calling model. To publish a Recipe or download a missing baseline, select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or configure the gateway address.
+- **Cloud (default)**: `RSIClient()` sends the evidence files you name to the CoSens RSI gateway. Select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or set `COSENS_RSI_BASE_URL`. Use `COSENS_API_KEY` or pass `api_key` when constructing the client.
+- **Local**: `RSIClient(data_dir=..., config=...)` runs the Worker on your machine with your own tool-calling model. To publish a Recipe or download a missing baseline, select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or configure the gateway address.
 
 ```text
 Host Hook → SDK → (cloud service | local SQLite queue) → worker
@@ -12,10 +12,12 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 
 | Host | Install | Import | Guide |
 | --- | --- | --- | --- |
-| Node.js 22.12+ / TypeScript | [Build and install the tarball](typescript/README.md) | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
-| Python 3.10+ | `python3 -m pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python quickstart](python/README.md) · [API and Hooks](python/docs/local-rsi.md) |
+| Node.js 22.12+ / TypeScript | `npm install cosens` | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
+| Python 3.10+ | `pip install cosens` | `from cosens.rsi import RSIClient` | [Python](python/docs/local-rsi.md) |
 
 ## OpenAI client wrapper
+
+These examples describe this source branch. Automatic deletion and the reduced tool list require the updated source.
 
 For OpenAI Python and Node clients, `cosens(client, ...)` adds context retrieval and CoSens tool handling to Responses and Chat Completions `create` calls. Install the OpenAI client separately, configure its model credentials and set `COSENS_API_KEY` for CoSens. Select `COSENS_REGION` or pass `region` explicitly: `CN`, `CN-dev`, `US`, or `US-dev`. Explicit `region` takes precedence and a missing or invalid region is an error. The wrapper does not provide business data, conversation history, or a user interface; the host supplies these.
 
@@ -47,7 +49,7 @@ flowchart TD
     L -->|No| N[Check execution status]
 ```
 
-The reminder is a prompt, not a prerequisite. Tool counts never trigger it. Pass conversation history for cumulative counting. The Agent evaluates durable Memory separately from Recipe learning.
+The Agent can act before a reminder arrives. Tool counts never trigger it. Pass conversation history for cumulative counting. The Agent evaluates durable Memory separately from Recipe learning.
 
 | Available by default | Agent tools |
 | --- | --- |
@@ -86,3 +88,7 @@ Optional public web search is available during Recipe generation in both SDKs. S
 Use separate data directories for the two runtimes. Each owns its local SQLite queue, files and checkpoints.
 
 Run the checks from each package directory with `npm ci && npm run check` or `python -m pip install '.[test]' && python -m pytest`.
+
+## Developer community
+
+Join the [CoSens Developer Community](https://discord.gg/yMZzk3e57) to ask SDK questions, share integrations, and discuss feedback. This invitation link is valid for 30 days. For reproducible bugs, use [GitHub Issues](https://github.com/PreSeen/CoSens-SDK/issues).

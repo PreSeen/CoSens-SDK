@@ -1113,7 +1113,7 @@ class RSIClient:
     def _check_runtime(self, config=None):
         if not importlib.util.find_spec("langgraph"):
             raise InvalidState(
-                "install cosens-sdk[local-rsi] in the Hook Python environment"
+                "install cosens[local-rsi] in the Hook Python environment"
             )
         if (config or self.config).model.api_key_env not in self.credential_names():
             raise InvalidState("Model headers are unavailable for this execution")

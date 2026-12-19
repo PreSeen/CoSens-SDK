@@ -11,7 +11,7 @@ const c = JSON.parse(readFileSync(new URL('../../tests/one-line.json', import.me
 const assertStatusGuidance = (body:any, chat = false) => {
   const descriptions = Object.fromEntries(body.tools.map((tool:any) => {const item = chat ? tool.function : tool; return [item.name,item.description];})) as Record<string,string>;
   for (const name of ['cosens_execution_create','cosens_execution_get']) {
-    for (const phrase of ['Report the exact status','queued means only accepted','running means learning is still in progress','For queued or running, do not claim learning is completed or published','promise automatic adoption','Do not promise proactive notification or automatic tracking', 'completed does not mean published','Future use depends on the Agent','Query the execution when needed for the current task or when asked']) assert.ok(descriptions[name].includes(phrase), `${name}: ${phrase}`);
+    for (const phrase of ['Respect output-only requests', 'Report the exact status','queued means only accepted','running means learning is still in progress','For queued or running, do not claim learning is completed or published','promise automatic adoption','Do not promise proactive notification or automatic tracking', 'completed does not mean published','Future use depends on the Agent','Query the execution when needed for the current task or when asked']) assert.ok(descriptions[name].includes(phrase), `${name}: ${phrase}`);
   }
 };
 
@@ -41,7 +41,7 @@ test('two sessions with a scripted model and services', async () => {
     let output:any[];
     if (response === 'learn') {
       const visible = body.input.slice(0, 5);
-      assert.deepEqual(visible, [...history, {role:'user',content:c.approval}]);
+      assert.deepEqual(visible, [...history, {role:'user',content:c.accept_delivery}]);
       const evidence = {task_summary:visible[0].content, input_text:visible[0].content, artifact:visible[3].content, feedback:visible[2].content};
       output = [{type:'function_call',id:'f-learn',call_id:'learn',name:'cosens_execution_create',arguments:JSON.stringify(evidence)}];
     }
@@ -60,12 +60,12 @@ test('two sessions with a scripted model and services', async () => {
     history = [{role:'user',content:c.first}]; responses.push('Gross sales 100');
     const first = await client.responses.create({model:'m',input:history});
     history = [...history,{role:'assistant',content:first.output_text},{role:'user',content:c.correction}];
-    responses.push('Net sales 80. Learn this method?');
+    responses.push('Net sales 80.');
     const corrected = await client.responses.create({model:'m',input:history});
     history = [...history,{role:'assistant',content:corrected.output_text}];
-    for (const prompt of [c.accept_delivery,c.decline]) {responses.push('ok'); await client.responses.create({model:'m',input:[...history,{role:'user',content:prompt}]});}
+    responses.push('ok'); await client.responses.create({model:'m',input:[...history,{role:'user',content:c.decline}]});
     assert.equal(submissions.length,0);
-    responses.push('learn','queued'); await client.responses.create({model:'m',input:[...history,{role:'user',content:c.approval}]});
+    responses.push('learn','queued'); await client.responses.create({model:'m',input:[...history,{role:'user',content:c.accept_delivery}]});
     assertStatusGuidance(models.at(-1));
     assert.equal(submissions.length,1); assert.equal(submissions[0].context.content,c.first);
     assert.equal(submissions[0].files.length,3);
@@ -81,11 +81,24 @@ test('two sessions with a scripted model and services', async () => {
   } finally {globalThis.fetch=originalFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
+test('learning:false blocks a scripted learning call', async () => {
+  const oldFetch = globalThis.fetch, oldKey = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
+  let submissions = 0;
+  globalThis.fetch = async () => { submissions++; throw Error('must not submit'); };
+  const native = new OpenAI({apiKey:'model', fetch:async () => Response.json({id:'r',object:'response',created_at:1,model:'m',status:'completed',output:[{id:'f',type:'function_call',call_id:'c',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)}]})});
+  try {
+    const client = cosens(native,{region:'CN',memory:false,recipes:false,learning:false});
+    const response = await client.responses.create({model:'m',input:c.accept_delivery});
+    await assert.rejects(client.cosens.handle_tool_call(response.id,response.output[0]),/unknown or expired/);
+    assert.equal(submissions,0);
+  } finally {globalThis.fetch=oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
+});
+
 for (const status of ['incomplete','cancelled']) test(`${status} model response does not submit`, async () => {
   const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch; process.env.COSENS_API_KEY='key'; let submitted=0;
   globalThis.fetch=async () => {submitted++; throw Error('must not submit');};
   const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'r',object:'response',created_at:1,model:'m',status,output:[{id:'f',type:'function_call',call_id:'c',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)}]})});
-  try { const client=cosens(native,{region:'US',memory:false,recipes:false}); await client.responses.create({model:'m',input:c.approval}); assert.equal(submitted,0); }
+  try { const client=cosens(native,{region:'US',memory:false,recipes:false}); await client.responses.create({model:'m',input:c.accept_delivery}); assert.equal(submitted,0); }
   finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
@@ -104,6 +117,8 @@ test('mixed handoff learning preserves the original response and call IDs', asyn
     const call=response.output[0] as any;
     await assert.rejects(client.cosens.handle_tool_call(response.id,{...call,arguments:'{}'}),/does not match/);
     await assert.rejects(client.cosens.handle_tool_call('other',call),/unknown or expired/);
+    await assert.rejects((client.cosens.handle_tool_call as any)(response.id,call,() => false), /no longer accepts/);
+    assert.equal(submitted,0);
     const receipts=await Promise.all([client.cosens.handle_tool_call(response.id,call),client.cosens.handle_tool_call(response.id,call)]);
     assert.equal((receipts[0] as any).id,'e'); assert.deepEqual(receipts[0],receipts[1]);
     assert.deepEqual(await client.cosens.handle_tool_call(response.id,call),receipts[0]); assert.equal(submitted,1);
@@ -111,7 +126,6 @@ test('mixed handoff learning preserves the original response and call IDs', asyn
     const identity=createHash('sha256').update(['US','vu','key'].join('\0')).digest('hex');
     const expected=createHash('sha256').update(JSON.stringify([identity,'response-1','call-1'])).digest('hex');
     assert.equal(body.idempotency_key,expected);
-    assert.equal(submitted,1);
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
@@ -175,6 +189,20 @@ test('concurrent chains with same response ID are ambiguous', async () => {
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
+
+test('reentry from fetch shares the in-flight submission', async () => {
+  const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch; process.env.COSENS_API_KEY='key'; let requests=0; let nested:Promise<unknown>|undefined; let response:any; let client:any;
+  globalThis.fetch=async () => {requests++; nested=client.cosens.handle_tool_call(response.id,response.output[0]); return Response.json({id:'e',status:'queued'});};
+  const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'r',object:'response',created_at:1,model:'m',status:'completed',output:[
+    {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)},
+    {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}]})});
+  client=cosens(native,{region:'US',memory:false,recipes:false});
+  try {
+    response=await client.responses.create({model:'m',input:'learn'});
+    const result=await client.cosens.handle_tool_call(response.id,response.output[0]);
+    assert.deepEqual(await nested,result); assert.equal(requests,1);
+  } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
+});
 
 test('handoff capacity preserves pending calls and expires collisions', async () => {
   const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch, oldNow=Date.now; process.env.COSENS_API_KEY='key'; let now=0, id='first', requests=0; let release!:()=>void, started!:()=>void;
@@ -303,6 +331,42 @@ for (const invalidKey of [undefined,'bad key']) for (const collides of [true,fal
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
+test('the default client submits a model-selected learning call without a prompt for consent', async t => {
+  const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    globalThis.fetch = original;
+    if (key === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = key;
+  });
+  let submitted = 0;
+  globalThis.fetch = async () => {
+    submitted++;
+    return Response.json({id:'execution-1',status:'queued'});
+  };
+  const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)};
+  const requests:any[] = [];
+  const native = new OpenAI({apiKey:'model',fetch: async (_url,init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({id:'resp-'+requests.length,object:'response',created_at:1,model:'m',
+      status:'completed',output:requests.length === 1 ? [call] : []});
+  }});
+  const client = cosens(native, {region:'US',memory:false,recipes:false});
+  const response = await client.responses.create({model:'m',input:c.accept_delivery});
+  assert.equal(response.id,'resp-2');
+  assert.equal(submitted,1);
+  const tool = requests[0].tools.find((t:any) => t.name === 'cosens_execution_create');
+  assert.match(tool.description,/Decide autonomously/);
+  assert.match(tool.description,/Respect refusals/);
+  assert.match(requests[0].instructions,/无需先询问用户/);
+  assert.equal(requests[1].input.at(-1).call_id,call.call_id);
+});
+
+test('legacy host callback cannot silently become autonomous learning', () => {
+  const oldOptions = {region:'US' as const, beforeLearn:() => false};
+  assert.throws(() => cosens({},oldOptions), /learning: false/);
+});
+
 test('memory deletion is automatic', async t => {
   const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
   process.env.COSENS_API_KEY = 'test-key';
@@ -312,12 +376,21 @@ test('memory deletion is automatic', async t => {
     else process.env.COSENS_API_KEY = key;
   });
   const urls:string[] = [];
-  globalThis.fetch = async url => {urls.push(String(url)); return Response.json({});};
+  const identities: (string | null)[] = [];
+  globalThis.fetch = async (url, init) => {
+    urls.push(String(url));
+    if (String(url).endsWith('/delete')) identities.push(new Headers(init?.headers).get('X-Virtual-User-Id'));
+    return Response.json({});
+  };
   const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_memory_delete',arguments:JSON.stringify({uuid:'id',target_type:'episode'})};
   const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
     id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:urls.some(url=>url.endsWith('/delete'))?[]:[call],
   })});
-  const client = cosens(native, {region:'US',recipes:false});
+  const disabled = cosens(native, {region:'US',memory:false,recipes:false});
+  await disabled.responses.create({model:'m',input:'show my notes'});
+  assert.deepEqual(identities, []);
+  const client = cosens(native, {region:'US',virtualUserId:'vu',recipes:false});
   const response = await client.responses.create({model:'m',input:'forget this note'});
+  assert.deepEqual(identities, ['vu']);
   assert.equal(response.output.length,0); assert.equal(urls.filter(url=>url.endsWith('/delete')).length,1);
 });

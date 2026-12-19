@@ -18,4 +18,10 @@ In scope: code in this repository, including what the packages send to the CoSen
 
 ## Credentials
 
-The SDK reads only `COSENS_API_KEY` and `COSENS_REGION`. If you have posted a key in an issue, log or commit by mistake, revoke it before anything else.
+Pass a bare CoSens API key through `COSENS_API_KEY` or the documented client option. Cloud clients trim surrounding spaces, tabs and line endings. Embedded whitespace, control characters and non-ASCII values are rejected before sending. Never log keys or Authorization headers.
+
+Python Recipe tool HTTP errors preserve status codes for retries and access checks. Their request and response are placeholders. Original URLs, headers and response bodies are deliberately omitted because they can contain user input or credentials.
+
+Error reporters can capture request objects, environment variables and caller locals that are outside the SDK's control. Disable local variable capture (for example, set `include_local_variables=False` in Sentry Python). Remove `Authorization`, `COSENS_API_KEY`, `api_key` and `apiKey` from collected events, including nested metadata, before exporting. Avoid HTTP wire traces with real credentials. Verify your reporter's filters with a synthetic test value before using it in production.
+
+If a credential appears in a report, log, issue or commit, revoke it first. Then remove it from retained data and review affected access.

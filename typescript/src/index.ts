@@ -28,7 +28,10 @@ export type {
   DocumentUpload,
   DocumentUploadResult,
   DocumentBatch,
+  MemoryEndpointOptions,
 } from './memory.js';
+export { createVirtualUser, listVirtualUsers, getVirtualUser, VirtualUserError } from './virtual-users.js';
+export type { VirtualUser, VirtualUserOptions } from './virtual-users.js';
 
 export { cosens, COSENS_SCOPE } from "./wrapper.js";
 export type { CoSensOptions, Scope, WrappedClient, CoSensStreamError, CoSensStreamRunner } from "./wrapper.js";

@@ -15,6 +15,7 @@ from copy import copy
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ._credentials import optional_key, bearer_header, recipe_get, recipe_json
 from .reminder import remind
 from .turn_boundary import parse_turn
 from .context_retrieval import ContextEnricher, ContextScope
@@ -260,13 +261,12 @@ def _recipe_request_ids(request):
 
 
 async def _recipe_catalogue(region, virtual_user_id, key):
-    headers = {"Authorization": f"Bearer {key}", "X-Auth-Type": "api_key"}
+    headers = {"Authorization": bearer_header(key), "X-Auth-Type": "api_key"}
     if virtual_user_id is not None:
         headers["X-Virtual-User-Id"] = virtual_user_id
     async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
-        response = await client.get(_region_gateway(region) + "/api/rsi/recipes")
-        response.raise_for_status()
-        rows = response.json()
+        response = await recipe_get(client, _region_gateway(region) + "/api/rsi/recipes")
+        rows = recipe_json(response)
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("invalid recipe list")
     return [{k: v for k, v in row.items() if k in {"recipe_id", "name", "description", "active_version_id"}}
@@ -316,10 +316,16 @@ class Scope:
             return self._scope_state['retrieval']
 
     async def _prepare(self, args, kwargs, turn):
+        key = optional_key()
+        if (self.memory or self.recipes) and (turn.continuation or turn.text) and not key:
+            self.last_diagnostic = "CoSens context unavailable: set COSENS_API_KEY to a valid key"
+            request = args[0] if args and isinstance(args[0], dict) else kwargs
+            if request.get("previous_response_id"):
+                self.last_diagnostic += "; model provider history may retain earlier context and cannot be retracted"
+            return args, kwargs, None
         if turn.continuation:
             request = args[0] if args and isinstance(args[0], dict) else kwargs
             items = request.get("messages", request.get("input"))
-            key = os.environ.get("COSENS_API_KEY", "")
             identity = self._context_scope(key).identity if key else None
             ids = _request_ids(request)
             entry = self._context_store.get_entry(identity, ids) if identity else None
@@ -345,10 +351,6 @@ class Scope:
                 request["instructions"] = ((instructions + "\n") if instructions else "") + rule
             return (((request, *args[1:]), kwargs, (context, expires)) if args and isinstance(args[0], dict) else (args, request, (context, expires)))
         if not turn.text or not (self.memory or self.recipes):
-            return args, kwargs, None
-        key = os.environ.get("COSENS_API_KEY", "")
-        if not key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key):
-            self.last_diagnostic = "CoSens context unavailable: set COSENS_API_KEY to a valid key"
             return args, kwargs, None
         generation = self._context_store.generation()
         gateway = _region_gateway(self.region)
@@ -413,7 +415,7 @@ class Scope:
 
     def execute(self, create, args, kwargs, turn):
         async def prepare_call():
-            key = os.environ.get("COSENS_API_KEY", "")
+            key = optional_key()
             identity = self._context_scope(key).identity if key else None
             generation = self._context_store.generation()
             recipe_generation = self._recipe_store.generation()
@@ -432,7 +434,7 @@ class Scope:
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             automatic = {d['name'] for d in defs}
-            if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
+            if (defs and key
                     and request.get("stream")
                     and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):
                 from .stream import AsyncStream, Stream
@@ -484,7 +486,7 @@ class Scope:
                 else:
                     response = Stream(native(registered), registered, native, handle, automatic, validate, remember_stream, register_stream_handoff)
                 return response, call_args, call_kwargs, identity, generation, context_text
-            if defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key) and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
+            if defs and key and not request.get("stream") and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False):
                 chat = "messages" in request
                 registered = register_tools(request, defs, chat)
                 learning_available = self.learning and request.get("tool_choice") in (None, "auto") and any(d["name"] == "cosens_execution_create" for d in defs)
@@ -723,7 +725,7 @@ class _ClientProxy(_Proxy):
         return self._scope
 
 
-def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, resolve_document=None, file_base_url=None):
+def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, *, resolve_document=None, file_base_url=None):
     """Wrap a client without changing the native create call or its return value."""
     if isinstance(client, _ClientProxy):
         raise ValueError("client is already wrapped by CoSens")

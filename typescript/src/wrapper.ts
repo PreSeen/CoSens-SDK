@@ -1,3 +1,4 @@
+import { apiKey, serviceFetch, serviceJson } from './credentials.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { remind } from './reminder.js';
 import { parseTurn, type Turn } from './turn-boundary.js';
@@ -70,6 +71,7 @@ export type CoSensStreamError = ToolHandoff | ToolBatchError | ToolCancelled;
 export interface CoSensStreamRunner { readonly cosens?: { readonly error?: CoSensStreamError } }
 export type WrappedClient<T> = T & {cosens: {handle_tool_call(responseId: string, call: unknown): Promise<unknown>}};
 export function cosens<T extends object>(client: T, options: CoSensOptions = {}): WrappedClient<T> {
+  if ('beforeLearn' in options) throw new TypeError('beforeLearn was removed. Use learning: false to disable automatic learning.');
   return wrapClient(client, options, {entries: new Map(), revision: 0, recipes: new Map(), recipeRevision: 0}) as WrappedClient<T>;
 }
 function wrapClient<T extends object>(client: T, options: CoSensOptions, savedState: {
@@ -121,7 +123,8 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
     savedState.revision++;
     for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
   };
-  const handleHandoff = async (responseId:string, call:any) => {
+  async function handleHandoff(responseId:string, call:any) {
+    if (arguments.length > 2) throw new TypeError('handle_tool_call no longer accepts a learning callback.');
     const entry = handoffs.get(responseId), fn = call?.function ?? call;
     const callId = call?.function ? call.id : call?.call_id;
     const captured = entry && !entry.ambiguous && entry.expires > Date.now() ? entry.calls.get(callId) : undefined;
@@ -159,7 +162,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       throw error;
     }).finally(() => { captured.pending = false; });
     return captured.result;
-  };
+  }
   const observeNative = (native:any, stream:boolean) => {
         if (stream || !native || typeof native.then !== 'function') return native;
         let observed = false;
@@ -187,8 +190,9 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         if (request.previous_response_id) scope.lastDiagnostic = 'CoSens sources disabled; model provider history may retain earlier context and cannot be retracted';
         return create(...args);
       }
-      const key = process.env.COSENS_API_KEY;
-      if (!key || /[\s\x00-\x1f\x7f]/.test(key)) {
+      let key: string;
+      try { key = apiKey(process.env.COSENS_API_KEY); }
+      catch {
         scope.lastDiagnostic = 'CoSens context unavailable: set COSENS_API_KEY to a valid key';
         if (request.previous_response_id) scope.lastDiagnostic += '; model provider history may retain earlier context and cannot be retracted';
         return observeNative(create(...args), !!request.stream);
@@ -240,9 +244,9 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       const callerSignal: AbortSignal | undefined = args[1]?.signal;
       const fetchJson = async (path: string, body: object | undefined, signal: AbortSignal, shared = false) => {
         const combinedSignal = callerSignal && !shared ? AbortSignal.any([signal, callerSignal]) : signal;
-        const response = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: combinedSignal });
+        const response = await serviceFetch(base + path, { method: body ? 'POST' : 'GET', headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: combinedSignal });
         if (!response.ok) throw Object.assign(new Error('CoSens request failed'), { status: response.status });
-        return response.json();
+        return serviceJson(response, combinedSignal);
       };
       const enricher = new ContextEnricher({
         profile: (_scope, signal) => fetchJson('/api/memory/user/get', { include_private: false }, signal, true),

@@ -1,46 +1,25 @@
 # CoSens TypeScript RSI SDK
 
-Use Node.js 22.12 or later. The package name is `cosens`. To use this checkout before a registry release, build a tarball from the official [CoSens-SDK repository](https://github.com/PreSeen/CoSens-SDK):
+Use Node.js 22.12 or later. Install the published SDK with `npm install cosens`.
+
+## Install from source
+
+Clone the repository, then build a package in its `typescript` directory:
 
 ```sh
-# From the repository root
-cd typescript
+git clone https://github.com/PreSeen/CoSens-SDK.git
+cd CoSens-SDK/typescript
 npm ci
 npm pack
 ```
 
-In your Agent project, run `npm install /absolute/path/to/cosens-VERSION.tgz`, replacing the path with the tarball printed by `npm pack`. Only use `npm install cosens` after verifying that the package on npm links to the official repository.
+In your Agent project, install the generated `cosens-<version>.tgz` using its absolute path:
+
+```sh
+npm install /absolute/path/to/CoSens-SDK/typescript/cosens-*.tgz
+```
 
 The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
-
-Set a key from the CoSens Console for this terminal session. Keep it out of source files and shell history.
-
-```bash
-# Bash or Zsh on macOS or Linux
-printf 'CoSens API key: '
-read -r -s COSENS_API_KEY
-printf '\n'
-export COSENS_API_KEY
-```
-
-```powershell
-# Windows PowerShell
-$secret = Read-Host 'CoSens API key' -AsSecureString
-$env:COSENS_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
-```
-
-Choose the region for your account. For US accounts, a read-only check is
-
-```ts
-import { RSIClient } from 'cosens/rsi';
-
-const client = new RSIClient({mode: 'cloud', region: 'US'});
-try {
-  console.log((await client.recipe_list()).length);
-} finally {
-  client.close();
-}
-```
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
@@ -135,25 +114,23 @@ See the [complete TS and Python interface reference](https://github.com/PreSeen/
 
 ### Virtual User selection
 
-For cloud RSI, use `new RSIClient({ mode: 'cloud', virtualUserId: 'vu_...' })` to bind this client to a Virtual User. Use separate clients for separate Virtual Users. The option sets the `X-Virtual-User-Id` request header, which is how the service identifies the Virtual User. `virtualUserId` is the only spelling; `virtual_user_id` is not an option and is rejected at compile time (a type error) and at runtime (a `TypeError` before any request is sent), here and in every Memory call below. Local RSI does not accept this option. Memory's `userGet`, `memoryRecall`, `memoryIngest`, `getMemoryItems`, and `getMemoryJob` take `virtualUserId` in their per-call options. `getMemory` and `getMemoryExperience` do not support Virtual User selection and reject it. Calls without a selection use the authenticated account. The server checks each caller's current grant; availability depends on the service deployment.
+For cloud RSI, use `new RSIClient({ mode: 'cloud', virtualUserId: 'vu_...' })` to bind this client to a Virtual User. Use separate clients for separate Virtual Users. The option sets the `X-Virtual-User-Id` request header, which is how the service identifies the Virtual User. `virtualUserId` is the only spelling; `virtual_user_id` is not an option and is rejected at compile time (a type error) and at runtime (a `TypeError` before any request is sent), here and in every Memory call below. Local RSI does not accept this option. Memory's `memoryRecall`, `memoryIngest`, `getMemoryItems`, and `getMemoryJob` take `virtualUserId` in their per-call options. `getMemory` and `getMemoryExperience` do not support Virtual User selection and reject it. Calls without a selection use the authenticated account. The server checks each caller's current grant; availability depends on the service deployment.
 
-Use `await userGet()` for the selected user's profile. It excludes private memories by default; pass `includePrivate: true` to include them, or `query: "..."` to focus the profile request.
+For a different Memory deployment, pass both `baseUrl` (the HTTPS Memory API URL, including its deployment-specific path) and `apiKey` to any Memory function: `memoryRecall`, `memoryIngest`, `getMemoryItems`, `getMemoryJob`, `getMemoryExperience`, or `getMemory`. For example, `await memoryRecall({ query: '...', baseUrl: 'https://memory.example/memory', apiKey: '...' })`. The explicit key is used only for that call and must be a non-empty string; invalid explicit keys never fall back to the environment key. The configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
 
-For a different Memory deployment, pass both `baseUrl` (the HTTPS Memory API URL, including its deployment-specific path) and `apiKey` to any Memory function: `userGet`, `memoryRecall`, `memoryIngest`, `getMemoryItems`, `getMemoryJob`, `getMemoryExperience`, or `getMemory`. For example, `await memoryRecall({ query: '...', baseUrl: 'https://memory.example/memory', apiKey: '...' })`. The explicit key is used only for that call and must be a non-empty string; invalid explicit keys never fall back to the environment key. The configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
+### Signed-in users: OAuth access tokens and Virtual Users
 
-To ingest a document in one call, use `await documentUpload({path: "report.pdf"})` or `await documentUpload({fileId: "file_..."})`. When using a custom Memory `baseUrl`, a path also requires the same region’s `fileBaseUrl` and the explicit `apiKey`. The result is a batch: use `getDocumentBatch` to check processing and `recall_ready`.
+An app that signs its visitors in to CoSens with OAuth can call CoSens with each visitor's access token instead of an API key. Memory functions take `accessToken`, and cloud clients take `access_token`: `await memoryRecall({ query, accessToken })`, `new RSIClient({ mode: 'cloud', access_token })`. Give either an API key or an access token, not both. The token is never read from the environment and works with or without `baseUrl`.
 
-If submission fails after uploading a path, the original error carries `fileId` and `submissionStatus: "unknown"`; check the service before retrying. Abort remains an `AbortError`, and the file is not deleted automatically.
+Virtual User management needs an access token, because the account service does not accept API keys. `createVirtualUser({ name, accessToken })`, `listVirtualUsers({ accessToken })` and `getVirtualUser(vuId, { accessToken })` call `https://api.cosens.ai` (override with `baseUrl`) and fail with `VirtualUserError` (`status`, `code`, `requestId`). Pass the returned `vuId` as `virtualUserId` to Memory and RSI calls.
 
-If the file upload response is lost or the upload is aborted, the original error has `uploadStatus: "unknown"` and no file ID can be supplied. Do not assume the file was not stored. The SDK does not retry or delete it.
+### Browsers and edge runtimes: `cosens/web`
 
-
-Configure `cosens(client, {resolveDocument: resolver, fileBaseUrl: "https://your-region-file-service"})` to enable the Agent document tool. The resolver receives an opaque reference and returns a host-authorized local path (or `undefined` to deny); it may be async. Never resolve arbitrary model-provided paths. Supply the file service endpoint for the same configured region. The model must obtain the reference from the host and the user must ask to upload. Accepted processing is not necessarily searchable; check `recall_ready`.
-
-The host must verify authorization for the file upload in the current request before resolving the reference. An opaque reference alone does not prove user consent. Use a request-scoped resolver or closure when authorization depends on request context.
-
+`import { memoryRecall, uploadFile, CloudClient, createVirtualUser } from 'cosens/web'` loads only `fetch`-based code and runs in browsers, Cloudflare Workers and other runtimes without Node's file system, with no `nodejs_compat` flag. It has the Memory functions, Virtual User management and a cloud `CloudClient`. Materials are content rather than paths: `uploadFile({ file: blob, filename })`, `execution_create({ evidence: { context: { name, content }, files: [{ name, content, role }] }, ... })` with `content` as a string or `Uint8Array`, and `recipes_upsert({ file: zipBlob, filename })`. Local RSI and the OpenAI-client wrapper need the Node entry points. The Node `uploadFile` and `documentUpload` also take `file` in place of `path`.
 
 ### OpenAI client wrapper
+
+This section describes the current source. Earlier packages may return deletion calls to the host.
 
 Install `openai` alongside `cosens`; configure the model provider's credentials and `COSENS_API_KEY`. Set `COSENS_REGION` or pass a region (`CN`, `CN-dev`, `US`, `US-dev`); the explicit option takes precedence and a missing or invalid region is an error.
 

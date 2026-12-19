@@ -1,4 +1,4 @@
-"""Submit text-only learning evidence to cloud RSI."""
+"""Submit Agent-selected text-only learning evidence to cloud RSI."""
 import asyncio
 import hashlib
 import json

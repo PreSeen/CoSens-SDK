@@ -16,6 +16,12 @@ from .memory import (
     upload_file,
     user_get,
 )
+from .virtual_users import (
+    VirtualUserError,
+    create_virtual_user,
+    get_virtual_user,
+    list_virtual_users,
+)
 
 __all__ = [
     "MemoryError",
@@ -32,6 +38,10 @@ __all__ = [
     "memory_delete",
     "upload_file",
     "user_get",
+    "VirtualUserError",
+    "create_virtual_user",
+    "get_virtual_user",
+    "list_virtual_users",
 ]
 
 from .tools import ToolBatchError, ToolCancelled, ToolHandoff

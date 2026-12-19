@@ -173,7 +173,7 @@ for (const status of [401,403]) test(`RSI ${status} refusal removes recipe and l
     const names=sent.tools.map((x:any)=>x.function.name);
     assert.ok(names.includes('cosens_memory_recall'));
     assert.ok(!names.some((x:string)=>x === 'cosens_recipe_get' || x.startsWith('cosens_execution_')));
-    assert.doesNotMatch(JSON.stringify(sent.messages),/CoSens 可以学习/);
+    assert.doesNotMatch(JSON.stringify(sent.messages),/CoSens 可由 Agent 自主判断/);
     assert.match(JSON.stringify(sent.messages),/allowed/);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
@@ -208,7 +208,7 @@ test('Memory refusal does not suppress available RSI learning', async () => {
     const wrapped=cosens(native,{region:'US'});
     await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
     assert.ok(sent.tools.some((x:any) => x.function.name === 'cosens_execution_create'));
-    assert.match(JSON.stringify(sent.messages),/CoSens 可以学习/);
+    assert.match(JSON.stringify(sent.messages),/CoSens 可由 Agent 自主判断/);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
 

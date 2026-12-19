@@ -3,7 +3,7 @@ import json
 
 import httpx
 import pytest
-from openai import OpenAI
+from openai import APIConnectionError, OpenAI
 
 from cosens.wrapper import Scope, cosens
 
@@ -199,16 +199,20 @@ def test_transport_error_mid_tool_arguments_never_dispatches(monkeypatch):
     async def dispatch(*args): executed.append(args)
     monkeypatch.setattr(Scope, '_prepare', prepare)
     monkeypatch.setattr('cosens.wrapper.dispatch', dispatch)
+    interrupted = httpx.ReadError('stream interrupted')
     class Interrupted(httpx.SyncByteStream):
         def __iter__(self):
             event = chat_chunk({'tool_calls': [{'index': 0, 'id': 'call-1', 'type': 'function', 'function': {'name': 'cosens_recipe_get', 'arguments': '{"recipe_'}}]})
             yield ('data: ' + json.dumps(event) + '\n\n').encode()
-            raise httpx.ReadError('stream interrupted')
+            raise interrupted
     def handler(request): return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=Interrupted())
     native = OpenAI(api_key='test', http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0)
     stream = cosens(native, region='US').chat.completions.create(model='test', messages=[{'role': 'user', 'content': 'hello'}], stream=True)
-    with pytest.raises(httpx.ReadError):
+    with pytest.raises((httpx.ReadError, APIConnectionError)) as caught:
         list(stream)
+    # OpenAI 3.x wraps the transport failure. Require the exact injected error.
+    error = caught.value
+    assert (error.__cause__ if isinstance(error, APIConnectionError) else error) is interrupted
     assert executed == []
 
 
@@ -852,3 +856,75 @@ def test_handoff_remembers_each_identifier_once():
     events = [{"id":"a"}, {"id":"a"}, {"id":"b"}]
     assert list(_sync_chain(events, None, lambda item: seen.append(item.id))) == events
     assert seen == ["a", "b"]
+
+
+def test_chat_stream_agent_submits_learning_and_resumes_with_receipt(monkeypatch):
+    from cosens.rsi.cloud import CloudRSIClient
+    monkeypatch.setenv('COSENS_API_KEY', 'test-key')
+    submitted = []
+    def create_execution(self, **kwargs):
+        submitted.append(kwargs)
+        return {'id': 'e1', 'status': 'queued'}
+
+    monkeypatch.setattr(CloudRSIClient, 'execution_create', create_execution)
+    requests = []
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            evidence = dict(task_summary='Report', input_text='Sales', artifact='80')
+            call = {'index': 0, 'id': 'call-1', 'type': 'function',
+                    'function': {'name': 'cosens_execution_create', 'arguments': json.dumps(evidence)}}
+            events = [chat_chunk({'role': 'assistant', 'tool_calls': [call]}), chat_chunk({}, 'tool_calls')]
+        else:
+            events = [chat_chunk({'content': 'queued'}), chat_chunk({}, 'stop')]
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse(events, False))
+
+    with OpenAI(api_key='test', http_client=httpx.Client(transport=httpx.MockTransport(handler))) as native:
+        client = cosens(native, region='US', memory=False, recipes=False)
+        stream = client.chat.completions.create(
+            model='test', stream=True, messages=[{'role': 'user', 'content': 'Sales'},
+                {'role': 'assistant', 'content': '80'}, {'role': 'user', 'content': 'Looks good.'}])
+        with stream:
+            assert [chunk.choices[0].delta.content for chunk in stream] == ['queued', None]
+    assert len(submitted) == 1
+    assert len(requests) == 2
+    assert json.loads(requests[1]['messages'][-1]['content']) == {'id': 'e1', 'status': 'queued'}
+
+
+@pytest.mark.asyncio
+async def test_memory_validation_result_in_sync_and_async_streams():
+    from cosens.stream import AsyncStream, Stream
+    from cosens.tools import validate
+
+    name = 'cosens_memory_get'
+    call = dict(index=0, id='call', type='function', function=dict(name=name, arguments='{}'))
+    first = [chat_chunk({'tool_calls': [call]}), chat_chunk({}, 'tool_calls')]
+    final = [chat_chunk({'content': 'ok'}), chat_chunk({}, 'stop')]
+
+    def create(request):
+        assert json.loads(request['messages'][-1]['content']) == {
+            'error': 'invalid_tool_arguments', 'tool': name, 'path': '$.uuid', 'received': 'missing'}
+        return (event for event in final)
+
+    class Events:
+        def __init__(self, chunks):
+            self.chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self.chunks:
+                yield chunk
+
+        async def close(self):
+            pass
+
+    async def create_async(request):
+        return Events(create(request))
+
+    async def unexpected(*args):
+        pytest.fail('invalid call dispatched')
+
+    options = (unexpected, {name}, validate, lambda _: None)
+    assert list(Stream((event for event in first), {'messages': []}, create, *options)) == final
+    stream = AsyncStream(Events(first), {'messages': []}, create_async, *options)
+    assert [chunk async for chunk in stream] == final
