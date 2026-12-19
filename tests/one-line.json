@@ -1,7 +1,6 @@
 {
   "first": "Prepare weekly sales: gross 100, refunds 20.",
   "correction": "Subtract refunds; net sales are 80.",
-  "approval": "Yes, learn this method.",
   "decline": "No, do not learn.",
   "accept_delivery": "The report is fine.",
   "next": "Prepare this week: gross 150, refunds 30.",

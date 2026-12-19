@@ -38,6 +38,30 @@ for (const chat of [false,true]) test(`OpenAI ${chat ? 'Chat' : 'Responses'} str
   } finally { globalThis.fetch = oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY = oldKey; }
 });
 
+test('a streamed Agent learning call submits once without a host callback', async t => {
+  const oldKey = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = oldKey;
+  });
+  const send = t.mock.method(globalThis, 'fetch', async () => Response.json({id:'e1',status:'queued'}));
+  const evidence = {task_summary:'Net sales',input_text:'Gross 100, refunds 20',artifact:'Net 80'};
+  const call = {index:0,id:'call1',type:'function',function:{name:'cosens_execution_create',arguments:JSON.stringify(evidence)}};
+  const first = [{id:'res1',choices:[{index:0,delta:{tool_calls:[call]},finish_reason:'tool_calls'}]}];
+  const final = [{id:'res2',choices:[{index:0,delta:{content:'ok'},finish_reason:'stop'}]}];
+  const requests: any[] = [];
+  const client = cosens(new OpenAI({apiKey:'model',fetch:async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return sse(requests.length === 1 ? first : final);
+  }}), {region:'US',memory:false,recipes:false});
+  const stream = await client.chat.completions.create({model:'test',messages:[{role:'user',content:'Looks good.'}],stream:true});
+  assert.deepEqual(await Array.fromAsync(stream),final);
+  assert.equal(send.mock.callCount(),1);
+  assert.equal(requests.length,2);
+  assert.equal(JSON.parse(requests[1].messages.at(-1).content).status,'queued');
+});
+
 test('aborting during dispatch reports unknown call receipt', async () => {
   const abort = new AbortController();
   const events = [{id:'x',choices:[{index:0,delta:{tool_calls:[{index:0,id:'c',type:'function',function:{name:'tool',arguments:'{}'}}]},finish_reason:null}]},{id:'x',choices:[{index:0,delta:{},finish_reason:'tool_calls'}]}];

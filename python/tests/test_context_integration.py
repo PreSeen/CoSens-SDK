@@ -101,7 +101,7 @@ def test_chat_completion_injection_and_continuation_history(monkeypatch):
     wrapped.chat.completions.create(model='m', messages=messages, tools=tools)
     assert [item for item in captured[0]['messages'] if item.get('role') == 'user'] == messages
     assert captured[0]['messages'][0]['role'] == 'developer'
-    assert any('CoSens 可以在用户明确同意后学习' in item.get('content', '') for item in captured[0]['messages'] if item.get('role') == 'developer')
+    assert any('CoSens 可由 Agent 自主判断' in item.get('content', '') for item in captured[0]['messages'] if item.get('role') == 'developer')
     assert captured[0]['tools'][:len(tools)] == tools
     assert captured[0]['parallel_tool_calls'] is False
     history = captured[0]['messages'] + [{"role": "assistant", "content": "working"}, {"role": "tool", "tool_call_id": "c", "content": "ok"}]
@@ -188,7 +188,7 @@ def test_context_is_a_paired_tool_result_and_host_messages_are_preserved(monkeyp
         body = captured[0]
         host_index = body['messages'].index(messages[0])
         assert body['messages'][host_index:host_index + 2] == messages
-        assert any('CoSens 可以在用户明确同意后学习' in item.get('content', '') for item in body['messages'] if item.get('role') == 'developer')
+        assert any('CoSens 可由 Agent 自主判断' in item.get('content', '') for item in body['messages'] if item.get('role') == 'developer')
         call, result = body['messages'][-2:]
         assert call['role'] == 'assistant' and call['content'] is None
         tool = call['tool_calls'][0]
@@ -343,7 +343,7 @@ def test_recipe_auth_refusal_hides_recipe_and_learning_tools(monkeypatch, status
     names = [x['function']['name'] for x in captured[0]['tools']]
     assert 'cosens_memory_recall' in names
     assert not any(name == 'cosens_recipe_get' or name.startswith('cosens_execution_') for name in names)
-    assert 'CoSens 可以在用户明确同意后学习' not in json.dumps(captured[0]['messages'], ensure_ascii=False)
+    assert 'CoSens 可由 Agent 自主判断' not in json.dumps(captured[0]['messages'], ensure_ascii=False)
     assert 'allowed' in json.dumps(captured[0]['messages'])
     assert 'recipes=authentication_failed' in wrapped._cosens_scope.last_diagnostic
     native.close()
@@ -391,7 +391,7 @@ def test_memory_auth_refusal_does_not_suppress_available_learning(monkeypatch):
     wrapped.chat.completions.create(model='m',messages=[{'role':'user','content':'hello'}])
     names = [x['function']['name'] for x in captured[0]['tools']]
     assert 'cosens_execution_create' in names
-    assert 'CoSens 可以在用户明确同意后学习' in json.dumps(captured[0]['messages'],ensure_ascii=False)
+    assert 'CoSens 可由 Agent 自主判断' in json.dumps(captured[0]['messages'],ensure_ascii=False)
     native.close()
 
 @pytest.mark.parametrize('change', ['key', 'user', 'region'])

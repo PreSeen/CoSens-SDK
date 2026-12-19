@@ -7,11 +7,10 @@ import { definitions, registerTools, drive, dispatch, validate, ToolHandoff, Too
 import { wrapStream } from './stream.js';
 
 export type Region = 'CN' | 'CN-dev' | 'US' | 'US-dev';
-type Approval = (evidence: Readonly<Record<string, string>>) => boolean | Promise<boolean>;
-export interface CoSensOptions { region?: Region; virtualUserId?: string; memory?: boolean; recipes?: boolean; learning?: boolean; beforeLearn?: Approval; resolveDocument?: (ref: string) => string | undefined | Promise<string | undefined>; fileBaseUrl?: string }
+export interface CoSensOptions { region?: Region; virtualUserId?: string; memory?: boolean; recipes?: boolean; learning?: boolean; resolveDocument?: (ref: string) => string | undefined | Promise<string | undefined>; fileBaseUrl?: string }
 export const COSENS_SCOPE = Symbol.for('cosens.scope');
-export interface Scope extends Required<Omit<CoSensOptions, 'virtualUserId' | 'beforeLearn' | 'resolveDocument' | 'fileBaseUrl'>> {
-  virtualUserId?: string; beforeLearn?: Approval; resolveDocument?: CoSensOptions['resolveDocument']; fileBaseUrl?: string; lastDiagnostic?: string;
+export interface Scope extends Required<Omit<CoSensOptions, 'virtualUserId' | 'resolveDocument' | 'fileBaseUrl'>> {
+  virtualUserId?: string; resolveDocument?: CoSensOptions['resolveDocument']; fileBaseUrl?: string; lastDiagnostic?: string;
   checkRecipeAccess?: () => void;
   revokeRecipeAccess?: () => void;
   execute(create: (...args: any[]) => any, args: any[], turn: Turn, onStreamError?: (error: CoSensStreamError) => void): any;
@@ -69,8 +68,9 @@ function inject(request: any, context: Record<string, unknown>): any | undefined
 
 export type CoSensStreamError = ToolHandoff | ToolBatchError | ToolCancelled;
 export interface CoSensStreamRunner { readonly cosens?: { readonly error?: CoSensStreamError } }
-export type WrappedClient<T> = T & {cosens: {handle_tool_call(responseId: string, call: unknown, beforeLearn?: Approval): Promise<unknown>}};
+export type WrappedClient<T> = T & {cosens: {handle_tool_call(responseId: string, call: unknown): Promise<unknown>}};
 export function cosens<T extends object>(client: T, options: CoSensOptions = {}): WrappedClient<T> {
+  if ('beforeLearn' in options) throw new TypeError('beforeLearn was removed. Use learning: false to disable automatic learning.');
   return wrapClient(client, options, {entries: new Map(), revision: 0, recipes: new Map(), recipeRevision: 0}) as WrappedClient<T>;
 }
 function wrapClient<T extends object>(client: T, options: CoSensOptions, savedState: {
@@ -122,7 +122,8 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
     savedState.revision++;
     for (const k of saved.keys()) if (k.startsWith(identity + '\0')) saved.delete(k);
   };
-  const handleHandoff = async (responseId:string, call:any, beforeLearn?: Approval) => {
+  async function handleHandoff(responseId:string, call:any) {
+    if (arguments.length > 2) throw new TypeError('handle_tool_call no longer accepts a learning callback.');
     const entry = handoffs.get(responseId), fn = call?.function ?? call;
     const callId = call?.function ? call.id : call?.call_id;
     const captured = entry && !entry.ambiguous && entry.expires > Date.now() ? entry.calls.get(callId) : undefined;
@@ -132,12 +133,10 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('tool arguments must be JSON objects');
     validate(captured.name,args);
     if (captured.result) return captured.result;
-    const approval = entry!.scope.beforeLearn ?? beforeLearn;
-    if (captured.name === 'cosens_execution_create' && typeof approval !== 'function') throw new Error('learning requires host approval');
     const handoffRevision = savedState.recipeRevision;
     captured.pending = true;
     captured.result = Promise.resolve().then(async () => {
-      const callScope:Scope & {pendingRecipe?:{id:string; text:string; versionId:string}} = {...entry!.scope, beforeLearn:approval};
+      const callScope:Scope & {pendingRecipe?:{id:string; text:string; versionId:string}} = {...entry!.scope};
       const identity = createHash('sha256').update([callScope.region,callScope.virtualUserId ?? '',entry!.key].join('\0')).digest('hex');
       invalidateMutation(captured.name, identity);
       let result: any;
@@ -162,7 +161,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       throw error;
     }).finally(() => { captured.pending = false; });
     return captured.result;
-  };
+  }
   const observeNative = (native:any, stream:boolean) => {
         if (stream || !native || typeof native.then !== 'function') return native;
         let observed = false;
@@ -181,7 +180,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
   };
   const scope: Scope = {
     region: region as Region, virtualUserId, memory: options.memory ?? true, recipes: options.recipes ?? true,
-    learning: options.learning ?? true, beforeLearn: options.beforeLearn, resolveDocument: options.resolveDocument, fileBaseUrl: options.fileBaseUrl,
+    learning: options.learning ?? true, resolveDocument: options.resolveDocument, fileBaseUrl: options.fileBaseUrl,
     execute(create, args, turn, onStreamError) {
       scope.lastDiagnostic = undefined;
       const request = args[0];
@@ -199,8 +198,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       const nativeCreate = create;
       let registeredRequest: any;
       let defs = definitions(scope.memory, scope.recipes, scope.learning, !!scope.resolveDocument);
-      const automatic = () => new Set(defs.map(d => d.name).filter(name =>
-        name !== 'cosens_memory_delete' && (name !== 'cosens_execution_create' || typeof scope.beforeLearn === 'function')));
+      const automatic = () => new Set(defs.map(d => d.name).filter(name => name !== 'cosens_memory_delete'));
       let learningToolAvailable = scope.learning && (request.tool_choice == null || request.tool_choice === 'auto') && defs.some(d => d.name === 'cosens_execution_create');
       const toolScope: Scope & {readRecipe?: {id:string; text:string; versionId:string}; pendingRecipe?: {id:string; text:string; versionId:string}; pendingRecipeCallId?: string; recipeCallId?: string; readRecipeExpires?: number} = {...scope};
       const identity = createHash('sha256').update([scope.region, scope.virtualUserId ?? '', key].join('\0')).digest('hex');
@@ -215,7 +213,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       const initialRecipeRevision = savedState.recipeRevision;
       toolScope.checkRecipeAccess = () => {
         if (initialRecipeRevision !== savedState.recipeRevision)
-          throw new Error('Recipe access changed; read it again and request fresh approval');
+          throw new Error('Recipe access changed; read it again before learning');
       };
       const revokeRecipeAccess = () => {
         savedState.recipeRevision++;
