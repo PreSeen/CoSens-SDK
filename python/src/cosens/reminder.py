@@ -1,8 +1,8 @@
 """Add memory and learning guidance using only events visible in the current request."""
 
 MEMORY_REMINDER = "用户在修改交付物时（包括“以后按这个格式”），直接输出完整修订稿，除非明确要求保存到记忆，否则禁止调用 cosens_memory_write。其他情况下仅保存已确认且未记录的长期事实、偏好或决定，尊重拒绝，跳过敏感和临时信息。"
-CAPABILITY = "CoSens 可以在用户明确同意后学习可复用的做法。"
-REMINDER = "先判断是否已交付且值得复用。用户正在要求修改时，先交付完整修订稿。若要求只输出成品，本轮不要附加说明、记忆回执或学习邀请。用户随后认可修订稿时，若你判断做法值得复用、尚未学习且用户未拒绝，请在该次回复中说明学习内容和提交范围，询问是否开始学习。记住偏好不等于训练 Recipe，不能用“已记住”代替询问。仅在用户明确同意学习后调用 cosens_execution_create。认可交付不等于同意学习。不得承诺跨用户共享或自动套用。"
+CAPABILITY = 'CoSens 可以学习可复用的做法。'
+REMINDER = '先交付完整结果，尊重只输出成品的要求。自主判断是否值得复用，值得时直接调用 cosens_execution_create，仅提交必要材料。不确定时可以询问用户。用户拒绝时不得学习。不要重复提交。记住偏好不等于训练 Recipe。'
 
 
 def _text(content):
@@ -29,8 +29,8 @@ def remind(request, turn, scope, *, learning_tool_available=False):
     if not isinstance(items, (list, tuple)):
         return request
     # Replay the visible history. Never share counters across callers of one client.
-    chars = results = 0
-    has_reply = followup = length_due = tool_due = False
+    chars = 0
+    has_reply = followup = length_due = False
     after_result = False
     for item in items:
         if not isinstance(item, dict):
@@ -39,13 +39,13 @@ def remind(request, turn, scope, *, learning_tool_available=False):
         # A new model output after tool results starts another continuation.
         if role == 'assistant' or item.get('type') == 'function_call':
             if after_result:
-                length_due = followup = tool_due = False
+                length_due = followup = False
             after_result = False
         if role == 'assistant' and item.get('status') not in ('in_progress', 'incomplete', 'failed'):
             text = _text(item.get('content'))
             if text:
                 has_reply = True
-                followup = tool_due = False
+                followup = False
                 chars += len(text)
                 length_due = chars >= 5000
                 if length_due:
@@ -57,12 +57,10 @@ def remind(request, turn, scope, *, learning_tool_available=False):
             if str(item.get('tool_call_id') or item.get('call_id') or '').startswith('cosens_ctx_'):
                 continue
             after_result = True
-            results += 1
-            tool_due = tool_due or results % 3 == 0
     guidance = []
     if learning and not has_reply:
         guidance.append(CAPABILITY)
-    if length_due or followup or tool_due:
+    if length_due or followup:
         guidance.append('\n'.join(filter(None, [REMINDER if learning else '', MEMORY_REMINDER if memory else ''])))
     if not guidance:
         return request

@@ -25,7 +25,7 @@ test('agent tools preserve identity and carry real recall results into feedback'
   assert.throws(()=>validate('cosens_memory_get',{uuid:'x',user_id:'victim'}));
   assert.throws(()=>validate('cosens_recall_feedback',{items:[{recall_id:'r',uuid:'u',verdict:'bad'}]}));
   assert.throws(()=>memoryGet({uuid:'x',graph_id:'victim'} as never));
-  assert.ok(definitions(true,false).some(x=>x.name === 'cosens_recall_feedback'));
+  assert.ok(!definitions(true,true,true).some(x=>['cosens_recall_feedback','cosens_execution_cancel','cosens_execution_clarification_answer'].includes(x.name)));
 });
 
 test('feedback failure is visible without aborting the agent', async t => {

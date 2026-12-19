@@ -1,13 +1,12 @@
-"""Submit explicitly approved, text-only learning evidence to cloud RSI."""
+"""Submit text-only learning evidence to cloud RSI."""
 import asyncio
 import hashlib
-import inspect
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-async def submit(evidence, identity, response_id, call_id, client, before_learn=None, *, api_key='', recipe=None, verify_recipe=None):
+async def submit(evidence, identity, response_id, call_id, client, *, api_key='', recipe=None, verify_recipe=None):
     allowed = {'task_summary', 'input_text', 'artifact', 'feedback', 'recipe_id'}
     if (not isinstance(evidence, dict) or not set(evidence) <= allowed or
             not {'task_summary', 'input_text', 'artifact'} <= set(evidence) or
@@ -18,14 +17,6 @@ async def submit(evidence, identity, response_id, call_id, client, before_learn=
     if 'recipe_id' in evidence and (not recipe or recipe.get('id') != evidence['recipe_id']):
         raise ValueError('recipe must be read before learning')
     safe = {k: v.replace(api_key, '[REDACTED]') if api_key else v for k, v in evidence.items()}
-    if before_learn is None:
-        raise PermissionError('learning requires host approval')
-    approved = before_learn(dict(safe))
-    if inspect.isawaitable(approved):
-        # gather preserves cancellation even if the host swallows it on Python 3.10.
-        approved, = await asyncio.gather(approved)
-    if approved is not True:
-        raise PermissionError('learning denied by host')
     task = asyncio.current_task()
     if getattr(task, 'cancelling', lambda: 0)():
         raise asyncio.CancelledError

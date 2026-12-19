@@ -173,7 +173,7 @@ for (const status of [401,403]) test(`RSI ${status} refusal removes recipe and l
     const names=sent.tools.map((x:any)=>x.function.name);
     assert.ok(names.includes('cosens_memory_recall'));
     assert.ok(!names.some((x:string)=>x === 'cosens_recipe_get' || x.startsWith('cosens_execution_')));
-    assert.doesNotMatch(JSON.stringify(sent.messages),/CoSens 可以在用户明确同意后学习/);
+    assert.doesNotMatch(JSON.stringify(sent.messages),/CoSens 可以学习/);
     assert.match(JSON.stringify(sent.messages),/allowed/);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
@@ -208,7 +208,7 @@ test('Memory refusal does not suppress available RSI learning', async () => {
     const wrapped=cosens(native,{region:'US'});
     await wrapped.chat.completions.create({model:'m',messages:[{role:'user',content:'hello'}]});
     assert.ok(sent.tools.some((x:any) => x.function.name === 'cosens_execution_create'));
-    assert.match(JSON.stringify(sent.messages),/CoSens 可以在用户明确同意后学习/);
+    assert.match(JSON.stringify(sent.messages),/CoSens 可以学习/);
   } finally {globalThis.fetch=original; if(old===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=old;}
 });
 
@@ -378,8 +378,7 @@ for (const mutation of ['write','delete'] as const) test(`memory ${mutation} in 
     const wrapped=cosens(native,{region:'US',recipes:false});
     const clone=wrapped.withOptions({});
     await wrapped.responses.create({model:'m',input:'initial'});
-    const result=await clone.responses.create({model:'m',input:'mutate'});
-    if (mutation==='delete') await (clone as typeof wrapped).cosens.handle_tool_call(result.id,result.output[0]);
+    await clone.responses.create({model:'m',input:'mutate'});
     await wrapped.responses.create({model:'m',input:'after'});
     const context=JSON.parse(bodies.at(-1).input.at(-1).output.split('\n',2)[1]);
     assert.equal(context.profile.profile,'new'); assert.equal(profiles,3);
@@ -434,8 +433,7 @@ test('clone delete prevents a concurrent original request injecting deleted reca
     const wrapped=cosens(native,{region:'US',recipes:false}), clone=wrapped.withOptions({});
     const slow=Promise.resolve(wrapped.responses.create({model:'m',input:'slow-recall'}));
     await entered;
-    const result=await clone.responses.create({model:'m',input:'delete-input'});
-    await (clone as typeof wrapped).cosens.handle_tool_call(result.id,result.output[0]);
+    await clone.responses.create({model:'m',input:'delete-input'});
     release(); await slow;
     const slowBody=bodies.find(b=>JSON.stringify(b.input).includes('slow-recall'));
     assert.doesNotMatch(JSON.stringify(slowBody.input),/deleted-memory/);

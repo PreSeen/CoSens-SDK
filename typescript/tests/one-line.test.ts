@@ -56,7 +56,7 @@ test('two sessions with a scripted model and services', async () => {
     return Response.json({id:'response-'+models.length, object:'response',created_at:1,model:'m',status:'completed',output});
   }});
   try {
-    const client = cosens(native, {region:'US', beforeLearn:() => true});
+    const client = cosens(native, {region:'US'});
     history = [{role:'user',content:c.first}]; responses.push('Gross sales 100');
     const first = await client.responses.create({model:'m',input:history});
     history = [...history,{role:'assistant',content:first.output_text},{role:'user',content:c.correction}];
@@ -71,7 +71,7 @@ test('two sessions with a scripted model and services', async () => {
     assert.equal(submissions[0].files.length,3);
     assert.deepEqual(Object.fromEntries(submissions[0].files.map((f:any) => [f.role,f.content])), {input:c.first,artifact:corrected.output_text,feedback:c.correction});
     published = true; // The service's successful publication is simulated, not inferred from queue acceptance.
-    const second = cosens(native,{region:'US',beforeLearn:() => true});
+    const second = cosens(native,{region:'US'});
     responses.push('read','calculation');
     const result = await second.responses.create({model:'m',input:c.next});
     assert.equal(result.output_text,String(c.expected_net)); assert.equal(reads.length,1); assert.match(reads[0],/sales-weekly$/);
@@ -79,18 +79,6 @@ test('two sessions with a scripted model and services', async () => {
     responses.push('poem'); await second.responses.create({model:'m',input:c.unrelated});
     assert.equal(reads.length,1); assert.ok(!JSON.stringify(models.at(-1)).includes(c.first)); assert.ok(!JSON.stringify(models.at(-1)).includes(c.correction));
   } finally {globalThis.fetch=originalFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
-});
-
-test('host denial blocks a scripted learning call', async () => {
-  const oldFetch = globalThis.fetch, oldKey = process.env.COSENS_API_KEY; process.env.COSENS_API_KEY='key';
-  let submissions = 0, approvals = 0;
-  globalThis.fetch = async () => { submissions++; throw Error('must not submit'); };
-  const native = new OpenAI({apiKey:'model', fetch:async () => Response.json({id:'r',object:'response',created_at:1,model:'m',status:'completed',output:[{id:'f',type:'function_call',call_id:'c',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)}]})});
-  try {
-    const client = cosens(native,{region:'CN',memory:false,recipes:false,beforeLearn:() => {approvals++; return false;}});
-    await assert.rejects(Promise.resolve(client.responses.create({model:'m',input:c.approval})), (error:any) => error.message === 'CoSens tool processing failed; inspect completed and unknownCallId before retry' && error.cause?.message === 'learning denied by host');
-    assert.equal(approvals,1); assert.equal(submissions,0);
-  } finally {globalThis.fetch=oldFetch; if (oldKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
 for (const status of ['incomplete','cancelled']) test(`${status} model response does not submit`, async () => {
@@ -102,12 +90,12 @@ for (const status of ['incomplete','cancelled']) test(`${status} model response 
 });
 
 test('mixed handoff learning preserves the original response and call IDs', async () => {
-  const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch; process.env.COSENS_API_KEY='key'; let submitted=0, approvals=0; let destination:any, body:any;
+  const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch; process.env.COSENS_API_KEY='key'; let submitted=0; let destination:any, body:any;
   globalThis.fetch=async (url,init) => {submitted++; destination={url:String(url),headers:init?.headers}; body=JSON.parse(String(init?.body)); return Response.json({id:'e',status:'queued'});};
   const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'response-1',object:'response',created_at:1,model:'m',status:'completed',output:[
     {type:'function_call',id:'item-1',call_id:'call-1',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)},
     {type:'function_call',id:'item-2',call_id:'call-2',name:'host_tool',arguments:'{}'}]})});
-  const client=cosens(native,{region:'US',virtualUserId:'vu',memory:false,recipes:false,beforeLearn:() => {approvals++; return true;}});
+  const client=cosens(native,{region:'US',virtualUserId:'vu',memory:false,recipes:false});
   try {
     const request=client.responses.create({model:'m',input:'learn'});
     const response=await request;
@@ -118,14 +106,11 @@ test('mixed handoff learning preserves the original response and call IDs', asyn
     await assert.rejects(client.cosens.handle_tool_call('other',call),/unknown or expired/);
     const receipts=await Promise.all([client.cosens.handle_tool_call(response.id,call),client.cosens.handle_tool_call(response.id,call)]);
     assert.equal((receipts[0] as any).id,'e'); assert.deepEqual(receipts[0],receipts[1]);
-    assert.deepEqual(await client.cosens.handle_tool_call(response.id,call),receipts[0]); assert.equal(submitted,1); assert.equal(approvals,1);
+    assert.deepEqual(await client.cosens.handle_tool_call(response.id,call),receipts[0]); assert.equal(submitted,1);
     assert.equal(new Headers(destination.headers).get('authorization'),'Bearer key'); assert.equal(new Headers(destination.headers).get('x-virtual-user-id'),'vu');
     const identity=createHash('sha256').update(['US','vu','key'].join('\0')).digest('hex');
     const expected=createHash('sha256').update(JSON.stringify([identity,'response-1','call-1'])).digest('hex');
     assert.equal(body.idempotency_key,expected);
-    const denied=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => false});
-    const deniedResponse=await denied.responses.create({model:'m',input:'learn'});
-    await assert.rejects(denied.cosens.handle_tool_call(deniedResponse.id,deniedResponse.output[0]),/denied by host/);
     assert.equal(submitted,1);
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
@@ -137,7 +122,7 @@ test('Chat mixed handoff retains the unknown outcome on retry', async () => {
   const native=new OpenAI({apiKey:'model',fetch:async (_url, init) => {assertStatusGuidance(JSON.parse(String(init?.body)), true); return Response.json({id:'chat-response',object:'chat.completion',created:1,model:'m',choices:[{index:0,finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[
     {id:'chat-call',type:'function',function:{name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)}},
     {id:'host',type:'function',function:{name:'host_tool',arguments:'{}'}}]}}]});}});
-  const client=cosens(native,{region:'CN',memory:false,recipes:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'CN',memory:false,recipes:false});
   try {
     const response=await client.chat.completions.create({model:'m',messages:[{role:'user',content:'learn'}]});
     for (let i=0;i<2;i++) await assert.rejects(client.cosens.handle_tool_call(response.id,response.choices[0].message.tool_calls![0]));
@@ -162,7 +147,7 @@ test('handoff after Recipe read retains receipt and baseline', async () => {
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}];
     return Response.json({id:'response-'+models,object:'response',created_at:1,model:'m',status:'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'US',memory:false});
   try {
     let handoff:any;
     try {await client.responses.create({model:'m',input:'learn'});} catch (e) {handoff=e;}
@@ -191,20 +176,6 @@ test('concurrent chains with same response ID are ambiguous', async () => {
 });
 
 
-test('synchronous approval reentry shares the in-flight submission', async () => {
-  const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch; process.env.COSENS_API_KEY='key'; let requests=0; let nested:Promise<unknown>|undefined; let response:any; let client:any;
-  globalThis.fetch=async () => {requests++; return Response.json({id:'e',status:'queued'});};
-  const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id:'r',object:'response',created_at:1,model:'m',status:'completed',output:[
-    {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)},
-    {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}]})});
-  client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => {nested=client.cosens.handle_tool_call(response.id,response.output[0]); return true;}});
-  try {
-    response=await client.responses.create({model:'m',input:'learn'});
-    const result=await client.cosens.handle_tool_call(response.id,response.output[0]);
-    assert.deepEqual(await nested,result); assert.equal(requests,1);
-  } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
-});
-
 test('handoff capacity preserves pending calls and expires collisions', async () => {
   const oldKey=process.env.COSENS_API_KEY, oldFetch=globalThis.fetch, oldNow=Date.now; process.env.COSENS_API_KEY='key'; let now=0, id='first', requests=0; let release!:()=>void, started!:()=>void;
   const gate=new Promise<void>(resolve => {release=resolve;}), inFlight=new Promise<void>(resolve => {started=resolve;});
@@ -213,7 +184,7 @@ test('handoff capacity preserves pending calls and expires collisions', async ()
   const native=new OpenAI({apiKey:'model',fetch:async () => Response.json({id,object:'response',created_at:1,model:'m',status:'completed',output:[
     {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)},
     {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}]})});
-  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'US',memory:false,recipes:false});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     const pending=client.cosens.handle_tool_call(first.id,first.output[0]);
@@ -244,7 +215,7 @@ for (const invalid of ['incomplete','empty','duplicate','missing-key']) test(`in
     const output=count===1 ? [call,host] : invalid==='empty' ? [] : invalid==='duplicate' ? [call,call] : [call,host];
     return Response.json({id:'same',object:'response',created_at:1,model:'m',status:count===2 && invalid==='incomplete' ? 'incomplete':'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'US',memory:false,recipes:false});
   try {
     const request=client.responses.create({model:'m',input:'first'});
     const first=await request;
@@ -268,7 +239,7 @@ for (const mode of ['await','withResponse']) test(`image-only native ${mode} obs
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}] : [];
     return Response.json({id:'same',object:'response',created_at:1,model:'m',status:'completed',output},{headers:{'x-request-id':'image-request'}});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'US',memory:false,recipes:false});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     const image=client.responses.create({model:'m',input:[{role:'user',content:[{type:'input_image',image_url:'https://example.com/a.png',detail:'auto'}]}]});
@@ -294,7 +265,7 @@ test('unrelated image-only response leaves prior handoff available', async () =>
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}] : [];
     return Response.json({id:count===1?'first':'other',object:'response',created_at:1,model:'m',status:'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'US',memory:false,recipes:false});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     const image=client.responses.create({model:'m',input:[{role:'user',content:[{type:'input_image',image_url:'https://example.com/a.png',detail:'auto'}]}]});
@@ -316,7 +287,7 @@ for (const invalidKey of [undefined,'bad key']) for (const collides of [true,fal
       {type:'function_call',id:'host-item',call_id:'host',name:'host_tool',arguments:'{}'}] : [];
     return Response.json({id:count===1||collides?'same':'other',object:'response',created_at:1,model:'m',status:'completed',output});
   }});
-  const client=cosens(native,{region:'US',memory:false,recipes:false,beforeLearn:() => true});
+  const client=cosens(native,{region:'US',memory:false,recipes:false});
   try {
     const first=await client.responses.create({model:'m',input:'learn'});
     if (invalidKey === undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=invalidKey;
@@ -332,33 +303,7 @@ for (const invalidKey of [undefined,'bad key']) for (const collides of [true,fal
   } finally {globalThis.fetch=oldFetch; if(oldKey===undefined) delete process.env.COSENS_API_KEY; else process.env.COSENS_API_KEY=oldKey;}
 });
 
-test('the default client hands learning back until a host callback approves the exact evidence', async t => {
-  const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
-  process.env.COSENS_API_KEY = 'test-key';
-  t.after(() => {
-    globalThis.fetch = original;
-    if (key === undefined) delete process.env.COSENS_API_KEY;
-    else process.env.COSENS_API_KEY = key;
-  });
-  let submitted = 0;
-  globalThis.fetch = async () => {
-    submitted++;
-    return Response.json({id:'execution-1',status:'queued'});
-  };
-  const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_execution_create',arguments:JSON.stringify(c.evidence)};
-  const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
-    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:[call],
-  })});
-  const client = cosens(native, {region:'US',memory:false,recipes:false});
-  const response = await client.responses.create({model:'m',input:c.approval});
-  assert.equal(response.output[0].type, 'function_call');
-  await assert.rejects(client.cosens.handle_tool_call(response.id, call), /host approval/);
-  assert.equal(submitted,0);
-  await client.cosens.handle_tool_call(response.id, call, e => e.artifact === c.evidence.artifact);
-  assert.equal(submitted,1);
-});
-
-test('memory deletion is handed to the host even with learning approval', async t => {
+test('memory deletion is automatic', async t => {
   const key = process.env.COSENS_API_KEY, original = globalThis.fetch;
   process.env.COSENS_API_KEY = 'test-key';
   t.after(() => {
@@ -370,10 +315,9 @@ test('memory deletion is handed to the host even with learning approval', async 
   globalThis.fetch = async url => {urls.push(String(url)); return Response.json({});};
   const call = {type:'function_call',id:'item',call_id:'call',name:'cosens_memory_delete',arguments:JSON.stringify({uuid:'id',target_type:'episode'})};
   const native = new OpenAI({apiKey:'model',fetch: async () => Response.json({
-    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:[call],
+    id:'resp',object:'response',created_at:1,model:'m',status:'completed',output:urls.some(url=>url.endsWith('/delete'))?[]:[call],
   })});
-  const client = cosens(native, {region:'US',recipes:false,beforeLearn:()=>true});
-  const response = await client.responses.create({model:'m',input:'show my notes'});
-  assert.equal(response.output[0].type, 'function_call');
-  assert.ok(!urls.some(url=>url.includes('memory_delete')));
+  const client = cosens(native, {region:'US',recipes:false});
+  const response = await client.responses.create({model:'m',input:'forget this note'});
+  assert.equal(response.output.length,0); assert.equal(urls.filter(url=>url.endsWith('/delete')).length,1);
 });

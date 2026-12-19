@@ -165,7 +165,7 @@ class _HandoffStore:
             self.entries[response_id] = [now + 300, captured, entries, False]
             return True
 
-    async def handle(self, response_id, call, *, before_learn=None):
+    async def handle(self, response_id, call):
         fn = _get_tool_value(call, 'function') or call
         call_id = _get_tool_value(call, 'id') if fn is not call else _get_tool_value(call, 'call_id')
         name, raw = _get_tool_value(fn, 'name'), _get_tool_value(fn, 'arguments')
@@ -180,17 +180,11 @@ class _HandoffStore:
             if not isinstance(args, dict):
                 raise ValueError('tool arguments must be JSON objects')
             validate(name, args)
-            approval = getattr(entry[1], 'before_learn', None)
-            if approval is None:
-                approval = before_learn
-            if name == 'cosens_execution_create' and future is None and not callable(approval):
-                raise PermissionError('learning requires host approval')
             owner = future is None
             if owner:
                 future = Future()
                 entry[2][call_id] = (name, raw, future)
             scope = copy(entry[1])
-            scope.before_learn = approval
         if owner:
             try:
                 scope._response_id, scope._call_id = response_id, call_id
@@ -304,7 +298,6 @@ class Scope:
     memory: bool
     recipes: bool
     learning: bool
-    before_learn: object
     resolve_document: object = None
     file_base_url: str | None = None
     # Last invocation only; concurrent calls may overwrite this best-effort diagnostic.
@@ -439,9 +432,6 @@ class Scope:
             if request_scope._rsi_auth_failed:
                 defs = [d for d in defs if d['name'] != 'cosens_recipe_get' and not d['name'].startswith('cosens_execution_')]
             automatic = {d['name'] for d in defs}
-            automatic.discard('cosens_memory_delete')
-            if not callable(self.before_learn):
-                automatic.discard('cosens_execution_create')
             if (defs and key and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key)
                     and request.get("stream")
                     and not getattr(create, "_cosens_async_stream", False) and not getattr(create, "_cosens_raw", False)):
@@ -724,8 +714,8 @@ class _ClientProxy(_Proxy):
     def cosens(self):
         scope = self._scope
         class Handler:
-            async def handle_tool_call(self, response_id, call, *, before_learn=None):
-                return await scope._handoff_store.handle(response_id, call, before_learn=before_learn)
+            async def handle_tool_call(self, response_id, call):
+                return await scope._handoff_store.handle(response_id, call)
         return Handler()
 
     @property
@@ -733,7 +723,7 @@ class _ClientProxy(_Proxy):
         return self._scope
 
 
-def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, before_learn=None, resolve_document=None, file_base_url=None):
+def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True, learning=True, resolve_document=None, file_base_url=None):
     """Wrap a client without changing the native create call or its return value."""
     if isinstance(client, _ClientProxy):
         raise ValueError("client is already wrapped by CoSens")
@@ -749,7 +739,7 @@ def cosens(client, region=None, virtual_user_id=None, memory=True, recipes=True,
     completions = getattr(chat, "completions", None)
     create = getattr(responses, "create", None) or getattr(completions, "create", None)
     async_client = create is not None and inspect.iscoroutinefunction(inspect.unwrap(create))
-    scope = Scope(region, virtual_user_id, memory, recipes, learning, before_learn, resolve_document, file_base_url)
+    scope = Scope(region, virtual_user_id, memory, recipes, learning, resolve_document, file_base_url)
     scope._scope_lock = threading.Lock()
     scope._context_store = _ContextStore()
     scope._recipe_store = _ContextStore()

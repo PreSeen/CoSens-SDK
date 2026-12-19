@@ -2,6 +2,11 @@
 
 Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are versioned separately.
 
+## Unreleased
+
+- Breaking: Agent learning and memory deletion execute directly. Remove host approval callbacks. Disable learning or memory when these actions are unsuitable.
+- Joint reminders use 5,000 assistant characters and user follow-ups. Feedback, cancellation and clarification answers remain SDK methods outside the default tool set.
+
 ## Python 0.12.0 and TypeScript 0.11.0
 
 - Python and TypeScript keep tool calls and results without replaying hidden answer drafts during automatic non-streaming Chat Completions tool loops. With a populated catalogue, remind the Agent to read matching Recipes and verify field values before delivery.
