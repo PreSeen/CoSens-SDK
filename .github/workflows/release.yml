@@ -57,8 +57,8 @@ jobs:
       run:
         working-directory: typescript
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -75,14 +75,15 @@ jobs:
         id: pack
         run: |
           npm pack --ignore-scripts
-          echo "sha256=$(sha256sum cosens-*.tgz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+          digest=$(sha256sum cosens-*.tgz)
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: npm-package
           path: typescript/cosens-*.tgz
           if-no-files-found: error
 
-  # Only this npm job can request an OIDC token. Do not run SDK lifecycle scripts here.
+  # Keep npm build and tests outside the publishing job. Do not run SDK lifecycle scripts here.
   npm:
     if: startsWith(github.ref_name, 'typescript-v')
     needs: npm-build
@@ -92,12 +93,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ">=22.14.0 <23"
       - name: Install an npm CLI with trusted publishing support
         run: npm install --global --ignore-scripts npm@11.21.3
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-package
       - name: Publish with OIDC
@@ -107,14 +108,15 @@ jobs:
           files=(cosens-*.tgz)
           test "${#files[@]}" = 1 && test -f "${files[0]}" || { echo "Expected one npm archive"; exit 1; }
           archive="${files[0]}"
-          test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$EXPECTED_SHA256" || { echo "Archive digest mismatch"; exit 1; }
+          digest=$(sha256sum "$archive")
+          test "${digest%% *}" = "$EXPECTED_SHA256" || { echo "Archive digest mismatch"; exit 1; }
           version=$(tar -xOf "$archive" package/package.json | node -e '
             const pkg = JSON.parse(require("fs").readFileSync(0, "utf8"));
             if (pkg.name !== "cosens" || typeof pkg.version !== "string") process.exit(1);
             process.stdout.write(pkg.version);
           ')
           test "typescript-v${version}" = "$GITHUB_REF_NAME" || { echo "Archive version does not match tag"; exit 1; }
-          case "${version}" in
+          case "${version%%+*}" in
             *-*) tag=next ;;
             *) tag=latest ;;
           esac
