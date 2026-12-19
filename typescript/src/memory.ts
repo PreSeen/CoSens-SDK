@@ -1,3 +1,4 @@
+import { apiKey as validateKey, redactData } from './credentials.js';
 import { USER_AGENT } from './user-agent.js';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
@@ -393,15 +394,6 @@ function serviceUrl(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, '');
 }
 
-// Redacts the parsed strings: in serialized JSON an echoed key may be escaped and go unmatched.
-function redactData(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactData(item, redact));
-  if (value && typeof value === 'object')
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactData(item, redact)]));
-  return value;
-}
-
 async function request<T = Record<string, unknown>>(
   method: 'GET' | 'POST',
   path: string,
@@ -414,9 +406,7 @@ async function request<T = Record<string, unknown>>(
   if ((options.baseUrl === undefined) !== (options.apiKey === undefined))
     throw new TypeError('baseUrl and apiKey must be supplied together');
   const base = options.baseUrl === undefined ? defaultUrl : serviceUrl(options.baseUrl);
-  const apiKey = options.baseUrl === undefined ? process.env.COSENS_API_KEY : options.apiKey;
-  if (typeof apiKey !== 'string' || !apiKey || /[\s\x00-\x1f\x7f]/.test(apiKey))
-    throw new TypeError('Set COSENS_API_KEY to the bare CoSens API key');
+  const apiKey = validateKey(options.baseUrl === undefined ? process.env.COSENS_API_KEY : options.apiKey);
   const headers = new Headers({
     'User-Agent': USER_AGENT,
     'X-Auth-Type': 'api_key',

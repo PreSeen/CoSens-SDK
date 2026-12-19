@@ -12,7 +12,7 @@ import os
 import re
 from contextlib import closing
 from datetime import timezone
-from json import JSONDecodeError, dumps
+from json import dumps
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlsplit
@@ -21,6 +21,7 @@ from urllib.request import url2pathname
 import httpx
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
+from .._credentials import INVALID_JSON, bearer_header, redact_data, safe_response_json
 from .._user_agent import USER_AGENT
 from .models import (
     TASK_INPUT_FILENAME,
@@ -200,6 +201,10 @@ def _local_upload_destination(shared_headers, base_url):
     }
 
 
+class _InvalidCloudResponse(ValueError):
+    pass
+
+
 class CloudRSIClient:
     """Cloud mode of RSIClient, backed by the CoSens service."""
 
@@ -207,12 +212,12 @@ class CloudRSIClient:
         self, *, api_key=None, region: Region | None = None, timeout=60.0, transport=None,
         virtual_user_id=None, _shared_headers=None, _gateway_url=None,
     ):
+        base_url = _cloud_base_url(_gateway_url, region=region)
         headers = httpx.Headers(_shared_headers, encoding="iso-8859-1")
         if not headers:
-            key = api_key or os.environ.get("COSENS_API_KEY")
-            if not key:
-                raise ValueError("cloud mode needs COSENS_API_KEY (or api_key=...)")
-            headers.update({"Authorization": f"Bearer {key}", "X-Auth-Type": "api_key"})
+            headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
+        elif headers.get("X-Auth-Type") == "api_key" and headers.get("Authorization", "").lower().split(" ", 1)[0] == "bearer":
+            headers["Authorization"] = bearer_header(headers["Authorization"][7:])
         for name in ("Content-Type", "Content-Length", "Transfer-Encoding", "Idempotency-Key"):
             headers.pop(name, None)
         headers.setdefault("User-Agent", USER_AGENT)
@@ -220,7 +225,7 @@ class CloudRSIClient:
         if virtual_user_id is not None:
             headers["X-Virtual-User-Id"] = virtual_user_id
         self._http = httpx.Client(
-            base_url=_cloud_base_url(_gateway_url, region=region),
+            base_url=base_url,
             headers=headers,
             timeout=timeout,
             transport=transport,
@@ -257,16 +262,23 @@ class CloudRSIClient:
                 headers=headers,
             )
         except httpx.HTTPError:
+            # Raise outside the handler so __context__ cannot expose the request.
+            response = None
+        if response is None:
             error = RSIError("CoSens RSI service could not be reached")
             error.code = "service_unavailable"
             raise error from None
+        payload = safe_response_json(response)
         if response.is_success:
-            return response.json()
-        try:
-            detail = response.json().get("error") or {}
-        except ValueError:
-            detail = {}
-        code = detail.get("code") or f"http_{response.status_code}"
+            if payload is INVALID_JSON:
+                raise _InvalidCloudResponse("CoSens RSI returned invalid JSON")
+            return payload
+        detail = payload.get("error") if isinstance(payload, dict) else None
+        detail = redact_data(detail, self._http.headers.get("Authorization")) if isinstance(detail, dict) else {}
+        del payload
+        code = detail.get("code")
+        if not isinstance(code, str) or not code:
+            code = f"http_{response.status_code}"
         message = detail.get("message") or f"CoSens RSI returned HTTP {response.status_code}"
         if response.status_code == 422 and code == "invalid_request":
             error = ValueError(message)
@@ -397,7 +409,7 @@ class CloudRSIClient:
         path = f"/recipes/{_segment(recipe_id)}/versions/{_segment(recipe_version_id)}/download-url"
         try:
             receipt = self._request("POST", path)
-        except (JSONDecodeError, UnicodeDecodeError):
+        except _InvalidCloudResponse:
             receipt = None
         signed = receipt.get("url") if isinstance(receipt, dict) else None
         url = None
