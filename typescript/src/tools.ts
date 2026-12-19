@@ -217,7 +217,7 @@ export async function dispatch(name: string, args: any, scope: {checkRecipeAcces
     const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
     if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
     const response = await serviceFetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
-    if (response.status === 404 && (await serviceJson(response, signal, true))?.error?.code === 'not_found') {
+    if (response.status === 404 && (await serviceJson(response, signal, {allowInvalid:true}))?.error?.code === 'not_found') {
       scope.pendingRecipe = undefined;
       return {error:'recipe_not_found', message:'No active Recipe found. Use only IDs from the current catalogue. Continue without this Recipe.'};
     }

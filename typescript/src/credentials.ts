@@ -25,19 +25,16 @@ export async function serviceFetch(url: string, options: RequestInit): Promise<R
 
 function checkCancellation(signal?: AbortSignal | null) {
   if (!signal?.aborted) return;
-  if (signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError')
-    throw new DOMException('CoSens request timed out', 'TimeoutError');
+  // Tool and streaming loops recognize AbortError to preserve partial receipts.
+  // Discard arbitrary reasons, including those provided by a transport.
   throw new DOMException('CoSens request aborted', 'AbortError');
 }
 
-export async function serviceJson(response: Response, signal?: AbortSignal, allowInvalid = false) {
-  let data;
-  try { data = await response.json(); }
+export async function serviceJson(response: Response, signal?: AbortSignal, options: {allowInvalid?: boolean} = {}) {
+  try { return await response.json(); }
   catch {
     checkCancellation(signal);
-    if (allowInvalid) return null;
+    if (options.allowInvalid) return null;
     throw new Error('CoSens returned invalid JSON');
   }
-  checkCancellation(signal);
-  return data;
 }

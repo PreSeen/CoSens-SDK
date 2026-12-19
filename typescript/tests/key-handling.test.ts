@@ -115,7 +115,7 @@ for (const status of [200, 404]) {
   });
 }
 
-test('timeout before headers preserves TimeoutError without the original error', async t => {
+test('timeout before headers maps to tool cancellation without the original error', async t => {
   const {serviceFetch} = await import('../src/credentials.js');
   const controller = new AbortController();
   t.mock.method(globalThis, 'fetch', async () => {
@@ -123,5 +123,13 @@ test('timeout before headers preserves TimeoutError without the original error',
     throw new Error(key);
   });
   await assert.rejects(serviceFetch('https://test.invalid', {signal:controller.signal}), (error:Error) =>
-    error.name === 'TimeoutError' && !inspect(error).includes(key));
+    error.name === 'AbortError' && !inspect(error).includes(key));
+});
+
+test('a timeout reading the body is cancellation even for optional JSON', async () => {
+  const {serviceJson} = await import('../src/credentials.js');
+  const response = new Response(key);
+  const signal = AbortSignal.abort(new DOMException(key, 'TimeoutError'));
+  await assert.rejects(serviceJson(response, signal, {allowInvalid:true}), (error:Error) =>
+    error.name === 'AbortError' && !inspect(error).includes(key));
 });
