@@ -246,7 +246,7 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
         const combinedSignal = callerSignal && !shared ? AbortSignal.any([signal, callerSignal]) : signal;
         const response = await serviceFetch(base + path, { method: body ? 'POST' : 'GET', headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: combinedSignal });
         if (!response.ok) throw Object.assign(new Error('CoSens request failed'), { status: response.status });
-        return serviceJson(response);
+        return serviceJson(response, combinedSignal);
       };
       const enricher = new ContextEnricher({
         profile: (_scope, signal) => fetchJson('/api/memory/user/get', { include_private: false }, signal, true),

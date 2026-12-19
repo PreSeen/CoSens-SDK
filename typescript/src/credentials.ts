@@ -18,12 +18,26 @@ export function redactData(value: unknown, redact: (text: string) => string): un
 export async function serviceFetch(url: string, options: RequestInit): Promise<Response> {
   try { return await fetch(url, options); }
   catch {
-    if (options.signal?.aborted) throw options.signal.reason;
+    checkCancellation(options.signal);
     throw new Error('CoSens service could not be reached');
   }
 }
 
-export async function serviceJson(response: Response) {
-  try { return await response.json(); }
-  catch { throw new Error('CoSens returned invalid JSON'); }
+function checkCancellation(signal?: AbortSignal | null) {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError')
+    throw new DOMException('CoSens request timed out', 'TimeoutError');
+  throw new DOMException('CoSens request aborted', 'AbortError');
+}
+
+export async function serviceJson(response: Response, signal?: AbortSignal, allowInvalid = false) {
+  let data;
+  try { data = await response.json(); }
+  catch {
+    checkCancellation(signal);
+    if (allowInvalid) return null;
+    throw new Error('CoSens returned invalid JSON');
+  }
+  checkCancellation(signal);
+  return data;
 }

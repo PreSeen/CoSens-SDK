@@ -96,3 +96,32 @@ test('custom authorization is preserved and redacted', async t => {
     mock.mock.restore();
   }
 });
+
+for (const status of [200, 404]) {
+  test('Recipe body cancellation preserves AbortError without exposing the reason: '+status, async t => {
+    const {dispatch} = await import('../src/tools.js');
+    const controller = new AbortController();
+    t.mock.method(globalThis, 'fetch', async () => {
+      const response = new Response('{}', {status});
+      response.json = async () => {
+        controller.abort(new Error(key));
+        throw new Error(key);
+      };
+      return response;
+    });
+    await assert.rejects(dispatch('cosens_recipe_get', {recipe_id:'example'},
+      {region:'US', memory:false, recipes:true}, key, controller.signal), (error:Error) =>
+        error.name === 'AbortError' && !inspect(error).includes(key));
+  });
+}
+
+test('timeout before headers preserves TimeoutError without the original error', async t => {
+  const {serviceFetch} = await import('../src/credentials.js');
+  const controller = new AbortController();
+  t.mock.method(globalThis, 'fetch', async () => {
+    controller.abort(new DOMException(key, 'TimeoutError'));
+    throw new Error(key);
+  });
+  await assert.rejects(serviceFetch('https://test.invalid', {signal:controller.signal}), (error:Error) =>
+    error.name === 'TimeoutError' && !inspect(error).includes(key));
+});
