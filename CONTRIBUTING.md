@@ -35,7 +35,7 @@ npm --prefix typescript run check
 
 ## Releases
 
-Maintainers publish by pushing a tag: `python-vX.Y.Z` for PyPI and `typescript-vX.Y.Z` for npm. The tag must match the version in the package; the workflow checks this. The `Release` workflow (`.github/workflows/release.yml`) tests, builds and publishes; nobody publishes from a laptop.
+After bootstrap, maintainers publish by pushing a tag: `python-vX.Y.Z` for PyPI and `typescript-vX.Y.Z` for npm. The tag must match the version in the package; the workflow checks this. The `Release` workflow (`.github/workflows/release.yml`) tests, builds and publishes.
 
 ### Python (PyPI)
 
@@ -47,7 +47,9 @@ PyPI trusts this repository through Trusted Publishing, with the `pypi` environm
 
 ### TypeScript (npm)
 
-After the initial publication of `cosens`, a package maintainer must configure a [trusted publisher](https://docs.npmjs.com/trusted-publishers/) in the npm package settings. Select GitHub Actions, owner `PreSeen`, repository `CoSens-SDK`, workflow filename `release.yml` and environment `npm`. Allow publishing. These values must match the GitHub workflow exactly.
+The package must already exist on npm before the first automated release. For a new package, the owner first publishes the reviewed archive interactively with two-factor authentication. Do not push a release tag until trust is configured. The workflow has no token fallback.
+
+In the settings for `cosens`, configure a [trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions. Select owner `PreSeen`, repository `CoSens-SDK`, workflow filename `release.yml` and environment `npm`. Allow publishing. These values must match the GitHub workflow exactly.
 
 The build job tests and packs the SDK. A separate GitHub-hosted job publishes the tarball with OIDC and provenance. It needs Node.js 22.14.0 or newer and npm 11.5.1 or newer. No npm credential secret is required. Versions with a prerelease suffix such as `0.11.0-rc.1` use the `next` dist-tag. Stable versions use `latest`.
 

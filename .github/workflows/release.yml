@@ -49,6 +49,8 @@ jobs:
           packages-dir: python/dist
 
   npm-build:
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     if: startsWith(github.ref_name, 'typescript-v')
     runs-on: ubuntu-latest
     defaults:
@@ -70,7 +72,10 @@ jobs:
       - name: Build and test
         run: npm run check
       - name: Pack the tested SDK
-        run: npm pack --ignore-scripts
+        id: pack
+        run: |
+          npm pack --ignore-scripts
+          echo "sha256=$(sha256sum cosens-*.tgz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: npm-package
@@ -79,6 +84,7 @@ jobs:
 
   # Only this npm job can request an OIDC token. Do not run SDK lifecycle scripts here.
   npm:
+    if: startsWith(github.ref_name, 'typescript-v')
     needs: npm-build
     runs-on: ubuntu-latest
     environment: npm
@@ -95,10 +101,21 @@ jobs:
         with:
           name: npm-package
       - name: Publish with OIDC
+        env:
+          EXPECTED_SHA256: ${{ needs.npm-build.outputs.sha256 }}
         run: |
-          version="${GITHUB_REF_NAME#typescript-v}"
+          files=(cosens-*.tgz)
+          test "${#files[@]}" = 1 && test -f "${files[0]}" || { echo "Expected one npm archive"; exit 1; }
+          archive="${files[0]}"
+          test "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$EXPECTED_SHA256" || { echo "Archive digest mismatch"; exit 1; }
+          version=$(tar -xOf "$archive" package/package.json | node -e '
+            const pkg = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            if (pkg.name !== "cosens" || typeof pkg.version !== "string") process.exit(1);
+            process.stdout.write(pkg.version);
+          ')
+          test "typescript-v${version}" = "$GITHUB_REF_NAME" || { echo "Archive version does not match tag"; exit 1; }
           case "${version}" in
             *-*) tag=next ;;
             *) tag=latest ;;
           esac
-          npm publish "./cosens-${version}.tgz" --ignore-scripts --provenance --access public --tag "${tag}"
+          npm publish "./${archive}" --ignore-scripts --provenance --access public --tag "${tag}"
