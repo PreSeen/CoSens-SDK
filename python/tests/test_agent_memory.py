@@ -77,6 +77,17 @@ async def test_invalid_memory_call_continues_without_replay_or_partial_dispatch(
 
     enabled = {read['name'], bad['name'], write['name']}
     await drive({'input': []}, create, send, enabled, validate)
+    sibling = call('cosens_memory_get', {'uuid': 'abc'})
+
+    async def batch(request):
+        if not request['input']:
+            return dict(status='completed', output=[sibling, bad])
+        skipped, invalid = [json.loads(x['output']) for x in request['input'][-2:]]
+        assert skipped == {'error': 'batch_not_executed'}
+        assert invalid['path'] == '$.items[0].verdict'
+        return dict(status='completed', output=[])
+
+    await drive({'input': []}, batch, send, enabled, validate)
     turns = iter([[write, bad]])
     with pytest.raises(ValueError, match=r'invalid tool arguments.*cosens_recall_feedback.*verdict.*array'):
         await drive({'input': []}, create, send, enabled, validate)

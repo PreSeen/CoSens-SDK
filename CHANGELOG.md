@@ -4,7 +4,7 @@ Python (`cosens-sdk` on PyPI) and TypeScript (package name `cosens`) are version
 
 ## Unreleased
 
-- Python and TypeScript return a redacted `invalid_tool_arguments` result for a single automatic Memory lookup or recall feedback call that fails schema validation. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Multi-call batches still fail before any dispatch.
+- Python and TypeScript return a redacted `invalid_tool_arguments` result when a batch of automatic Memory lookups or recall feedback calls fails schema validation. Valid siblings receive `batch_not_executed`. The SDK skips dispatch, keeps the existing turn limit and never replays completed calls. Mixed batches still raise before any dispatch.
 
 ## Python 0.12.0 and TypeScript 0.11.0
 

@@ -120,8 +120,8 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
             raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
         used_ids.update(id for id, _, _ in parsed)
         results = []
-        for (id, name, _), arg in zip(parsed, arguments):
-            result = rejected
+        for i, ((id, name, _), arg) in enumerate(zip(parsed, arguments)):
+            result = rejected[i] if rejected else None
             if rejected is None:
                 state['unknown_call_id'] = id
                 result = await dispatch(name, arg, _get(response, 'id'), id) if include_ids else await dispatch(name, arg)
@@ -326,14 +326,20 @@ class _MemoryArgumentError(ValueError):
 
 
 def _validate_batch(validate, names, args):
-    try:
-        for name, arg in zip(names, args):
+    # Keep mixed batches strict. Never dispatch siblings of an invalid call.
+    memory_only = all(n in _AGENT_MEMORY_NAMES for n in names)
+    errors = []
+    for name, arg in zip(names, args):
+        try:
             validate(name, arg)
-    except _MemoryArgumentError as exc:
-        # Never execute part of a batch, or ask the model to replay sibling calls.
-        if len(args) != 1:
-            raise
-        return exc.result
+        except _MemoryArgumentError as exc:
+            if not memory_only:
+                raise
+            errors.append(exc.result)
+        else:
+            errors.append(None)
+    if any(errors):
+        return [error or {'error': 'batch_not_executed'} for error in errors]
 
 
 def _json_type(value):

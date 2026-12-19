@@ -203,7 +203,7 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         for (let i = 0; i < ordered.length; i++) {
           if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
           const c = ordered[i][1]; unknownCallId = c.id;
-          const result = rejected ?? await dispatch(c.name,args[i],responseId!,c.id!);
+          const result = rejected?.[i] ?? await dispatch(c.name,args[i],responseId!,c.id!);
           unknownCallId = undefined;
           const receipt: ToolReceipt = {call_id:c.id!, result}; completed.push(receipt);
           const encoded = JSON.stringify(result);

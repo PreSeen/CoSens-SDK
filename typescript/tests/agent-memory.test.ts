@@ -56,6 +56,13 @@ test('invalid memory call continues without replay or partial dispatch', async (
   };
   const enabled = new Set([read.name,bad.name,write.name]);
   await drive({input:[]}, create, send, enabled, validate);
+  await drive({input:[]}, async request => {
+    if (!request.input.length) return {status:'completed', output:[read,bad]};
+    const [skipped,invalid] = request.input.slice(-2).map((x:any) => JSON.parse(x.output));
+    assert.deepEqual(skipped,{error:'batch_not_executed'});
+    assert.equal(invalid.path,'$.items[0].verdict');
+    return {status:'completed',output:[]};
+  }, send, enabled, validate);
   await assert.rejects(drive({input:[]}, create, send, enabled, validate), /invalid tool arguments.*cosens_recall_feedback.*verdict.*array/);
   assert.deepEqual(seen,[read.name]);
   assert.throws(() => validate(read.name,{uuid:'abc',private:'private'}), (e:Error) => !e.message.includes('private'));

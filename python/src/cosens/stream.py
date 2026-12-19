@@ -377,9 +377,9 @@ class Stream:
                     raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
                 used.update(ids)
                 outputs = []
-                for call, arg in zip(ordered, args):
+                for i, (call, arg) in enumerate(zip(ordered, args)):
                     try:
-                        result = rejected if rejected is not None else _run(dispatch(call['name'], arg, response_id, call['id']))
+                        result = rejected[i] if rejected is not None else _run(dispatch(call['name'], arg, response_id, call['id']))
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         raise ToolCancelled(list(completed), call['id']) from exc
                     except Exception as exc:
@@ -679,9 +679,9 @@ class AsyncStream:
                     raise ValueError('Recipe read and baseline learning cannot occur in the same tool batch')
                 used.update(ids)
                 outputs = []
-                for call, arg in zip(ordered, args):
+                for i, (call, arg) in enumerate(zip(ordered, args)):
                     try:
-                        result = rejected if rejected is not None else await dispatch(call['name'], arg, response_id, call['id'])
+                        result = rejected[i] if rejected is not None else await dispatch(call['name'], arg, response_id, call['id'])
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         raise ToolCancelled(list(completed), call['id']) from exc
                     except Exception as exc:

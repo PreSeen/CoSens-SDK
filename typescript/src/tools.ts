@@ -74,7 +74,7 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     for (let i = 0; i < parsed.length; i++) {
       checkAbort();
       state.unknownCallId = parsed[i][0];
-      const result = rejected ?? await dispatch(parsed[i][1], args[i], response.id, parsed[i][0]);
+      const result = rejected?.[i] ?? await dispatch(parsed[i][1], args[i], response.id, parsed[i][0]);
       state.unknownCallId = undefined;
       const receipt: ToolReceipt = {call_id:parsed[i][0], result};
       completed.push(receipt);
@@ -243,13 +243,17 @@ class MemoryArgumentError extends Error {
 }
 
 export function validateBatch(validate: (name:string, args:any) => void, names:string[], args:any[]) {
-  try {
-    names.forEach((name, i) => validate(name, args[i]));
-  } catch (err) {
-    // Never execute part of a batch, or ask the model to replay sibling calls.
-    if (!(err instanceof MemoryArgumentError) || names.length !== 1) throw err;
-    return {error:'invalid_tool_arguments', tool:err.tool, ...err.detail};
-  }
+  // Keep mixed batches strict. Never dispatch siblings of an invalid call.
+  const memoryOnly = names.every(name => Object.hasOwn(AGENT_MEMORY_SCHEMAS,name));
+  const errors = names.map((name, i) => {
+    try {
+      validate(name, args[i]);
+    } catch (err) {
+      if (!(err instanceof MemoryArgumentError) || !memoryOnly) throw err;
+      return {error:'invalid_tool_arguments', tool:err.tool, ...err.detail};
+    }
+  });
+  if (errors.some(Boolean)) return errors.map(error => error ?? {error:'batch_not_executed'});
 }
 
 function jsonType(value: unknown) {
