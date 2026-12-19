@@ -1,0 +1,61 @@
+name: SDK problem
+ description: Report an installation, authentication, request, or runtime problem.
+title: "[SDK] "
+labels: [sdk, bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not include API keys, sign-in codes, customer files, or private data.
+  - type: input
+    id: sdk-version
+    attributes:
+      label: SDK version
+      placeholder: "cosens 0.x.y"
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options: [Python, TypeScript]
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime and operating system
+      placeholder: "Python 3.12 / macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: occurred-at
+    attributes:
+      label: When did it happen?
+      description: Include the time zone.
+      placeholder: "2026-12-19 10:30 PST"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Install...
+        2. Set the environment variable...
+        3. Run...
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message and trace ID
+      description: Paste the error text. Remove secrets and private content.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true

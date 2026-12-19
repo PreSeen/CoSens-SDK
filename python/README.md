@@ -1,38 +1,6 @@
 # CoSens Python RSI SDK
 
-Use Python **3.10 or newer**. Run `python3 --version` first. If macOS selects Python 3.9, use a newer interpreter such as `python3.12` for both installation and execution.
-
-Install the official [cosens-sdk distribution](https://pypi.org/project/cosens-sdk/) with `python3 -m pip install --upgrade cosens-sdk`. Import it as `cosens`.
-
-Set a key from the CoSens Console for this terminal session. Keep it out of source files and shell history.
-
-```bash
-# Bash or Zsh on macOS or Linux
-printf 'CoSens API key: '
-read -r -s COSENS_API_KEY
-printf '\n'
-export COSENS_API_KEY
-```
-
-```powershell
-# Windows PowerShell
-$secret = Read-Host 'CoSens API key' -AsSecureString
-$env:COSENS_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
-```
-
-Choose the region for your account. For US accounts, a read-only check is
-
-```python
-from cosens.rsi import RSIClient
-
-client = RSIClient(region="US")
-try:
-    print(len(client.recipe_list()))
-finally:
-    client.close()
-```
-
-The US REST list endpoints are `https://rsi.cosens.ai/api/rsi/recipes` and `https://rsi.cosens.ai/api/rsi/executions`. For raw `urllib` requests, identify your application with a User-Agent such as `example-client/1.0`. The SDK supplies its own.
+Install with `pip install --upgrade cosens`.
 
 Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region="US"` for `https://rsi.cosens.ai/api/rsi`, `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`, or `region="US-dev"` for `https://rsi-dev.cosens.ai/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway address or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1`, or `/v1`. Routes such as `/executions` are relative to the mount.
 
@@ -72,84 +40,12 @@ The model must support OpenAI-compatible Chat Completions and tool calls. For cl
 
 ### Virtual User selection
 
-For cloud RSI, use `RSIClient(virtual_user_id="vu_...")` to bind this client to a Virtual User. The option sets the `X-Virtual-User-Id` request header, which is how the service identifies the Virtual User. Use separate clients for separate Virtual Users. Local RSI does not accept this option. Memory's `user_get`, `memory_recall`, `memory_ingest`, `get_memory_items`, and `get_memory_job` take an optional `virtual_user_id` per call. `get_memory` and `get_memory_experience` do not support Virtual User selection and reject it. Calls without a selection use the authenticated account. The server checks each caller's current grant; availability depends on the service deployment.
+For cloud RSI, use `RSIClient(virtual_user_id="vu_...")` to bind this client to a Virtual User. The option sets the `X-Virtual-User-Id` request header, which is how the service identifies the Virtual User. Use separate clients for separate Virtual Users. Local RSI does not accept this option. Memory's `memory_recall`, `memory_ingest`, `get_memory_items`, and `get_memory_job` take an optional `virtual_user_id` per call. `get_memory` and `get_memory_experience` do not support Virtual User selection and reject it. Calls without a selection use the authenticated account. The server checks each caller's current grant; availability depends on the service deployment.
 
-Use `await user_get()` for the selected user's profile. It excludes private memories by default; pass `include_private=True` to include them, or `query="..."` to focus the profile request.
+For a different Memory deployment, pass both `base_url` (the HTTPS Memory API URL, including its deployment-specific path) and `api_key` to any Memory function: `memory_recall`, `memory_ingest`, `get_memory_items`, `get_memory_job`, `get_memory_experience`, or `get_memory`. For example, `await memory_recall(query="...", base_url="https://memory.example/memory", api_key="...")`. The explicit key is used only for that call; the configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
 
-For a different Memory deployment, pass both `base_url` (the HTTPS Memory API URL, including its deployment-specific path) and `api_key` to any Memory function: `user_get`, `memory_recall`, `memory_ingest`, `get_memory_items`, `get_memory_job`, `get_memory_experience`, or `get_memory`. For example, `await memory_recall(query="...", base_url="https://memory.example/memory", api_key="...")`. The explicit key is used only for that call; the configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
-
-To add a document in one call, use `await document_upload(path="report.pdf")` or `await document_upload(file_id="file_...")`. For a custom Memory `base_url`, a path also requires `file_base_url` for the same region and the same explicit `api_key`. Alternatively, store the file first and then submit its ID: `stored = await upload_file(path="report.pdf")`, then `await document_upload(file_ids=[stored["file_id"]])`; `get_document_batch(batch_id)` reads the outcome. Pass `unpack=True` to upload a zip as separate files. Both functions take `virtual_user_id`. `base_url` on `upload_file` is the file service address (default `https://api.cosens.ai`), not the Memory API URL. Acceptance is not completion: check `recall_ready` on each entry of `files`. Through the default gateway keep `wait_seconds` at 45 or less, because the gateway ends a request after 60 seconds and the response with its `batch_id` is lost. When every file is rejected, `MemoryError.details["rejected"]` gives each file's reason. See the [parameter table](docs/local-rsi.md).
+To add a document to Memory, store the file first and then submit its ID: `stored = await upload_file(path="report.pdf")`, then `await document_upload(file_ids=[stored["file_id"]])`; `get_document_batch(batch_id)` reads the outcome. Pass `unpack=True` to upload a zip as separate files. Both functions take `virtual_user_id`. `base_url` on `upload_file` is the file service address (default `https://api.cosens.ai`), not the Memory API URL. Acceptance is not completion: check `recall_ready` on each entry of `files`. Through the default gateway keep `wait_seconds` at 45 or less, because the gateway ends a request after 60 seconds and the response with its `batch_id` is lost. When every file is rejected, `MemoryError.details["rejected"]` gives each file's reason. See the [parameter table](docs/local-rsi.md).
 
 Use `rsi.task_list()` for local task cards and `rsi.task_get(task_id)` for clarification history and the final ZIP. To start a fresh Execution in the same task, call `rsi.task_restart(task_id, idempotency_key=request_id)`. Reuse the key when resending the same restart request.
 
 `rsi.task_get(task_id)` returns `recipe_version_id` and `recipe_zip_path` once the final ZIP is ready. Publish the task with `rsi.recipes_upsert(task_id=task_id)`. Pass `recipe_id=existing_id` to target an existing cloud Recipe. Use the original gateway URL when retrying a pending upload. A cloud client takes a ZIP path with `rsi.recipes_upsert(path)`.
-
-### Automatic context in wrapped model calls
-
-Install `cosens-sdk` and `openai` separately. Set the model provider's credentials, `COSENS_API_KEY`, and either `COSENS_REGION` or an explicit `region` (`CN`, `CN-dev`, `US`, `US-dev`):
-
-```python
-from openai import OpenAI
-from cosens import cosens
-client = cosens(OpenAI(), region="US")
-response = client.responses.create(model="your-model", input="Hello")
-```
-
-On Python 3.10, awaiting a cancelled task may wrap `ToolCancelled` in `asyncio.CancelledError`. Check `exc.__context__` for the original `ToolCancelled` and inspect `completed` and `unknown_call_id` before retrying.
-
-Memory deletion always returns to the host. Verify an explicit user request for the exact target before calling `client.cosens.handle_tool_call`. Never forward unreviewed deletions automatically.
-
-Learning is enabled by default. The Agent can call `cosens_execution_create` for a reusable result without asking first. A pure CoSens call can immediately send the task summary, input, output and optional feedback to RSI and incur costs. The model is instructed to respect requests not to learn and to exclude secrets. These instructions are not an enforceable data policy. Disable the learning tools with `cosens(client, learning=False)` when the application requires explicit approval. Applications can then implement a separate approval flow using the direct RSI client. Memory and Recipe retrieval remain independently configurable. A queued execution does not establish publication.
-
-Mixed CoSens and host tool batches return to the host. For a non-streaming response, pass its original ID and the native CoSens call to `await client.cosens.handle_tool_call(response.id, call)`. Responses calls are in `response.output`; Chat calls are in `response.choices[0].message.tool_calls`. The handler verifies the call against the returned response and uses the credentials and Recipe context bound to that invocation. Calls are retained in process for up to five minutes; duplicate IDs are rejected as ambiguous. Up to 512 handoffs are retained; when full, the response is still returned but is not registered, and the scope diagnostic reports that capacity is full. In-flight calls remain protected until they settle, even beyond five minutes. Within this process and registration, retries share the original result, including an error when the outcome is unknown. A new response ID is a new submission, not an idempotent retry: verify the original outcome before submitting again. This in-process association does not provide cross-process deduplication. If processing has already completed calls before the handoff, `ToolHandoff` supplies `response`, `request`, and `completed` receipts; inspect them before continuing. For streaming handoffs, fully consume the native event stream (or `ToolHandoff.response`) before passing the original response ID and reconstructed native call to the handler. Interrupted, failed, or partially consumed streams are not registered. Raw-response handoffs are not supported by this handler.
-
-When `cosens(client, region=...)` receives a new user prompt, it fetches the selected identity's Memory profile and recall and the RSI Recipe catalogue concurrently, with a shared 600 ms budget. Configure `COSENS_API_KEY` separately from the model client's API key. `virtual_user_id` selects the identity, and `memory=False` or `recipes=False` disables the corresponding requests. Retrieved data is labeled untrusted and the original request is not mutated. It travels in a synthetic tool result paired with a synthetic function call; this lowers the instruction priority of retrieved data but does not guarantee that a model will resist prompt injection. Applications must enforce their own tool and confirmation boundaries. A timeout, authentication failure, or other retrieval error is exposed in `client._cosens_scope.last_diagnostic`; successful sources are still included.
-
-Tool continuations can reuse the context retrieved for the same user prompt through matching response and tool-call IDs, in a bounded in-process association lasting at most five minutes from the original retrieval. Streamed host handoffs, including those from the OpenAI stream helpers when creating a new response, also expose IDs to this association when the stream is consumed; raw responses do not. Unknown or expired IDs produce a diagnostic and the original request continues. The association is scoped to region, API key and virtual user. Continuations do not re-fetch context, so changes or access revocation may not be detected until the next new user prompt; a 401 or 403 observed on a new retrieval clears stored context for that identity. Provider-side history referenced by `previous_response_id` cannot be retracted and may retain earlier data.
-
-For OpenAI `create(stream=True)` calls, the wrapper continues complete batches of CoSens tools and yields the native events from the final stream. Mixed or host-owned tool calls are left to the application. If a host handoff occurs after CoSens tools have already run, `ToolHandoff` carries `completed` receipts, the continuation `request`, and the remaining native events in `response`.
-
-With `AsyncOpenAI`, ownership of the remaining stream transfers to `ToolHandoff.response`, even if the original stream's `async with` block exits. Consume it to the end or explicitly close it with `await handoff.response.aclose()`; otherwise its underlying HTTP connection can remain open. For example:
-
-```python
-from cosens.tools import ToolHandoff
-
-stream = await client.responses.create(model="your-model", input="Hello", stream=True)
-try:
-    async with stream:
-        async for event in stream:
-            handle_event(event)
-except ToolHandoff as handoff:
-    # Use handoff.request and handoff.completed when deciding how to continue.
-    try:
-        async for event in handoff.response:
-            handle_event(event)
-    finally:
-        await handoff.response.aclose()
-```
-
-For the synchronous client, the handoff owns the remaining native stream. Consume `handoff.response` even after the original stream context exits, or call `handoff.response.close()` to release it early. The OpenAI `stream` helpers also perform this automatic tool continuation for new responses while retaining their native event and context-manager interface. `responses.stream(response_id=...)` retrieves an existing response through OpenAI's native path, without CoSens enhancement; the scope diagnostic records this. Raw response interfaces do not perform automatic tool continuation or capture handoff IDs; streaming response bodies remain unread until the caller reads them.
-
-If document submission fails after a path was uploaded, the original exception carries `file_id` and `submission_status="unknown"`; check the service before retrying. Cancellation is preserved. The file is not deleted automatically.
-
-If the file upload response is lost or cancellation occurs during upload, the original exception has `upload_status="unknown"` and no file ID can be supplied. Do not assume the file was not stored. The SDK does not retry or delete it.
-
-
-Configure `cosens(..., resolve_document=resolver, file_base_url="https://your-region-file-service")` to enable the Agent document tool. The resolver receives an opaque reference and returns a host-authorized local path (or `None` to deny); it may be async. Never resolve arbitrary model-provided paths. Supply the file service endpoint for the same configured region. The model must obtain the reference from the host and the user must ask to upload. Accepted processing is not necessarily searchable; check `recall_ready`.
-
-The host must verify authorization for the file upload in the current request before resolving the reference. An opaque reference alone does not prove user consent. Use a request-scoped resolver or closure when authorization depends on request context.
-
-
-Agent Memory calls use the gateway SDK endpoints: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.
-
-The wrapped client reuses its successful profile response for up to five minutes per credential, region and virtual user. Memory recall and recipe lists are retrieved for each new user input. Memory write/delete performed through this client invalidate the profile cache, including when the write result is uncertain. Changes made through another client or standalone API become visible when the cache expires.
-
-### Memory and learning reminders
-
-The wrapper counts Unicode code points in completed assistant text visible in the request. At 5,000 it sends one combined memory and learning reminder and resets the count. Only available capabilities are mentioned. A new user message after a reply and every third real tool result also prompt a check. Overlapping checks share one reminder. Follow-ups, tool results, memory writes and learning submissions do not reset the character count. Retrieved context does not count. The SDK uses the next existing model request and never starts training on a timer. Supply the conversation history for cumulative counting. Provider-only history and truncated turns cannot be counted. Saving a preference and learning a method are independent decisions.
-
-Keep a reference to the wrapped stream when stopping early. Its `completed` property retains tool receipts after close. Check these receipts before retrying a write.
-
-### When Recipe access changes
-
-A 401 or 403 while listing or reading Recipes invalidates pending learning requests based on earlier reads. Once access returns, read the active Recipe again and issue a new tool call, even if the version has not changed.

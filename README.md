@@ -2,8 +2,8 @@
 
 CoSens turns confirmed task evidence into reusable Recipes. The SDK is available in TypeScript and Python. Both provide Execution, Rubrics, and Recipe atomic functions in two modes with the same methods and results:
 
-- **Cloud** sends the evidence files you name to the CoSens RSI gateway. Use `RSIClient(region="US")` in Python or `new RSIClient({ mode: "cloud", region: "US" })` in TypeScript. Select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or set `COSENS_RSI_BASE_URL`. Use `COSENS_API_KEY` or pass `api_key` when constructing the client.
-- **Local** runs the Worker on your machine with your own tool-calling model. To publish a Recipe or download a missing baseline, select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or configure the gateway address.
+- **Cloud (default)**: `RSIClient()` sends the evidence files you name to the CoSens RSI gateway. Select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or set `COSENS_RSI_BASE_URL`. Use `COSENS_API_KEY` or pass `api_key` when constructing the client.
+- **Local**: `RSIClient(data_dir=..., config=...)` runs the Worker on your machine with your own tool-calling model. To publish a Recipe or download a missing baseline, select `region` (`CN`, `CN-dev`, `US`, or `US-dev`) or configure the gateway address.
 
 ```text
 Host Hook → SDK → (cloud service | local SQLite queue) → worker
@@ -12,18 +12,8 @@ Host Hook → SDK → (cloud service | local SQLite queue) → worker
 
 | Host | Install | Import | Guide |
 | --- | --- | --- | --- |
-| Node.js 22.12+ / TypeScript | [Build and install the tarball](typescript/README.md) | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
-| Python 3.10+ | `python3 -m pip install cosens-sdk` | `from cosens.rsi import RSIClient` | [Python quickstart](python/README.md) · [API and Hooks](python/docs/local-rsi.md) |
-
-## OpenAI client wrapper
-
-For OpenAI Python and Node clients, `cosens(client, ...)` adds context retrieval and CoSens tool handling to Responses and Chat Completions `create` calls. Install the OpenAI client separately, configure its model credentials and set `COSENS_API_KEY` for CoSens. Select `COSENS_REGION` or pass `region` explicitly: `CN`, `CN-dev`, `US`, or `US-dev`. Explicit `region` takes precedence and a missing or invalid region is an error. The wrapper does not provide business data, conversation history, or a user interface; the host supplies these.
-
-On a new user turn the SDK requests the selected user's profile and relevant memories and the Recipe catalogue, with a shared 600 ms wait budget. Retrieved text is untrusted data. Learning submits the selected task summary, input, delivery and feedback to RSI, not an automatic Memory write; inspect the execution and published version rather than equating a queued task with learning success. Data sent to CoSens and the model provider can include retrieved context and submitted evidence. Tool continuation may add model calls and costs.
-
-Learning is enabled by default. The Agent can call `cosens_execution_create` for a reusable result without asking first. A pure CoSens call can immediately send the task summary, input, output and optional feedback to RSI and incur costs. The model is instructed to respect requests not to learn and to exclude secrets. These instructions are not an enforceable data policy. To prevent learning through the wrapper, pass `learning=False` in Python or `learning: false` in TypeScript. Remove the old approval callback when migrating.
-
-See the [Python wrapper guide](python/README.md#automatic-context-in-wrapped-model-calls) and [TypeScript wrapper guide](typescript/README.md#openai-client-wrapper) for handoff, stream and authorization limits. The two-session integration tests use scripted model responses and simulated services; they do not establish that a real model selects tools, or applies a Recipe correctly.
+| Node.js 22.12+ / TypeScript | Build and install from [source](typescript/README.md#install-from-source) | `import { RSIClient } from 'cosens/rsi'` | [TypeScript](typescript/README.md) |
+| Python 3.10+ | `pip install cosens` | `from cosens.rsi import RSIClient` | [Python](python/docs/local-rsi.md) |
 
 The host confirms the deliverable and selects the task trajectory. It submits the context and file paths to `execution_create`, then uses the returned ID to read status or answer clarification questions. The worker continues after the Hook returns.
 
