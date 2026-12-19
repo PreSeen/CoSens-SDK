@@ -209,3 +209,22 @@ def test_rsi_client_forwards_access_token_in_cloud_mode(tmp_path, monkeypatch):
         RSIClient(api_key="k", access_token="oauth-token", region="US")
     with pytest.raises(ValueError, match="access_token is for mode='cloud'"):
         RSIClient(data_dir=tmp_path, access_token="oauth-token")
+
+
+def test_non_ascii_access_token_is_refused_before_any_request():
+    import asyncio
+
+    import pytest
+
+    from cosens import list_virtual_users, memory_recall
+    from cosens.rsi.cloud import CloudRSIClient
+
+    token = "SECRETtokén123"
+    for call in (
+        lambda: asyncio.run(memory_recall(query="x", access_token=token)),
+        lambda: asyncio.run(list_virtual_users(access_token=token)),
+        lambda: CloudRSIClient(access_token=token, region="US"),
+    ):
+        with pytest.raises(ValueError) as caught:
+            call()
+        assert "SECRET" not in repr(caught.value.args)

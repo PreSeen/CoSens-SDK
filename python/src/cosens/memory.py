@@ -33,7 +33,8 @@ def _bounded_integer(value, name, minimum, maximum):
 
 
 def _is_header_token(value):
-    return isinstance(value, str) and bool(value) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+    # Printable ASCII only: httpx cannot encode other header values, and its error would carry the token.
+    return isinstance(value, str) and bool(value) and value.isascii() and value.isprintable() and " " not in value
 
 
 def _bare_access_token(value):

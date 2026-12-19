@@ -41,7 +41,8 @@ export class VirtualUserError extends Error {
 /** Creates a Virtual User owned by the signed-in account; its `vuId` selects it as `virtualUserId`. */
 export async function createVirtualUser(options: VirtualUserOptions & { name: string }): Promise<VirtualUser> {
   const name = typeof options.name === 'string' ? options.name.trim() : '';
-  if (!name || name.length > NAME_MAX)
+  // Count code points, as the service and the Python client do.
+  if (!name || [...name].length > NAME_MAX)
     throw new TypeError(`name must be 1–${NAME_MAX} characters`);
   return request('POST', '/virtual-users', options, { name }).then(virtualUser);
 }

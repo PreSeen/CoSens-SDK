@@ -220,3 +220,19 @@ test('cosens/web imports no Node built-ins', () => {
   walk(join(src, 'web.ts'));
   assert.deepEqual([...external], ['zod']);
 });
+
+test('review fixes: code-point name length, web recipe_version_id, consistent messages, no internal exports', async (t) => {
+  const calls = mockFetch(t, () => Response.json(envelope(vu)));
+  await createVirtualUser({ name: '😀'.repeat(160), accessToken: 'tok' });
+  assert.equal(calls.length, 1);
+  await assert.rejects(createVirtualUser({ name: '😀'.repeat(161), accessToken: 'tok' }), /name must be/);
+  const cloud = new CloudClient({ access_token: 'tok', region: 'US' });
+  await assert.rejects(cloud.execution_create({
+    idempotency_key: 'k',
+    evidence: { context: { name: 'c.md', content: 'x' }, files: [] },
+    recipe_reference: { name: 'r.md', content: 'x', recipe_id: 'r1', recipe_version_id: 'v1' } as never,
+  }), /recipe_version_id requires local mode/);
+  assert.throws(() => nodeDocumentUpload({ file: new File(['x'], 'a.md'), fileIds: ['f'] }), /fileIds, fileId, path or file/);
+  const memory = await import('../src/memory.js');
+  for (const name of ['uploadFrom', 'documentUploadFrom', 'blobSource']) assert.ok(!(name in memory), name);
+});

@@ -23,6 +23,7 @@ from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from .._credentials import INVALID_JSON, bearer_header, redact_data, safe_response_json
 from .._user_agent import USER_AGENT
+from ..memory import _bare_access_token
 from .models import (
     TASK_INPUT_FILENAME,
     ClarificationMode,
@@ -219,9 +220,7 @@ class CloudRSIClient:
         if not headers:
             if access_token is not None:
                 # An OAuth access token is always explicit: it never falls back to the environment.
-                if not isinstance(access_token, str) or not access_token or not access_token.isascii() or not access_token.isprintable() or " " in access_token:
-                    raise ValueError("access_token must be a bare OAuth access token")
-                headers.update({"Authorization": f"Bearer {access_token}", "X-Auth-Type": "mcp_access_token"})
+                headers.update({"Authorization": f"Bearer {_bare_access_token(access_token)}", "X-Auth-Type": "mcp_access_token"})
             else:
                 headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
         elif headers.get("X-Auth-Type") == "api_key" and headers.get("Authorization", "").lower().split(" ", 1)[0] == "bearer":

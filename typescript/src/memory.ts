@@ -15,7 +15,35 @@ import {
   type UploadSource,
 } from './memory-core.js';
 
-export * from './memory-core.js';
+export {
+  MemoryError,
+  DocumentSubmissionError,
+  UploadOutcomeError,
+  memoryRecall,
+  agentMemoryRecall, memoryGet, timelineGet, recallFeedback,
+  memoryWrite,
+  memoryDelete,
+  userGet,
+  memoryIngest,
+  getMemoryItems,
+  getMemoryJob,
+  getMemoryExperience,
+  getMemory,
+  getDocumentBatch,
+} from './memory-core.js';
+export type {
+  MemoryEndpointOptions,
+  MemoryIngest,
+  MemoryRecallResult,
+  RecallFeedbackItem,
+  FileUploadOptions,
+  StoredFile,
+  UnpackedFiles,
+  EpisodeSource,
+  DocumentUploadOptions,
+  DocumentUploadResult,
+  DocumentBatch,
+} from './memory-core.js';
 
 export type FileUpload = FileUploadOptions & (
   | { /** Local file to send. */ path: string; file?: never }
@@ -57,6 +85,6 @@ export function documentUpload(options: DocumentUpload): Promise<DocumentUploadR
   const { path, file, filename, ...rest } = options;
   if (path !== undefined && file !== undefined)
     throw new TypeError('provide exactly one of fileIds, fileId, path or file');
-  if (file !== undefined) return documentUploadFrom(rest, blobSource(file, filename), 'file');
-  return documentUploadFrom(rest, path === undefined ? undefined : pathSource(path, filename), 'path');
+  const source = file !== undefined ? blobSource(file, filename) : path === undefined ? undefined : pathSource(path, filename);
+  return documentUploadFrom(rest, source, 'path or file');
 }

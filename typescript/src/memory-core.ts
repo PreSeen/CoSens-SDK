@@ -328,13 +328,13 @@ export function documentUpload(options: DocumentUpload): Promise<DocumentUploadR
   return documentUploadFrom(rest, file === undefined ? undefined : blobSource(file, filename), 'file');
 }
 
-/** documentUpload with the bytes of `source`, named `label` in errors (`file` or `path`). */
+/** documentUpload with the bytes of `source`, named `label` in errors (`file`, or `path or file`). */
 export function documentUploadFrom(
   options: DocumentUploadOptions, source: UploadSource | undefined, label: string,
 ): Promise<DocumentUploadResult> {
   const { waitSeconds, baseUrl, apiKey, accessToken } = options;
   if ([options.fileIds, options.fileId, source].filter(value => value !== undefined).length !== 1)
-    throw new TypeError(`provide exactly one of fileIds, fileId or ${label}`);
+    throw new TypeError(`provide exactly one of fileIds, fileId, ${label}`);
   if (source !== undefined) {
     selectedVirtualUser(options);
     if (apiKey !== undefined && accessToken !== undefined) throw new TypeError('give apiKey or accessToken, not both');

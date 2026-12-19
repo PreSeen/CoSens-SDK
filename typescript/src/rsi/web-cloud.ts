@@ -63,6 +63,8 @@ function evidenceBody(evidence: CloudEvidence, recipeReference?: CloudRecipeRefe
   }
   if (recipeReference !== undefined) {
     const { recipe_id } = recipeReference;
+    if (Object.hasOwn(recipeReference, 'recipe_version_id'))
+      throw new TypeError('recipe_version_id requires local mode');
     if (recipe_id !== undefined && (typeof recipe_id !== 'string' || !recipe_id))
       throw new TypeError('recipe_reference.recipe_id must be a nonempty string');
     files.push(upload(recipeReference, 'recipe_reference', { role: 'recipe', ...(recipe_id === undefined ? {} : { recipe_id }) }));
