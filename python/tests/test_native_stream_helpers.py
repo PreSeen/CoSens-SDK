@@ -197,6 +197,7 @@ def test_responses_stream_retrieve_passes_through_without_enrichment(monkeypatch
         def unexpected_service(self, **kwargs):
             raise AssertionError('retrieval must not query CoSens')
         monkeypatch.setattr(httpx.AsyncClient, '__init__', unexpected_service)
+        monkeypatch.setattr(httpx.Client, '__init__', unexpected_service)
         manager = client.responses.stream(response_id='resp-1')
         assert requests == []
         assert 'retrieve' in client._cosens_scope.last_diagnostic
