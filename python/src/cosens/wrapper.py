@@ -392,6 +392,8 @@ class Scope:
             context["catalogue_partial"] = True
         text = _CONTEXT_PREFIX + json.dumps(context, ensure_ascii=False)
         rule = _CONTEXT_RULE
+        if context.get("recipes"):
+            rule += " When a listed Recipe matches the requested task and cosens_recipe_get is available, read it before drafting. Use its field definitions with the current input, check the values, and include the complete deliverable in your final response. Respect the user's explicit instructions."
         request = dict(args[0]) if args and isinstance(args[0], dict) else dict(kwargs)
         name = "messages" if "messages" in request else "input"
         original = request.get(name)

@@ -84,12 +84,13 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     }
     if (chat) {
       // The host sees only the final answer. Don't imply that a draft was delivered.
-      const assistant = message.content && parsed.some((x: any[]) => x[1] === 'cosens_recipe_get')
+      const assistant = message.content
         ? {...message, content:null} : message;
       current = {...current, messages:[...current.messages, assistant, ...parsed.map((x: any[], i: number) => ({role:'tool', tool_call_id:x[0], content:results[i]}))]};
     } else {
       const prior = typeof current.input === 'string' ? [{role:'user',content:current.input}] : (current.input ?? []);
-      current = {...current, input:[...prior, ...output, ...parsed.map((x: any[], i: number) => ({type:'function_call_output', call_id:x[0], output:results[i]}))]};
+      const continuation = output.filter((x: any) => x.type !== 'message');
+      current = {...current, input:[...prior, ...continuation, ...parsed.map((x: any[], i: number) => ({type:'function_call_output', call_id:x[0], output:results[i]}))]};
     }
   }
   throw new Error('unreachable');

@@ -135,14 +135,15 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
         if chat:
             # The host sees only the final answer. Don't imply that a draft was delivered.
             assistant = _plain(message)
-            if assistant.get('content') and any(name == 'cosens_recipe_get' for _, name, _ in parsed):
+            if assistant.get('content'):
                 assistant = {**assistant, 'content': None}
             current = {**current, 'messages': [*current['messages'], assistant, *[{'role': 'tool', 'tool_call_id': id, 'content': result} for (id, _, _), result in zip(parsed, results)]]}
         else:
             prior = current.get('input', [])
             if isinstance(prior, str):
                 prior = [{'role': 'user', 'content': prior}]
-            current = {**current, 'input': [*prior, *[_plain(x) for x in output], *[{'type': 'function_call_output', 'call_id': id, 'output': result} for (id, _, _), result in zip(parsed, results)]]}
+            continuation = [_plain(x) for x in output if _get(x, 'type') != 'message']
+            current = {**current, 'input': [*prior, *continuation, *[{'type': 'function_call_output', 'call_id': id, 'output': result} for (id, _, _), result in zip(parsed, results)]]}
     raise AssertionError('unreachable')
 
 

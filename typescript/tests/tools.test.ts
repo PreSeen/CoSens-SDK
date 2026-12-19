@@ -213,17 +213,34 @@ test('mixed handoff rejects an ID already executed', async () => {
  });
 });
 
-test('hidden Recipe draft is not replayed as delivered', async () => {
-  const call = {id:'a', type:'function', function:{name:'cosens_recipe_get', arguments:'{}'}};
-  const draft = {role:'assistant', content:'Hidden report', tool_calls:[call]};
+test('hidden drafts are not replayed as delivered', async () => {
+  const names = ['cosens_recipe_get', 'cosens_recall_feedback'];
+  const drafts = names.map(name => ({role:'assistant', content:'Hidden report',
+    tool_calls:[{id:name, type:'function', function:{name, arguments:'{}'}}]}));
   const final = {choices:[{message:{role:'assistant',content:'Final report'},finish_reason:'stop'}]};
   const seen: any[] = [];
   const result = await drive({messages:[{role:'user',content:'Report'}]}, async req => {
     seen.push(req);
-    return seen.length === 1 ? {choices:[{message:draft,finish_reason:'tool_calls'}]} : final;
-  }, async () => ({version:1}), new Set(['cosens_recipe_get']));
+    return seen.length <= drafts.length
+      ? {choices:[{message:drafts[seen.length-1],finish_reason:'tool_calls'}]} : final;
+  }, async () => ({version:1}), new Set(names));
   assert.equal(result, final);
-  assert.deepEqual(seen[1].messages.at(-2), {...draft,content:null});
-  assert.equal(seen[1].messages.at(-1).tool_call_id, 'a');
-  assert.equal(draft.content, 'Hidden report');
+  const history = seen.at(-1).messages;
+  drafts.forEach((draft, i) => {
+    assert.deepEqual(history[2*i+1], {...draft,content:null});
+    assert.equal(history[2*i+2].tool_call_id, names[i]);
+    assert.equal(draft.content, 'Hidden report');
+  });
+});
+
+test('Responses preserves reasoning and calls without hidden draft', async () => {
+  const first = {status:'completed', output:[{type:'reasoning',id:'r'},
+    {type:'message',role:'assistant',content:'Draft'}, ...reply(['a','cosens_recall_feedback']).output]};
+  const seen: any[] = [];
+  await drive({input:'report'}, async req => {
+    seen.push(req);
+    return seen.length === 1 ? first : reply();
+  }, async () => ({}), new Set(['cosens_recall_feedback']));
+  assert.deepEqual(seen[1].input.slice(1).map((x:any) => x.type), ['reasoning','function_call','function_call_output']);
+  assert.equal(first.output.length, 3);
 });

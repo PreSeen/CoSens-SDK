@@ -300,23 +300,46 @@ async def test_mixed_handoff_rejects_id_already_executed():
 
 
 @pytest.mark.asyncio
-async def test_hidden_recipe_draft_is_not_replayed_as_delivered():
-    call = dict(id='a', type='function', function=dict(name='cosens_recipe_get', arguments='{}'))
-    draft = dict(role='assistant', content='Hidden report', tool_calls=[call])
+async def test_hidden_drafts_are_not_replayed_as_delivered():
+    names = ['cosens_recipe_get', 'cosens_recall_feedback']
+    drafts = [
+        dict(role='assistant', content='Hidden report', tool_calls=[
+            dict(id=name, type='function', function=dict(name=name, arguments='{}'))
+        ]) for name in names
+    ]
     final = NS(choices=[NS(message=dict(role='assistant', content='Final report'), finish_reason='stop')])
     seen = []
 
     async def create(req):
         seen.append(req)
-        if len(seen) == 1:
-            return NS(choices=[NS(message=draft, finish_reason='tool_calls')])
+        if len(seen) <= len(drafts):
+            return NS(choices=[NS(message=drafts[len(seen)-1], finish_reason='tool_calls')])
         return final
 
     async def dispatch(name, args):
         return {'version': 1}
 
     request = {'messages': [{'role': 'user', 'content': 'Report'}]}
-    assert await drive(request, create, dispatch, {'cosens_recipe_get'}) is final
-    assert seen[1]['messages'][-2] == dict(draft, content=None)
-    assert seen[1]['messages'][-1]['tool_call_id'] == 'a'
-    assert draft['content'] == 'Hidden report'
+    assert await drive(request, create, dispatch, set(names)) is final
+    history = seen[-1]['messages']
+    assert history[1::2] == [dict(draft, content=None) for draft in drafts]
+    assert [m['tool_call_id'] for m in history[2::2]] == names
+    assert all(draft['content'] == 'Hidden report' for draft in drafts)
+
+
+@pytest.mark.asyncio
+async def test_responses_preserves_reasoning_and_calls_without_hidden_draft():
+    first = reply(('a', 'cosens_recall_feedback'))
+    first.output[:0] = [NS(type='reasoning', id='r'), NS(type='message', role='assistant', content='Draft')]
+    seen = []
+
+    async def create(req):
+        seen.append(req)
+        return first if len(seen) == 1 else reply()
+
+    async def dispatch(name, args):
+        return {}
+
+    await drive({'input': 'report'}, create, dispatch, {'cosens_recall_feedback'})
+    assert [item['type'] for item in seen[1]['input'][1:]] == ['reasoning', 'function_call', 'function_call_output']
+    assert len(first.output) == 3

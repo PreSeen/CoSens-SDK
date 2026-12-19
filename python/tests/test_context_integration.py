@@ -21,7 +21,7 @@ def test_real_sync_openai_context_and_isolation(monkeypatch):
     async def service(request):
         requests.append(request)
         if request.url.path.endswith('/recipes'):
-            return httpx.Response(200, json=[{"recipe_id": "recipe", "status": "active"}])
+            return httpx.Response(200, json=[{"recipe_id": "recipe", "active_version_id": "v1"} if request.headers['X-Virtual-User-Id'] == 'alice' else {}])
         if request.url.path.endswith('/user/get'):
             return httpx.Response(200, json={"profile": request.headers.get('X-Virtual-User-Id')})
         return httpx.Response(200, json={"recall": "untrusted"})
@@ -43,6 +43,8 @@ def test_real_sync_openai_context_and_isolation(monkeypatch):
     assert models[0]['input'][-2]['call_id'] != models[1]['input'][-2]['call_id']
     assert models[0]['input'][0] == messages[-1]
     assert 'untrusted data' in models[0]['instructions']
+    assert 'read it before drafting' in models[0]['instructions']
+    assert 'read it before drafting' not in models[1]['instructions']
     native.close()
 
 

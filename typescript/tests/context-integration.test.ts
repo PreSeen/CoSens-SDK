@@ -31,6 +31,7 @@ test('real OpenAI client retrieves isolated sources and preserves promise method
     const [first, second] = await Promise.all([firstPromise.withResponse(), b.responses.create({model:'m',input:'hi'})]);
     assert.equal(first.request_id, 'req'); assert.equal(second.id, 'resp-2');
     const text = JSON.stringify(requests[0]);
+    assert.match(requests[0].instructions, /read it before drafting/);
     assert.match(text, /untrusted data/); assert.match(text, /alice/); assert.doesNotMatch(text, /hidden|inactive|bob/);
     assert.ok(calls.some(c => c.url.startsWith('https://rsi.cosens.ai/')));
     assert.ok(calls.some(c => c.url.startsWith('https://friday-rsi-cn.stardust-ai.com/')));
