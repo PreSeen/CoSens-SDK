@@ -4,7 +4,7 @@ from importlib.metadata import version as _package_version
 
 def _user_agent():
     try:
-        release = _package_version("cosens-sdk")
+        release = _package_version("cosens")
     except PackageNotFoundError:
         release = "source"
     return f"cosens-sdk-python/{release}"

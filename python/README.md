@@ -1,6 +1,6 @@
 # CoSens Python RSI SDK
 
-Install with `pip install --upgrade cosens`.
+Install with `python -m pip install --upgrade cosens`. If you previously installed `cosens-sdk`, first run `python -m pip uninstall cosens-sdk`. Both packages use the same `cosens` import path.
 
 Cloud mode uses `COSENS_API_KEY` by default. Pass `region="CN"` for `https://friday-rsi-cn.stardust-ai.com/api/rsi`, `region="US"` for `https://rsi.cosens.ai/api/rsi`, `region="CN-dev"` for `https://friday-memeory-dev.rosettalab.top/api/rsi`, or `region="US-dev"` for `https://rsi-dev.cosens.ai/api/rsi`. When you omit `region`, set `COSENS_RSI_BASE_URL` to the gateway address or to its RSI mount. An address that ends in `/api/rsi` is used as is; the SDK appends `/api/rsi` to any other address, including one that ends in `/api`, `/api/v1`, or `/v1`. Routes such as `/executions` are relative to the mount.
 

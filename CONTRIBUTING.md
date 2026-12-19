@@ -43,7 +43,7 @@ PyPI trusts this repository through Trusted Publishing, with the `pypi` environm
 
 1. In a pull request, set `version` in `python/pyproject.toml` and add a `## Python X.Y.Z` section to the changelog. Merge it.
 2. Tag the merge commit and push the tag: `git tag python-vX.Y.Z <commit> && git push origin python-vX.Y.Z`.
-3. Check the `Release` run and https://pypi.org/project/cosens-sdk/.
+3. Check the `Release` run and https://pypi.org/project/cosens/.
 
 ### TypeScript (npm)
 
