@@ -38,3 +38,7 @@ Optional public web search is available during Recipe generation in both SDKs. S
 Use separate data directories for the two runtimes. Each owns its local SQLite queue, files and checkpoints.
 
 Run the checks from each package directory with `npm ci && npm run check` or `python -m pip install '.[test]' && python -m pytest`.
+
+## Developer community
+
+Join the [CoSens Developer Community](https://discord.gg/yMZzk3e57) to ask SDK questions, share integrations, and discuss feedback. This invitation link is valid for 30 days. For reproducible bugs, use [GitHub Issues](https://github.com/PreSeen/CoSens-SDK/issues).
