@@ -370,6 +370,33 @@ test('cloud timeout is in seconds and must be positive', async (t) => {
   }
 });
 
+test('cloud requests refuse redirects without redirect: error, which Cloudflare Workers reject', async (t) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(302, { Location: 'https://example.com/elsewhere' }).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  setTestEnv(t, 'COSENS_RSI_BASE_URL', `http://127.0.0.1:${port}`);
+  const realFetch = globalThis.fetch;
+  const modes: unknown[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    modes.push(init?.redirect);
+    if (init?.redirect === 'error') throw new TypeError("Invalid redirect value, must be one of 'follow' or 'manual'");
+    return realFetch(input, init);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const client = new RSIClient({ mode: 'cloud', api_key: 'k' });
+  await assert.rejects(client.execution_get('moved'), (error: unknown) => {
+    assert.ok(error instanceof RSIError);
+    assert.equal(error.code, 'redirect_not_followed');
+    assert.equal(error.status, 302);
+    return true;
+  });
+  assert.deepEqual(modes, ['manual']);
+});
+
 test('cloud recipes_upsert uploads ZIP bytes from a local path and file URI', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rsi-cloud-zip-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

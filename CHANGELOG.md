@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## TypeScript 0.11.2
+
+- The cloud `CloudClient` works in Cloudflare Workers. Every RSI call used to fail there with `service_unavailable`, because Workers refuse the fetch option `redirect: 'error'`. A redirect answer is still refused, now with the code `redirect_not_followed`.
+
 ## Python 0.11.15
 
 - Python gives a file service reply without a `file_id` the code `invalid_response`.

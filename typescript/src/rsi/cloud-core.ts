@@ -204,7 +204,8 @@ export class CloudClientBase {
         method,
         headers,
         body: multipart ?? payload,
-        redirect: 'error',
+        // Cloudflare Workers refuse redirect: 'error'; a redirect answer is refused below instead.
+        redirect: 'manual',
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(this.#timeoutMs)]) : AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {
@@ -217,6 +218,11 @@ export class CloudClientBase {
       );
     }
     if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+    // A browser reports a manual redirect as an opaque response with status 0.
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new RSIError('redirect_not_followed', 'CoSens RSI redirects are not followed', response.status || undefined);
+    }
     if (response.ok && binary) {
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
