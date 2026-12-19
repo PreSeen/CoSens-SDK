@@ -9,9 +9,10 @@ from cosens.tools import dispatch
 
 def test_missing_recipe_is_reported_to_agent(monkeypatch):
     status = 404
+    payload = {"error": {"code": "not_found"}}
 
     async def get(self, url, **kwargs):
-        return httpx.Response(status, request=httpx.Request("GET", url))
+        return httpx.Response(status, json=payload, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     scope = SimpleNamespace(region="US", recipes=True, virtual_user_id=None,
@@ -22,6 +23,9 @@ def test_missing_recipe_is_reported_to_agent(monkeypatch):
 
     assert read()["error"] == "recipe_not_found"
     assert scope._pending_recipe is None
+    payload = {"detail": "Not Found"}
+    with pytest.raises(httpx.HTTPStatusError):
+        read()
     status = 500
     with pytest.raises(httpx.HTTPStatusError):
         read()
