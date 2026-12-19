@@ -292,12 +292,12 @@ def test_a_batch_is_read_by_its_id_and_invalid_fields_are_kept(monkeypatch):
     def mock(request):
         seen.append((request.method, request.url.raw_path.decode()))
         if request.method == "GET":
-            return httpx.Response(200, json={"ok": True, "batch_id": "batch/1", "status": "processing", "files": []})
+            return httpx.Response(200, json={"ok": True, "batch_id": "batch/1", "status": "running", "files": []})
         return httpx.Response(422, json={"detail": [{"loc": ["body", "file_ids"], "msg": "repeated fixture-key"}]})
 
     monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
-    assert asyncio.run(get_document_batch("batch/1"))["status"] == "processing"
+    assert asyncio.run(get_document_batch("batch/1"))["status"] == "running"
     assert seen == [("GET", "/api/memory/document/batches/batch%2F1")]
     with pytest.raises(MemoryError) as exc:
         asyncio.run(document_upload(file_ids=["file_1", "file_1"]))

@@ -261,3 +261,12 @@ def test_memory_and_cloud_failures_carry_a_code(monkeypatch):
     with cloud(lambda request: httpx.Response(200, json={"recipes": []})) as client, pytest.raises(RSIError) as exc:
         client.recipe_list()
     assert exc.value.code == "invalid_response"
+
+
+def test_file_service_reply_without_file_id_is_invalid_response(monkeypatch, tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("x")
+    _mock_async_client(monkeypatch, lambda request: httpx.Response(200, json={"data": {}}))
+    with pytest.raises(MemoryError) as exc:
+        asyncio.run(upload_file(path=str(path), access_token="oauth-token"))
+    assert exc.value.code == "invalid_response"

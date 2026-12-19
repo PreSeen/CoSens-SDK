@@ -291,7 +291,7 @@ export async function uploadFrom(source: UploadSource, options: FileUploadOption
       { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
     );
     if (!payload?.data || typeof payload.data !== 'object' || (!unpack && (typeof payload.data.file_id !== 'string' || !payload.data.file_id)))
-      throw new MemoryError('CoSens file service returned an unexpected response');
+      throw new MemoryError('CoSens file service returned an unexpected response', undefined, 'invalid_response');
   } catch (error) {
     if (error instanceof MemoryError || (error instanceof Error && error.name === 'AbortError')) {
       if (Object.isExtensible(error)) {
