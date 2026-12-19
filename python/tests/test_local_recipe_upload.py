@@ -319,7 +319,7 @@ def test_upload_recovers_ambiguous_failure_with_staged_idempotency_key(
         return httpx.Response(200, json=V1)
 
     calls = _transport(monkeypatch, receive)
-    with pytest.raises(RSIError, match="could not be reached"):
+    with pytest.raises(RSIError, match="timed out"):
         _upload(client, recipe_id, version_id, package)
     assert client.recipe_get(recipe_id)["id"] == recipe_id
     with client._queue.store.transaction() as conn:
@@ -774,7 +774,7 @@ def test_local_upload_retries_task_with_original_frozen_zip_after_timeout(tmp_pa
     cn = "https://friday-rsi-cn.stardust-ai.com"
     calls = _transport(monkeypatch, receive)
     monkeypatch.setenv("COSENS_RSI_BASE_URL", "https://different.example/api/")
-    with pytest.raises(RSIError, match="could not be reached"):
+    with pytest.raises(RSIError, match="timed out"):
         _publishing_client(tmp_path, rsi_base_url=cn).recipes_upsert(task_id, idempotency_key="retry-task")
     for other in (None, cn + "/api/v1", cn + "/v1"):
         with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
@@ -886,7 +886,7 @@ def test_upload_reuses_an_existing_target_for_only_the_requested_task(tmp_path, 
         publishing.recipes_upsert(task_id, recipe_id=V1["recipe_id"])
     with store.transaction() as conn:
         store.save(conn, target)
-    with pytest.raises(RSIError, match="could not be reached"):
+    with pytest.raises(RSIError, match="timed out"):
         publishing.recipes_upsert(task_id, recipe_id=V1["recipe_id"])
     with store.transaction() as conn:
         # A journal made by the previous SDK must still be resumable after upgrading.
@@ -970,7 +970,7 @@ def test_existing_upload_target_cannot_be_rekeyed_while_reserved(tmp_path, monke
     if not target_pending_first:
         attempts.reverse()
     (first, first_target), (second, second_target) = attempts
-    with pytest.raises(RSIError, match="could not be reached"):
+    with pytest.raises(RSIError, match="timed out"):
         publishing.recipes_upsert(first, recipe_id=first_target)
     with pytest.raises(Conflict, match="reserved by another local Recipe upload"):
         publishing.recipes_upsert(second, recipe_id=second_target)
@@ -992,7 +992,7 @@ def test_explicit_target_reservation_cannot_be_changed_or_claimed_until_retry(tm
         return httpx.Response(200, json=V1)
 
     calls = _transport(monkeypatch, receive)
-    with pytest.raises(RSIError, match="could not be reached"):
+    with pytest.raises(RSIError, match="timed out"):
         publishing.recipes_upsert(task_id, recipe_id=target)
     with pytest.raises(Conflict, match="different cloud Recipe target"):
         publishing.recipes_upsert(task_id, recipe_id="recipe_other")
@@ -1047,7 +1047,7 @@ def test_retry_cannot_switch_between_independent_custom_mounts(tmp_path, monkeyp
 
     calls = _transport(monkeypatch, receive, paths=tuple(publications))
     base = "https://rsi.example/nested"
-    with pytest.raises(RSIError, match="could not be reached"):
+    with pytest.raises(RSIError, match="timed out"):
         _publishing_client(tmp_path, rsi_base_url=base + "/api/rsi").recipes_upsert(task_id, idempotency_key="key")
     with pytest.raises(Conflict, match="same version, ZIP and idempotency key and destination"):
         _publishing_client(tmp_path, rsi_base_url=base + "/api/v1").recipes_upsert(task_id, idempotency_key="key")

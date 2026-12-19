@@ -1,10 +1,16 @@
 export * from './rsi/index.js';
 export {
   MemoryError,
+  DocumentSubmissionError,
+  UploadOutcomeError,
   memoryRecall,
   memoryExperienceSearch,
   memoryExperienceUpsert,
   memoryExperienceBatch,
+  agentMemoryRecall, memoryGet, timelineGet, recallFeedback,
+  memoryWrite,
+  memoryDelete,
+  userGet,
   memoryIngest,
   getMemoryItems,
   getMemoryJob,
@@ -22,6 +28,7 @@ export type {
   RuleAttribution,
   MemoryRecallResult,
   RecalledExperiencePattern,
+  RecallFeedbackItem,
   FileUpload,
   StoredFile,
   UnpackedFiles,
@@ -29,4 +36,13 @@ export type {
   DocumentUpload,
   DocumentUploadResult,
   DocumentBatch,
+  MemoryEndpointOptions,
 } from './memory.js';
+export { createVirtualUser, listVirtualUsers, getVirtualUser, VirtualUserError } from './virtual-users.js';
+export type { VirtualUser, VirtualUserOptions } from './virtual-users.js';
+
+export { cosens, COSENS_SCOPE } from "./wrapper.js";
+export type { CoSensOptions, Scope, WrappedClient, CoSensStreamError, CoSensStreamRunner } from "./wrapper.js";
+
+export { ToolBatchError, ToolCancelled, ToolHandoff } from './tools.js';
+export type { ToolReceipt } from './tools.js';

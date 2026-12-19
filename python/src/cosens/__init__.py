@@ -13,7 +13,17 @@ from .memory import (
     memory_experience_upsert,
     memory_ingest,
     memory_recall,
+    agent_memory_recall, memory_get, timeline_get, recall_feedback,
+    memory_write,
+    memory_delete,
     upload_file,
+    user_get,
+)
+from .virtual_users import (
+    VirtualUserError,
+    create_virtual_user,
+    get_virtual_user,
+    list_virtual_users,
 )
 
 __all__ = [
@@ -29,5 +39,18 @@ __all__ = [
     "memory_experience_upsert",
     "memory_ingest",
     "memory_recall",
+    "agent_memory_recall", "memory_get", "timeline_get", "recall_feedback",
+    "memory_write",
+    "memory_delete",
     "upload_file",
+    "user_get",
+    "VirtualUserError",
+    "create_virtual_user",
+    "get_virtual_user",
+    "list_virtual_users",
 ]
+
+from .tools import ToolBatchError, ToolCancelled, ToolHandoff
+from .wrapper import cosens
+
+__all__.extend(["cosens", "ToolBatchError", "ToolCancelled", "ToolHandoff"])

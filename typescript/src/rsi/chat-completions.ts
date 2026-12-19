@@ -1,24 +1,8 @@
-import { createRequire } from 'node:module';
+import { USER_AGENT } from '../user-agent.js';
 import { z } from 'zod';
 import { ModelStatusError, readModelError } from './model-error.js';
 import { fail, RSIError, type LocalConfig } from './models.js';
 import { parseResponses, responsesRequest, usesResponses } from './responses.js';
-
-function userAgent(): string {
-  try {
-    const pkg = createRequire(import.meta.url)('../../package.json') as {
-      name?: string;
-      version?: string;
-    };
-    if (pkg.name === 'cosens' && pkg.version)
-      return `cosens-typescript/${pkg.version}`;
-  } catch {
-    // Bundled without package.json.
-  }
-  return 'cosens-typescript/source';
-}
-
-export const USER_AGENT = userAgent();
 
 const toolCallSchema = z.object({
   id: z.string().min(1),

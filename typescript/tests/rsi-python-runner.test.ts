@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { RSIClient } from 'cosens/rsi';
+import { RSIClient } from 'cosens-sdk/rsi';
 import { RSIClient as QueueClient } from '../src/rsi/client.js';
 import { LocalConfigSchema, parseStoredLocalConfig, parseStoredRubrics, RubricsSchema } from '../src/rsi/models.js';
 import { runHostScript } from '../src/rsi/test-host.js';

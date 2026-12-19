@@ -1,11 +1,13 @@
 """Atomic asynchronous operations for the CoSens Memory service."""
 
 import asyncio
-import os
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, unquote
 
 import httpx
+
+from ._credentials import INVALID_JSON, bearer_header, redact_data, safe_response_json
+from ._user_agent import USER_AGENT
 
 _SERVICE_URL = "https://rsi.cosens.ai/api/memory"
 _FILE_SERVICE_URL = "https://api.cosens.ai"
@@ -30,13 +32,24 @@ def _bounded_integer(value, name, minimum, maximum):
     return value
 
 
+def _is_header_token(value):
+    # Printable ASCII only: httpx cannot encode other header values, and its error would carry the token.
+    return isinstance(value, str) and bool(value) and value.isascii() and value.isprintable() and " " not in value
+
+
+def _bare_access_token(value):
+    if not _is_header_token(value):
+        raise ValueError("access_token must be a bare OAuth access token")
+    return value
+
+
 def _path_part(value):
     if not isinstance(value, str) or not value or value in {".", ".."}:
         raise ValueError("resource ID must be a nonempty safe path segment")
     return quote(value, safe="")
 
 
-async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_url=None, api_key=None):
+async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     return await _request(
         "POST",
         "/recall",
@@ -44,22 +57,22 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
             "query": query,
             "token_budget": _bounded_integer(token_budget, "token_budget", 1, 8000),
         },
-        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
     )
 
 
 async def memory_experience_search(
-    *, query, limit=10, virtual_user_id=None, base_url=None, api_key=None,
+    *, query, limit=10, virtual_user_id=None, base_url=None, api_key=None, access_token=None,
 ):
     """Retrieve experiences with their learned patterns when available."""
     body = {"query": query, "limit": _bounded_integer(limit, "limit", 1, 50)}
     return await _request("POST", "/experiences/search", body, virtual_user_id=virtual_user_id,
-                          base_url=base_url, api_key=api_key)
+                          base_url=base_url, api_key=api_key, access_token=access_token)
 
 
 async def memory_experience_upsert(
     *, experience_id, situation, action, result=None, pattern=None,
-    virtual_user_id=None, base_url=None, api_key=None,
+    virtual_user_id=None, base_url=None, api_key=None, access_token=None,
 ):
     """Save an experience or record an idempotent, revision-checked experience pattern."""
     body = {"experience_id": experience_id, "situation": situation, "action": action}
@@ -68,19 +81,66 @@ async def memory_experience_upsert(
     if pattern is not None:
         body["pattern"] = pattern
     return await _request("POST", "/experiences/upsert", body, virtual_user_id=virtual_user_id,
-                          base_url=base_url, api_key=api_key)
+                          base_url=base_url, api_key=api_key, access_token=access_token)
 
 
 async def memory_experience_batch(
-    *, items, validate_only=False, virtual_user_id=None, base_url=None, api_key=None,
+    *, items, validate_only=False, virtual_user_id=None, base_url=None, api_key=None, access_token=None,
 ):
     """Validate or atomically apply the pattern events of one learning attempt."""
     if not isinstance(items, list) or not 1 <= len(items) <= 6 or type(validate_only) is not bool:
         raise ValueError("Expected 1–6 items and a boolean validate_only")
     return await _request(
         "POST", "/experiences/batch", {"items": items, "validate_only": validate_only},
-        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
+        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
     )
+
+
+async def agent_memory_recall(*, query, thread_id=None, valid_at=None, sort_by=None, start_time=None, end_time=None, limit=None, detailed=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}
+    return await _request("POST", "/sdk/memory_recall", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def memory_get(*, uuid, object_type=None, hops=None, limit=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}
+    return await _request("POST", "/sdk/memory_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def timeline_get(*, thread_id, start_time=None, end_time=None, limit=None, order=None, include_summary=None, include_episodes=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}
+    return await _request("POST", "/sdk/timeline_get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def recall_feedback(*, items, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    return await _request("POST", "/sdk/recall_feedback", {"items": items}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
+
+async def memory_write(*, data, created_at=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    if not isinstance(data, str) or not data.strip() or len(data.encode("utf-8")) > 30000:
+        raise ValueError("data must be nonempty and at most 30000 UTF-8 bytes")
+    body = {"data": data}
+    if created_at is not None:
+        body["created_at"] = created_at
+    return await _request("POST", "/write", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def memory_delete(*, uuid, target_type, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    if not isinstance(uuid, str) or not uuid.strip():
+        raise ValueError("uuid must be a nonempty string")
+    if target_type not in ("episode", "entity", "edge", "document"):
+        raise ValueError("invalid target_type")
+    return await _request("POST", "/delete", {"uuid": uuid, "target_type": target_type}, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def user_get(*, query=None, include_private=False, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    """Read the selected user's profile; private memories are excluded by default."""
+    if not isinstance(include_private, bool):
+        raise ValueError("include_private must be a boolean")
+    if query is not None and (not isinstance(query, str) or not query.strip()):
+        raise ValueError("query must be a nonempty string")
+    body = {"include_private": include_private}
+    if query is not None:
+        body["query"] = query
+    return await _request("POST", "/user/get", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
 async def memory_ingest(
@@ -94,6 +154,7 @@ async def memory_ingest(
     virtual_user_id=None,
     base_url=None,
     api_key=None,
+    access_token=None,
 ):
     if (
         not isinstance(request_key, str)
@@ -118,10 +179,10 @@ async def memory_ingest(
         body["expected_revision"] = _bounded_integer(
             expected_revision, "expected_revision", 0, 2**53 - 1
         )
-    return await _request("POST", "/ingest", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("POST", "/ingest", body, virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virtual_user_id=None, base_url=None, api_key=None):
+async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     """Store a local file in the CoSens file service, the first step of a document upload.
 
     Returns the stored file, including its ``file_id``. With ``unpack=True`` the file
@@ -140,23 +201,33 @@ async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virt
             raise ValueError("filename must be a nonempty string")
         name = form["filename"] = filename
     with source.open("rb") as content:
-        payload = await _request(
-            "POST",
-            "/v1/files",
-            form=form,
-            files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
-            default_url=_FILE_SERVICE_URL,
-            timeout=300.0,
-            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
-        )
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-        raise MemoryError("CoSens file service returned an unexpected response")
+        try:
+            payload = await _request(
+                "POST",
+                "/v1/files",
+                form=form,
+                files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
+                default_url=_FILE_SERVICE_URL,
+                timeout=300.0,
+                virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
+            )
+            if (not isinstance(payload, dict) or not isinstance(payload.get("data"), dict)
+                    or (not unpack and (not isinstance(payload["data"].get("file_id"), str) or not payload["data"]["file_id"]))):
+                raise MemoryError("CoSens file service returned an unexpected response", code="invalid_response")
+        except (MemoryError, OSError, asyncio.CancelledError) as error:
+            # The server may have stored the bytes even if its response was lost.
+            rejected = isinstance(error, MemoryError) and error.status in (400, 401, 403, 404, 405, 413, 415, 422)
+            error.upload_status = "rejected" if rejected else "unknown"
+            raise
     return payload["data"]
 
 
 async def document_upload(
     *,
-    file_ids,
+    file_ids=None,
+    file_id=None,
+    path=None,
+    file_base_url=None,
     thread_id=None,
     source=None,
     scope=None,
@@ -169,6 +240,7 @@ async def document_upload(
     virtual_user_id=None,
     base_url=None,
     api_key=None,
+    access_token=None,
 ):
     """Ingest files stored with :func:`upload_file` as memory documents.
 
@@ -187,14 +259,41 @@ async def document_upload(
     with its ``error`` (``code``, ``message``, ``retryable``). When the request itself
     is invalid, ``MemoryError.details["errors"]`` lists the refused fields.
     """
+    if sum(value is not None for value in (file_ids, file_id, path)) != 1:
+        raise ValueError("provide exactly one of file_ids, file_id or path")
+    if file_id is not None:
+        file_ids = [file_id]
+    if path is not None:
+        if access_token is not None:
+            if api_key is not None:
+                raise ValueError("give api_key or access_token, not both")
+            _bare_access_token(access_token)
+        elif (base_url is None) != (api_key is None):
+            raise ValueError("base_url and api_key must be supplied together")
+        if base_url is not None:
+            _service_url(base_url)
+        if virtual_user_id is not None and (not isinstance(virtual_user_id, str) or not virtual_user_id or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in virtual_user_id)):
+            raise ValueError("virtual_user_id must be a nonempty header value")
+        if base_url is not None and file_base_url is None:
+            raise ValueError("file_base_url is required with a custom Memory base_url")
+        if file_base_url is not None and api_key is None and access_token is None:
+            raise ValueError("api_key or access_token is required with file_base_url")
+    elif file_base_url is not None:
+        raise ValueError("file_base_url requires path")
+    if wait_seconds is not None:
+        _bounded_integer(wait_seconds, "wait_seconds", 0, 3600)
+    if path is not None:
+        stored = await upload_file(
+            path=path, virtual_user_id=virtual_user_id, base_url=file_base_url,
+            api_key=api_key if file_base_url is not None else None, access_token=access_token,
+        )
+        file_ids = [stored.get("file_id")]
     if (
         not isinstance(file_ids, (list, tuple))
         or not file_ids
         or not all(isinstance(item, str) and item for item in file_ids)
     ):
         raise ValueError("file_ids must be a nonempty list of file IDs")
-    if wait_seconds is not None:
-        _bounded_integer(wait_seconds, "wait_seconds", 0, 3600)
     optional = {
         "thread_id": thread_id,
         "source": source,
@@ -207,40 +306,48 @@ async def document_upload(
         "wait_seconds": wait_seconds,
     }
     body = {"file_ids": list(file_ids), **{key: value for key, value in optional.items() if value is not None}}
-    return await _request(
-        "POST",
-        "/document/upload",
-        body,
-        timeout=120.0 + (wait_seconds or 0),
-        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key,
-    )
+    try:
+        return await _request(
+            "POST",
+            "/document/upload",
+            body,
+            timeout=120.0 + (wait_seconds or 0),
+            virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
+        )
+    except (Exception, asyncio.CancelledError) as error:
+        if path is not None:
+            # Preserve both the original exception (including cancellation) and the
+            # uploaded file so callers can investigate before attempting a retry.
+            error.file_id = file_ids[0]
+            error.submission_status = "unknown"
+        raise
 
 
-async def get_document_batch(batch_id, *, virtual_user_id=None, base_url=None, api_key=None):
+async def get_document_batch(batch_id, *, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     """Read the processing status of an upload batch and of each of its files."""
-    return await _request("GET", f"/document/batches/{_path_part(batch_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("GET", f"/document/batches/{_path_part(batch_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory_items(*, limit=200, virtual_user_id=None, base_url=None, api_key=None):
+async def get_memory_items(*, limit=200, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     limit = _bounded_integer(limit, "limit", 1, 500)
-    return await _request("GET", f"/items?limit={limit}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+    return await _request("GET", f"/items?limit={limit}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory_job(job_id, *, virtual_user_id=None, base_url=None, api_key=None):
-    return await _request("GET", f"/jobs/{_path_part(job_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key)
+async def get_memory_job(job_id, *, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
+    return await _request("GET", f"/jobs/{_path_part(job_id)}", virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory_experience(experience_id, *, revision=None, virtual_user_id=None, base_url=None, api_key=None):
+async def get_memory_experience(experience_id, *, revision=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     if virtual_user_id is not None:
         raise ValueError("Virtual User selection is not supported for experience details")
     suffix = "?" + urlencode({"revision": revision}) if revision is not None else ""
-    return await _request("GET", f"/experiences/{_path_part(experience_id)}{suffix}", base_url=base_url, api_key=api_key)
+    return await _request("GET", f"/experiences/{_path_part(experience_id)}{suffix}", base_url=base_url, api_key=api_key, access_token=access_token)
 
 
-async def get_memory(*, virtual_user_id=None, base_url=None, api_key=None):
+async def get_memory(*, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     if virtual_user_id is not None:
         raise ValueError("Virtual User selection is not supported for memory overview")
-    return await _request("GET", "", base_url=base_url, api_key=api_key)
+    return await _request("GET", "", base_url=base_url, api_key=api_key, access_token=access_token)
 
 
 async def _read_off_loop(stream):
@@ -248,6 +355,14 @@ async def _read_off_loop(stream):
     chunks = iter(stream)
     while (chunk := await asyncio.to_thread(next, chunks, None)) is not None:
         yield chunk
+
+
+# Plain HTTP is accepted only for a service on this machine.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _transport_code(error):
+    return "timeout" if isinstance(error, httpx.TimeoutException) else "network_error"
 
 
 def _service_url(base_url):
@@ -258,8 +373,9 @@ def _service_url(base_url):
         parts.port  # Validate the port without retaining it.
     except ValueError:
         raise ValueError("base_url must be an absolute HTTPS URL") from None
-    if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None or "?" in base_url or "#" in base_url:
-        raise ValueError("base_url must be an absolute HTTPS URL without credentials, query or fragment")
+    secure = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS)
+    if not secure or not parts.hostname or parts.username is not None or parts.password is not None or "?" in base_url or "#" in base_url:
+        raise ValueError("base_url must be an absolute HTTPS URL without credentials, query or fragment (plain HTTP only for localhost)")
     for segment in parts.path.split("/"):
         decoded = segment
         for _ in range(5):
@@ -274,32 +390,38 @@ def _service_url(base_url):
 
 async def _request(
     method, path, body=None, *, form=None, files=None, default_url=_SERVICE_URL, timeout=30.0,
-    virtual_user_id=None, base_url=None, api_key=None,
+    virtual_user_id=None, base_url=None, api_key=None, access_token=None,
 ):
     if virtual_user_id is not None and (not isinstance(virtual_user_id, str) or not virtual_user_id or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in virtual_user_id)):
         raise ValueError("virtual_user_id must be a nonempty header value")
-    if (base_url is None) != (api_key is None):
-        raise ValueError("base_url and api_key must be supplied together")
+    if access_token is not None:
+        # An OAuth access token is always explicit: it never falls back to the environment.
+        if api_key is not None:
+            raise ValueError("give api_key or access_token, not both")
+        authorization = f"Bearer {_bare_access_token(access_token)}"
+        auth_type = "mcp_access_token"
+    else:
+        if (base_url is None) != (api_key is None):
+            raise ValueError("base_url and api_key must be supplied together")
+        authorization = bearer_header(api_key)
+        auth_type = "api_key"
     service_url = default_url if base_url is None else _service_url(base_url)
-    api_key = os.getenv("COSENS_API_KEY") if api_key is None else api_key
-    if not isinstance(api_key, str) or not api_key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in api_key):
-        raise ValueError("Set COSENS_API_KEY to the bare CoSens API key")
+    headers = httpx.Headers({
+        "User-Agent": USER_AGENT,
+        "X-Auth-Type": auth_type,
+        "Authorization": authorization,
+    })
+    if virtual_user_id is not None:
+        headers["X-Virtual-User-Id"] = virtual_user_id
+    if base_url is not None:
+        headers["X-CoSens-Auth-Type"] = auth_type
 
     def redact(value):
-        return str(value).replace(api_key, "[REDACTED]")
-
-    def redact_data(value):
-        if isinstance(value, str):
-            return redact(value)
-        if isinstance(value, list):
-            return [redact_data(item) for item in value]
-        if isinstance(value, dict):
-            return {redact(key): redact_data(item) for key, item in value.items()}
-        return value
+        return redact_data(value, headers["Authorization"])
 
     try:
         async with httpx.AsyncClient(
-            headers={"X-Auth-Type": "api_key", "Authorization": f"Bearer {api_key}", **({"X-Virtual-User-Id": virtual_user_id} if virtual_user_id is not None else {}), **({"X-CoSens-Auth-Type": "api_key"} if base_url is not None else {})},
+            headers=headers,
             follow_redirects=False,
             timeout=timeout,
         ) as client:
@@ -310,8 +432,13 @@ async def _request(
                     content=_read_off_loop(request.stream), extensions=request.extensions,
                 )
             response = await client.send(request)
-    except httpx.HTTPError:
-        raise MemoryError("CoSens Memory request failed") from None
+    except httpx.HTTPError as error:
+        # Keep only the code: raising here would chain the request into __context__.
+        failure = _transport_code(error)
+        response = None
+    if response is None:
+        message = "CoSens Memory request timed out" if failure == "timeout" else "CoSens Memory request failed"
+        raise MemoryError(message, code=failure)
 
     status = response.status_code
     header = response.headers.get("x-request-id")
@@ -322,20 +449,20 @@ async def _request(
             status=status,
             request_id=request_id,
         )
-    try:
-        payload = response.json()
-    except ValueError:
+    payload = safe_response_json(response)
+    if payload is INVALID_JSON:
         message = (
             "CoSens Memory returned invalid JSON"
             if response.is_success
             else response.reason_phrase
         )
         raise MemoryError(
-            redact(message), status=status, request_id=request_id
+            redact(message), status=status, request_id=request_id,
+            code="invalid_response" if response.is_success else None,
         ) from None
 
     if not response.is_success:
-        payload = payload if isinstance(payload, dict) else {}
+        payload = redact(payload) if isinstance(payload, dict) else {}
         error = payload.get("error")
         error = error if isinstance(error, dict) else {}
         detail = payload.get("detail")
@@ -345,17 +472,17 @@ async def _request(
             or structured.get("message")
             or detail
             or payload.get("message")
-            or response.reason_phrase
+            or redact(response.reason_phrase)
         )
         code = error.get("code", structured.get("code", payload.get("error_code")))
         details = error.get("details", structured.get("details"))
         if details is None and isinstance(detail, list):
             details = {"errors": detail}
         raise MemoryError(
-            redact(message),
+            str(message),
             status=status,
-            code=redact(code) if code is not None else None,
+            code=str(code) if code is not None else None,
             request_id=request_id,
-            details=redact_data(details),
+            details=details,
         )
     return payload

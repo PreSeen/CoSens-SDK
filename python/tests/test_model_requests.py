@@ -195,3 +195,56 @@ def test_null_spelled_as_text_is_decoded_and_remaining_errors_are_reported():
         json.dumps({"hypothesis": "None", "criteria": json.dumps([{"id": "c"}])}),
     )
     assert "criteria.0.required" in problem and "valid list" not in problem
+
+
+def test_analysis_preserves_joined_tool_parameters():
+    from cosens.rsi.models import NamedAnalysis
+
+    rubrics = {"criteria": [{"id": "one", "description": "Two lines", "source": "task"}]}
+    base = {"recipe_name": "Report", "sufficient_information": True}
+    joined = '[]\n<parameter name="rubrics">' + json.dumps(rubrics)
+    parsed, error = parse_structured(NamedAnalysis, json.dumps(dict(base, questions=joined)))
+    assert error is None
+    assert parsed.rubrics.criteria[0].description == "Two lines"
+
+    presentation = {"language": "en", "missing_task": "Missing task", "no_output": "No output"}
+    value = json.dumps(rubrics) + '\n<parameter name="task_presentation">' + json.dumps(presentation)
+    parsed, error = parse_structured(NamedAnalysis, json.dumps(dict(base, rubrics=value)))
+    assert error is None
+    assert parsed.task_presentation.language == "en"
+
+    for bad in (
+        dict(questions=joined, rubrics=rubrics),
+        dict(questions=joined[:-1]),
+        dict(questions=joined.replace("rubrics", "unknown")),
+        dict(questions=joined.replace('"task"', '"invalid"')),
+        dict(questions=joined + " trailing"),
+    ):
+        assert parse_structured(NamedAnalysis, json.dumps({**base, **bad}))[0] is None
+
+
+def test_analysis_attribution_boundary_and_ambiguous_input():
+    from cosens.rsi.models import Analysis
+
+    material = "material_" + "a" * 32
+    cause = dict(observed_issue="Missing line", reason="Formatting", uncertainty="Low",
+                 evidence_refs=[dict(material_id=material, locator=material + "/1")])
+    rubrics = {"criteria": [{"id": "one", "description": "Two lines", "source": "task"}]}
+    marker = '\n<parameter name="attribution">'
+    joined = json.dumps(rubrics) + marker + json.dumps({"possible_causes": [cause]})
+    def parse(value):
+        return parse_structured(Analysis, json.dumps(dict(sufficient_information=True, rubrics=value)))
+
+    assert parse(joined)[0].attribution.possible_causes[0].reason == "Formatting"
+    assert parse(joined + marker + "{}")[0] is None
+    assert parse(json.dumps(rubrics) + marker + "[" * 20000)[0] is None
+
+
+def test_analysis_excessive_json_depth_requests_correction():
+    from cosens.rsi.models import Analysis
+
+    deep = "[" * 20000 + "]" * 20000
+    for arguments in (deep, json.dumps({"rubrics": deep})):
+        result, problem = parse_structured(Analysis, arguments)
+        assert result is None
+        assert "nesting" in problem

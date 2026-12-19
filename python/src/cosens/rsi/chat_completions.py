@@ -6,26 +6,14 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _package_version
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import BaseModel, Field, ValidationError
 
+from .._user_agent import USER_AGENT
 from .models import ModelOutputError, RSIError
-
-
-def _user_agent():
-    try:
-        release = _package_version("cosens-sdk")
-    except PackageNotFoundError:
-        release = "source"
-    return f"cosens-sdk-python/{release}"
-
-
-USER_AGENT = _user_agent()
 
 
 class ModelStatusError(Exception):

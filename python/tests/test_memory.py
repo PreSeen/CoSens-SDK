@@ -16,10 +16,34 @@ from cosens import (
     get_memory_experience,
     get_memory_items,
     get_memory_job,
+    memory_experience_batch,
+    memory_experience_search,
+    memory_experience_upsert,
     memory_ingest,
     memory_recall,
     upload_file,
 )
+
+
+@pytest.mark.asyncio
+async def test_experience_calls_keep_oauth_and_virtual_user_out_of_body(monkeypatch):
+    paths = []
+
+    def mock(request):
+        paths.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer fixture-token"
+        assert request.headers["x-auth-type"] == "mcp_access_token"
+        assert request.headers["x-virtual-user-id"] == "vu_demo"
+        assert b"fixture-token" not in request.content and b"vu_demo" not in request.content
+        return httpx.Response(200, json={"items": []})
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    options = {"access_token": "fixture-token", "virtual_user_id": "vu_demo"}
+    item = {"experience_id": "e1", "situation": "Delivery", "action": "Verify"}
+    await memory_experience_search(query="delivery", **options)
+    await memory_experience_upsert(**item, **options)
+    await memory_experience_batch(items=[item], validate_only=True, **options)
+    assert paths == [f"/api/memory/experiences/{name}" for name in ("search", "upsert", "batch")]
 
 
 def test_memory_atoms_1026_contract(monkeypatch):
@@ -30,6 +54,7 @@ def test_memory_atoms_1026_contract(monkeypatch):
         assert request.url.host == "rsi.cosens.ai"
         assert request.headers["authorization"] == "Bearer fixture-key"
         assert request.headers["x-auth-type"] == "api_key"
+        assert request.headers["user-agent"].startswith("cosens-sdk-python/")
         requests.append(
             (
                 request.method,
@@ -291,12 +316,12 @@ def test_a_batch_is_read_by_its_id_and_invalid_fields_are_kept(monkeypatch):
     def mock(request):
         seen.append((request.method, request.url.raw_path.decode()))
         if request.method == "GET":
-            return httpx.Response(200, json={"ok": True, "batch_id": "batch/1", "status": "processing", "files": []})
+            return httpx.Response(200, json={"ok": True, "batch_id": "batch/1", "status": "running", "files": []})
         return httpx.Response(422, json={"detail": [{"loc": ["body", "file_ids"], "msg": "repeated fixture-key"}]})
 
     monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
-    assert asyncio.run(get_document_batch("batch/1"))["status"] == "processing"
+    assert asyncio.run(get_document_batch("batch/1"))["status"] == "running"
     assert seen == [("GET", "/api/memory/document/batches/batch%2F1")]
     with pytest.raises(MemoryError) as exc:
         asyncio.run(document_upload(file_ids=["file_1", "file_1"]))
@@ -322,3 +347,169 @@ def test_an_uploaded_file_is_read_outside_the_event_loop(monkeypatch):
     monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: Recording(b"x" * 200_000))
     assert asyncio.run(upload_file(path="report.pdf")) == {"file_id": "file_1"}
     assert readers and threading.get_ident() not in readers
+
+
+def test_user_get_selects_virtual_user_and_excludes_private(monkeypatch):
+    from cosens import user_get
+    def mock(request):
+        assert request.url.path == '/api/memory/user/get'
+        assert request.headers['x-virtual-user-id'] == 'vu-test'
+        assert json.loads(request.content) == {'include_private': False}
+        return httpx.Response(200, json={'profile': []})
+    monkeypatch.setenv('COSENS_API_KEY', 'fixture-key')
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    assert asyncio.run(user_get(virtual_user_id='vu-test')) == {'profile': []}
+
+
+def test_user_get_contract_identity_and_endpoint_are_per_call(monkeypatch):
+    from cosens import user_get
+    seen = []
+    def mock(request):
+        seen.append((str(request.url), request.headers['authorization'],
+                     request.headers.get('x-virtual-user-id'), json.loads(request.content)))
+        return httpx.Response(200, json={'profile': []})
+    monkeypatch.setenv('COSENS_API_KEY', 'ambient')
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    async def run():
+        await user_get(query='work', include_private=True, virtual_user_id='vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                       base_url='https://region.example/api/memory', api_key='regional-key')
+        await user_get()
+    asyncio.run(run())
+    assert seen == [
+        ('https://region.example/api/memory/user/get', 'Bearer regional-key',
+         'vu_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {'query': 'work', 'include_private': True}),
+        ('https://rsi.cosens.ai/api/memory/user/get', 'Bearer ambient', None, {'include_private': False}),
+    ]
+    with pytest.raises(ValueError):
+        asyncio.run(user_get(base_url='https://region.example/api/memory'))
+    with pytest.raises(ValueError):
+        asyncio.run(user_get(query=' '))
+    with pytest.raises(ValueError):
+        asyncio.run(user_get(include_private='false'))
+    assert len(seen) == 2
+
+
+def test_user_get_propagates_gateway_failure(monkeypatch):
+    from cosens import user_get
+    monkeypatch.setenv('COSENS_API_KEY', 'fixture-key')
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(
+        lambda request: httpx.Response(403, json={'error': {'code': 'DENIED', 'message': 'access denied'}}))))
+    with pytest.raises(MemoryError) as exc:
+        asyncio.run(user_get())
+    assert exc.value.status == 403
+    assert exc.value.code == 'DENIED'
+
+
+def test_document_upload_one_call_regional_identity(monkeypatch, tmp_path):
+    requests = []
+    def mock(request):
+        requests.append((str(request.url), dict(request.headers), request.read()))
+        if request.url.path.endswith('/v1/files'):
+            return httpx.Response(201, json={'data': {'file_id': 'file_1'}})
+        return httpx.Response(200, json={'batch_id': 'batch_1'})
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    async def run():
+        for region in ('cn', 'us'):
+            common = dict(base_url=f'https://{region}.example/memory', file_base_url=f'https://{region}.example/files', api_key='key', virtual_user_id='vu_1')
+            assert (await document_upload(path=path, **common))['batch_id'] == 'batch_1'
+        await document_upload(file_id='existing', base_url='https://cn.example/memory', api_key='key')
+        with pytest.raises(ValueError):
+            await document_upload(path=path, base_url='https://cn.example/memory', api_key='key')
+        with pytest.raises(ValueError):
+            await document_upload(path=path, file_id='existing')
+    asyncio.run(run())
+    assert [x[0] for x in requests] == ['https://cn.example/files/v1/files', 'https://cn.example/memory/document/upload', 'https://us.example/files/v1/files', 'https://us.example/memory/document/upload', 'https://cn.example/memory/document/upload']
+    assert all(x[1].get('x-virtual-user-id') == 'vu_1' for x in requests[:4])
+    assert json.loads(requests[1][2]) == {'file_ids': ['file_1']}
+    assert json.loads(requests[4][2]) == {'file_ids': ['existing']}
+
+
+def test_one_call_preserves_uploaded_file_on_timeout_and_cancellation(monkeypatch, tmp_path):
+    import cosens.memory as memory
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    cause = RuntimeError('original cause')
+    timeout = memory.MemoryError('request timed out')
+    timeout.__cause__ = cause
+    calls = []
+    async def upload(**kwargs):
+        calls.append('file')
+        return {'file_id': 'file_123'}
+    async def run():
+        for error in (timeout, asyncio.CancelledError()):
+            async def fail(*args, **kwargs):
+                calls.append('submit')
+                raise error
+            monkeypatch.setattr(memory, '_request', fail)
+            with pytest.raises(type(error)) as caught:
+                await memory.document_upload(path=path)
+            assert caught.value is error
+            assert error.file_id == 'file_123'
+            assert error.submission_status == 'unknown'
+        assert timeout.__cause__ is cause
+    monkeypatch.setattr(memory, 'upload_file', upload)
+    asyncio.run(run())
+    assert calls == ['file', 'submit', 'file', 'submit']
+
+
+def test_file_upload_lost_response_preserves_error_and_has_no_file_id(monkeypatch, tmp_path):
+    import cosens.memory as memory
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    errors = [memory.MemoryError('timeout'), asyncio.CancelledError()]
+    calls = []
+    async def run():
+        for error in errors:
+            async def fail(*args, **kwargs):
+                calls.append(args[1])
+                raise error
+            monkeypatch.setattr(memory, '_request', fail)
+            with pytest.raises(type(error)) as caught:
+                await memory.document_upload(path=path)
+            assert caught.value is error
+            assert error.upload_status == 'unknown'
+            assert not hasattr(error, 'file_id')
+    asyncio.run(run())
+    assert calls == ['/v1/files', '/v1/files']
+
+
+def test_upload_read_failure_after_partial_stream_has_unknown_outcome(monkeypatch, tmp_path):
+    import cosens.memory as memory
+    path = tmp_path / 'report.txt'
+    path.write_text('content')
+    failure = OSError('file read failed')
+    calls = []
+    async def broken_stream(stream):
+        calls.append('partial body')
+        yield b'partial body'
+        raise failure
+    async def receive(request):
+        calls.append(request.url.path)
+        await request.aread()
+        return httpx.Response(200, json={'data': {'file_id': 'unexpected'}})
+    monkeypatch.setenv('COSENS_API_KEY', 'fixture-key')
+    monkeypatch.setattr(memory, '_read_off_loop', broken_stream)
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(receive)))
+    async def run():
+        with pytest.raises(OSError) as caught:
+            await memory.document_upload(path=path)
+        assert caught.value is failure
+        assert failure.upload_status == 'unknown'
+        assert not hasattr(failure, 'file_id')
+    asyncio.run(run())
+    assert calls == ['partial body']
+
+
+@pytest.mark.asyncio
+async def test_rejected_upload_has_known_outcome(tmp_path, monkeypatch):
+    from cosens import memory
+    async def reject(*args, **kwargs):
+        raise memory.MemoryError('too large', status=413)
+    monkeypatch.setattr(memory, '_request', reject)
+    path = tmp_path/'file'
+    path.write_text('test')
+    with pytest.raises(memory.MemoryError) as exc:
+        await memory.upload_file(path=path, api_key='test')
+    assert exc.value.upload_status == 'rejected'

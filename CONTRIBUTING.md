@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping with the CoSens SDK. The repository holds the RSI SDK in two languages with the same atomic API: `python/` (`cosens-sdk` on PyPI) and `typescript/` (`cosens` on npm).
+Thanks for helping with the CoSens SDK. The repository holds the RSI SDK in two languages with the same atomic API: `python/` (`cosens` on PyPI) and `typescript/` (`cosens-sdk` on npm).
 
 ## Before you start
 
@@ -35,7 +35,7 @@ npm --prefix typescript run check
 
 ## Releases
 
-Maintainers publish by pushing a tag: `python-vX.Y.Z` for PyPI and `typescript-vX.Y.Z` for npm. The tag must match the version in the package; the workflow checks this. The `Release` workflow (`.github/workflows/release.yml`) tests, builds and publishes; nobody publishes from a laptop.
+After bootstrap, maintainers publish by pushing a tag: `python-vX.Y.Z` for PyPI and `typescript-vX.Y.Z` for npm. The tag must match the version in the package; the workflow checks this. The `Release` workflow (`.github/workflows/release.yml`) tests, builds and publishes.
 
 ### Python (PyPI)
 
@@ -43,23 +43,21 @@ PyPI trusts this repository through Trusted Publishing, with the `pypi` environm
 
 1. In a pull request, set `version` in `python/pyproject.toml` and add a `## Python X.Y.Z` section to the changelog. Merge it.
 2. Tag the merge commit and push the tag: `git tag python-vX.Y.Z <commit> && git push origin python-vX.Y.Z`.
-3. Check the `Release` run and https://pypi.org/project/cosens-sdk/.
+3. Check the `Release` run and https://pypi.org/project/cosens/.
 
 ### TypeScript (npm)
 
-The npm package is `cosens`. The job publishes with `npm publish --provenance --access public` using the secret `NPM_TOKEN`; a version with a prerelease suffix (`0.11.0-rc.1`) goes to the `next` dist-tag instead of `latest`.
+The npm package is `cosens-sdk` because npm rejected `cosens` as too similar to an existing name. It must already exist on npm before the first automated release. For a new package, the owner first publishes the reviewed archive interactively with two-factor authentication. Do not push a release tag until trust is configured. Use a new version for the next tag after bootstrap. The workflow has no token fallback.
 
-One-time setup, by someone who can publish `cosens` on npm and administer this repository:
+In the settings for `cosens-sdk`, configure a [trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions. Select owner `PreSeen`, repository `CoSens-SDK`, workflow filename `release.yml` and environment `npm`. Allow publishing. These values must match the GitHub workflow exactly. Restrict release tag creation and protect the npm environment in the repository settings to limit who can trigger publication.
 
-1. On npmjs.com, sign in with the account (or organization member) that will own `cosens`, with two-factor authentication on. Create a granular access token: read and write permission on packages, "Bypass two-factor authentication" enabled, and for the first release "All packages" (no package exists to select yet); after the first release, narrow it to `cosens`. Granular write tokens expire, so note the date and rotate it.
-2. In GitHub, add it as secret `NPM_TOKEN` of the `npm` environment (Settings → Environments → npm → Add environment secret), or as an organization secret available to this repository.
-3. Optional, after the first release: in the package settings on npmjs.com, add this repository and `release.yml` as a Trusted Publisher, so later releases need no token.
+The build job tests and packs the SDK. A separate GitHub-hosted job publishes the tarball with OIDC and provenance. It needs Node.js 22.14.0 or newer and npm 11.5.1 or newer. The workflow pins npm 11.21.3. No npm credential secret is required. Versions with a prerelease suffix such as `0.11.0-rc.1` use the `next` dist-tag. Stable versions use `latest`.
 
 Each release:
 
 1. In a pull request, set `version` in `typescript/package.json` (run `npm --prefix typescript install --package-lock-only` to update the lockfile) and add a `## TypeScript X.Y.Z` section to the changelog. `npm --prefix typescript run check` must pass; it also checks what `npm pack` would ship. Merge it.
 2. Tag the merge commit and push the tag: `git tag typescript-vX.Y.Z <commit> && git push origin typescript-vX.Y.Z`.
-3. Check the `Release` run, then `npm view cosens version` and the provenance badge on https://www.npmjs.com/package/cosens.
+3. Check the `Release` run, then `npm view cosens-sdk@X.Y.Z version` and the provenance badge on https://www.npmjs.com/package/cosens-sdk.
 
 npm never accepts a version number twice, even after it is unpublished. Versions 0.1.0 to 0.5.3 were used by an earlier SDK and are unavailable.
 

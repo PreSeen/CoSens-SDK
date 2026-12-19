@@ -1,17 +1,30 @@
 # CoSens TypeScript RSI SDK
 
-Use Node.js 22.12 or later. Install the SDK from npm in your Agent project.
+Use Node.js 22.12 or later. Install the published SDK with `npm install cosens-sdk`.
+
+## Install from source
+
+Clone the repository, then build a package in its `typescript` directory:
 
 ```sh
-npm install cosens
+git clone https://github.com/PreSeen/CoSens-SDK.git
+cd CoSens-SDK/typescript
+npm ci
+npm pack
 ```
 
-The package is an ES module. CommonJS code can load it with `require('cosens/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens` (everything), `cosens/rsi` and `cosens/memory`.
+In your Agent project, install the generated `cosens-<version>.tgz` using its absolute path:
+
+```sh
+npm install /absolute/path/to/CoSens-SDK/typescript/cosens-*.tgz
+```
+
+The package is an ES module. CommonJS code can load it with `require('cosens-sdk/rsi')`, which Node.js supports for ES modules from 22.12. The entry points are `cosens-sdk` (everything), `cosens-sdk/rsi` and `cosens-sdk/memory`.
 
 Cloud mode is the default. The client uses `COSENS_API_KEY` for authentication and uploads the supplied `evidence` and optional `recipe_reference`. Cloud `execution_create` and `execution_append_evidence` both forward an optional `evidence.created_at` ISO 8601 string with a UTC offset. Omit it when the original creation time is unknown.
 
 ```ts
-import { RSIClient } from 'cosens/rsi';
+import { RSIClient } from 'cosens-sdk/rsi';
 
 const cloud = new RSIClient({ mode: 'cloud', region: 'CN' });
 const run = await cloud.execution_create({
@@ -29,7 +42,7 @@ To run local RSI, pass `model_id`, `api_key`, and the model's `base_url` to the 
 For Recipe uploads and downloads of missing published Recipes, local clients select the gateway from `config.rsi_base_url`, the top-level `region` (`CN`, `CN-dev`, `US`, or `US-dev`), or `COSENS_RSI_BASE_URL`, in that order. Use `config.headers` for gateway authentication. Reading a cached Recipe stays local. Learning from it requires Memory access. Use `recipe_reference.recipe_version_id` to pin the baseline of an update. If you package a standalone Node with the host, set `RSI_NODE_EXECUTABLE` and include the SDK worker and the matching `better-sqlite3` native dependency.
 
 ```ts
-import { RSIClient } from 'cosens/rsi';
+import { RSIClient } from 'cosens-sdk/rsi';
 
 const rsi = new RSIClient({
   data_dir: './rsi-data',
@@ -140,3 +153,74 @@ See the [complete TS and Python interface reference](https://github.com/PreSeen/
 For cloud RSI, use `new RSIClient({ mode: 'cloud', virtualUserId: 'vu_...' })` to bind this client to a Virtual User. Use separate clients for separate Virtual Users. The option sets the `X-Virtual-User-Id` request header, which is how the service identifies the Virtual User. `virtualUserId` is the only spelling; `virtual_user_id` is not an option and is rejected at compile time (a type error) and at runtime (a `TypeError` before any request is sent), here and in every Memory call below. Local RSI does not accept this option. Memory's `memoryRecall`, `memoryIngest`, `memoryExperienceSearch`, `memoryExperienceUpsert`, `memoryExperienceBatch`, `getMemoryItems`, and `getMemoryJob` take `virtualUserId` in their per-call options. `getMemory` and `getMemoryExperience` do not support Virtual User selection and reject it. Calls without a selection use the authenticated account. The server checks each caller's current grant; availability depends on the service deployment.
 
 For a different Memory deployment, pass both `baseUrl` (the HTTPS Memory API URL, including its deployment-specific path) and `apiKey` to any Memory function: `memoryRecall`, `memoryIngest`, `memoryExperienceSearch`, `memoryExperienceUpsert`, `memoryExperienceBatch`, `getMemoryItems`, `getMemoryJob`, `getMemoryExperience`, or `getMemory`. For example, `await memoryRecall({ query: '...', baseUrl: 'https://memory.example/memory', apiKey: '...' })`. The explicit key is used only for that call and must be a non-empty string; invalid explicit keys never fall back to the environment key. The configured URL cannot contain credentials, a query, a fragment, or path traversal, and redirects are not followed.
+
+
+### Signed-in users: OAuth access tokens and Virtual Users
+
+An app that signs its visitors in to CoSens with OAuth can call CoSens with each visitor's access token instead of an API key. Memory functions take `accessToken`, and cloud clients take `access_token`: `await memoryRecall({ query, accessToken })`, `new RSIClient({ mode: 'cloud', access_token })`. Give either an API key or an access token, not both. The token is never read from the environment and works with or without `baseUrl`.
+
+Virtual User management needs an access token, because the account service does not accept API keys. `createVirtualUser({ name, accessToken })`, `listVirtualUsers({ accessToken })` and `getVirtualUser(vuId, { accessToken })` call `https://api.cosens.ai` (override with `baseUrl`) and fail with `VirtualUserError` (`status`, `code`, `requestId`). Pass the returned `vuId` as `virtualUserId` to Memory and RSI calls.
+
+### Browsers and edge runtimes: `cosens-sdk/web`
+
+`import { memoryRecall, uploadFile, CloudClient, createVirtualUser } from 'cosens-sdk/web'` loads only `fetch`-based code and runs in browsers, Cloudflare Workers and other runtimes without Node's file system, with no `nodejs_compat` flag. It has the Memory functions, Virtual User management and a cloud `CloudClient`. Materials are content rather than paths: `uploadFile({ file: blob, filename })`, `execution_create({ evidence: { context: { name, content }, files: [{ name, content, role }] }, ... })` with `content` as a string or `Uint8Array`, and `recipes_upsert({ file: zipBlob, filename })`. Local RSI and the OpenAI-client wrapper need the Node entry points. The Node `uploadFile` and `documentUpload` also take `file` in place of `path`.
+
+### OpenAI client wrapper
+
+This section describes the current source. Earlier packages may return deletion calls to the host.
+
+Install `openai` alongside `cosens-sdk`; configure the model provider's credentials and `COSENS_API_KEY`. Set `COSENS_REGION` or pass a region (`CN`, `CN-dev`, `US`, `US-dev`); the explicit option takes precedence and a missing or invalid region is an error.
+
+```ts
+import OpenAI from 'openai';
+import { cosens } from 'cosens-sdk';
+const client = cosens(new OpenAI(), {region: 'US'});
+const response = await client.responses.create({model: 'your-model', input: 'Hello'});
+```
+
+Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 600 ms wait budget. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
+
+The Agent can delete a known memory directly. It should verify the intended target and ask if uncertain. Deletion can be irreversible. Disable Memory if your application cannot allow this.
+
+The Agent can submit minimal evidence for a completed reusable task directly. It may ask if uncertain and should respect refusals. Set learning to false to disable this capability. The SDK reminds the Agent after 5,000 assistant characters or a user follow-up. Tool counts never trigger reminders. `memory: false`, `recipes: false` and `learning: false` independently disable their groups.
+
+Mixed host and CoSens tool batches return to the host. For a non-streaming response, pass its original ID and native CoSens call to `await client.cosens.handle_tool_call(response.id, call)`. Responses calls are in `response.output`; Chat calls are in `response.choices[0].message.tool_calls`. The handler verifies the call against the returned response and uses the credentials and Recipe context bound to that invocation. Calls are retained in process for up to five minutes; duplicate IDs are rejected as ambiguous. Up to 512 handoffs are retained; when full, the response is still returned but is not registered, and the scope diagnostic reports that capacity is full. In-flight calls remain protected until they settle, even beyond five minutes. Within this process and registration, retries share the original result, including an error when the outcome is unknown. A new response ID is a new submission, not an idempotent retry: verify the original outcome before submitting again. This in-process association does not provide cross-process deduplication. If processing has already completed calls before the handoff, `ToolHandoff` supplies `response`, `request`, and `completed` receipts; inspect them before continuing. For streaming handoffs, fully consume the native event stream (or `ToolHandoff.response`) before passing the original response ID and reconstructed native call to the handler. Interrupted, failed, or partially consumed streams are not registered. Raw-response handoffs are not supported by this handler.
+
+Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native OpenAI `.stream()` helpers use an isolated client and preserve the native runner. Helpers without an independent `withOptions()` client fall back to the native helper without enhancement and set a scope diagnostic; their runner may not have a `cosens-sdk` property. `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
+
+
+For a native `.stream()` helper, inspect `runner.cosens.error` when the runner fails or is cancelled. OpenAI may wrap the error or replace cancellation errors, so when enhancement is active this property retains the CoSens receipt while native events and final methods keep their usual behavior:
+
+```ts
+import { ToolHandoff, ToolBatchError, ToolCancelled, type CoSensStreamRunner } from 'cosens-sdk';
+
+const runner = client.chat.completions.stream({ model, messages });
+try {
+  const completion = await runner.finalChatCompletion();
+} catch (error) {
+  const receipt = (runner as typeof runner & CoSensStreamRunner).cosens?.error;
+  if (receipt instanceof ToolHandoff) {
+    // Inspect receipt.completed and receipt.request before continuing.
+    // Consume receipt.response fully, or close its iterator when done.
+  } else if (receipt instanceof ToolBatchError || receipt instanceof ToolCancelled) {
+    // Inspect receipt.completed and receipt.unknownCallId before any retry.
+    // An unknown call may have completed remotely; verify its outcome first.
+  }
+  throw error;
+}
+```
+
+A handed-off stream belongs to the host: consume it to completion for tool-call registration, or explicitly close its iterator if abandoning it. An incomplete stream cannot be registered.
+
+
+Feedback, cancellation and clarification answers remain available through SDK methods outside the default Agent tools. The gateway SDK endpoints include: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.
+
+The wrapped client reuses its successful profile response for up to five minutes per credential, region and virtual user. Memory recall and recipe lists are retrieved for each new user input. Memory write/delete performed through this client invalidate the profile cache, including when the write result is uncertain. Changes made through another client or standalone API become visible when the cache expires.
+
+### Memory and learning reminders
+
+The wrapper counts Unicode code points in completed assistant text visible in the request. At 5,000 it sends one combined memory and learning reminder and resets the count. Only available capabilities are mentioned. A new user message after a reply also prompts a check. Overlapping checks share one reminder. Follow-ups, tool results, memory writes and learning submissions do not reset the character count. Retrieved context does not count. The SDK uses the next existing model request and never starts training on a timer. Supply the conversation history for cumulative counting. Provider-only history and truncated turns cannot be counted. Saving a preference and learning a Recipe are independent.
+
+### When Recipe access changes
+
+If the client observes a 401 or 403 while listing or reading Recipes, discard pending learning requests that depend on an earlier Recipe read. After access is restored, read the Recipe again before starting a new request.
