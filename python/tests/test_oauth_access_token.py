@@ -228,3 +228,36 @@ def test_non_ascii_access_token_is_refused_before_any_request():
         with pytest.raises(ValueError) as caught:
             call()
         assert "SECRET" not in repr(caught.value.args)
+
+
+def test_memory_and_cloud_failures_carry_a_code(monkeypatch):
+    from cosens import MemoryError as CoSensMemoryError, memory_recall
+    from cosens.rsi.models import RSIError
+
+    replies = []
+    _mock_async_client(monkeypatch, lambda request: replies.pop(0)(request))
+
+    def timeout(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def down(request):
+        raise httpx.ConnectError("down")
+
+    async def run():
+        for reply, code in ((timeout, "timeout"), (down, "network_error"), (lambda request: httpx.Response(200, content=b"x"), "invalid_response")):
+            replies.append(reply)
+            with pytest.raises(CoSensMemoryError) as exc:
+                await memory_recall(query="q", access_token="oauth-token")
+            assert exc.value.code == code and exc.value.__context__ is None
+
+    asyncio.run(run())
+
+    def cloud(reply):
+        return closing(CloudRSIClient(access_token="oauth-token", region="US", transport=httpx.MockTransport(reply)))
+
+    with cloud(timeout) as client, pytest.raises(RSIError, match="timed out") as exc:
+        client.execution_get("run")
+    assert exc.value.code == "timeout"
+    with cloud(lambda request: httpx.Response(200, json={"recipes": []})) as client, pytest.raises(RSIError) as exc:
+        client.recipe_list()
+    assert exc.value.code == "invalid_response"

@@ -236,3 +236,40 @@ test('review fixes: code-point name length, web recipe_version_id, consistent me
   const memory = await import('../src/memory.js');
   for (const name of ['uploadFrom', 'documentUploadFrom', 'blobSource']) assert.ok(!(name in memory), name);
 });
+
+test('failures carry a code: timeout, network_error, invalid_response', async (t) => {
+  const timeout = () => { throw new DOMException('The operation timed out.', 'TimeoutError'); };
+  const down = () => { throw new TypeError('fetch failed'); };
+  let reply: (call: Call) => Response = timeout;
+  mockFetch(t, (call) => reply(call));
+  await assert.rejects(webMemoryRecall({ query: 'q', accessToken: 'tok-123456' }), { name: 'MemoryError', code: 'timeout', message: /timed out/ });
+  reply = down;
+  await assert.rejects(webMemoryRecall({ query: 'q', accessToken: 'tok-123456' }), { name: 'MemoryError', code: 'network_error' });
+  await assert.rejects(listVirtualUsers({ accessToken: 'tok-123456' }), { name: 'VirtualUserError', code: 'network_error' });
+  reply = timeout;
+  await assert.rejects(listVirtualUsers({ accessToken: 'tok-123456' }), { name: 'VirtualUserError', code: 'timeout' });
+  await assert.rejects(new CloudClient({ access_token: 'tok-123456', region: 'US' }).execution_get('run'), { name: 'RSIError', code: 'timeout' });
+  reply = () => new Response('not json', { status: 200 });
+  await assert.rejects(webMemoryRecall({ query: 'q', accessToken: 'tok-123456' }), { code: 'invalid_response' });
+  await assert.rejects(listVirtualUsers({ accessToken: 'tok-123456' }), { code: 'invalid_response' });
+  reply = () => Response.json({ requestId: 'r', data: { vuId: 'vu_1' }, error: null });
+  await assert.rejects(listVirtualUsers({ accessToken: 'tok-123456' }), { code: 'invalid_response' });
+  reply = () => Response.json({ requestId: 'r', data: [{ name: 'no id' }], error: null });
+  await assert.rejects(listVirtualUsers({ accessToken: 'tok-123456' }), { code: 'invalid_response' });
+  reply = () => Response.json({ recipes: [] });
+  await assert.rejects(new CloudClient({ access_token: 'tok-123456', region: 'US' }).recipe_list(), { name: 'RSIError', code: 'invalid_response' });
+});
+
+test('plain HTTP is accepted only for a service on this machine', async (t) => {
+  const calls = mockFetch(t, () => Response.json({ requestId: 'r', data: [], error: null }));
+  for (const baseUrl of ['http://localhost:8080', 'http://127.0.0.1:9000/api', 'http://[::1]:7000']) {
+    await listVirtualUsers({ accessToken: 'tok-123456', baseUrl });
+    assert.equal(calls.at(-1)!.url.protocol, 'http:');
+  }
+  calls.length = 0;
+  for (const baseUrl of ['http://api.example.com', 'http://localhost.example.com', 'http://10.0.0.1']) {
+    await assert.rejects(listVirtualUsers({ accessToken: 'tok-123456', baseUrl }), /HTTPS/);
+    await assert.rejects(webMemoryRecall({ query: 'q', accessToken: 'tok-123456', baseUrl }), /HTTPS/);
+  }
+  assert.equal(calls.length, 0);
+});

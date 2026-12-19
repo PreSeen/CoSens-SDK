@@ -362,7 +362,7 @@ test('cloud timeout is in seconds and must be positive', async (t) => {
       timeout: 0.2,
     });
     await assert.rejects(client.execution_get('slow'), {
-      code: 'service_unavailable',
+      code: 'timeout',
     });
   } finally {
     server.closeAllConnections();

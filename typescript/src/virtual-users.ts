@@ -2,7 +2,7 @@
 // account service takes the OAuth access token of a signed-in user; it refuses
 // API keys, so every call needs `accessToken`.
 import { sdkUserAgent } from './sdk-user-agent.js';
-import { isBareCredential, serviceUrl } from './service-url.js';
+import { isBareCredential, serviceUrl, transportCode } from './service-url.js';
 
 const ACCOUNT_URL = 'https://api.cosens.ai';
 const NAME_MAX = 160;
@@ -50,7 +50,7 @@ export async function createVirtualUser(options: VirtualUserOptions & { name: st
 /** Lists the Virtual Users the signed-in account owns or that are shared with it. */
 export async function listVirtualUsers(options: VirtualUserOptions): Promise<VirtualUser[]> {
   return request('GET', '/virtual-users', options).then((data) => {
-    if (!Array.isArray(data)) throw new VirtualUserError('CoSens account service returned an unexpected response');
+    if (!Array.isArray(data)) throw new VirtualUserError('CoSens account service returned an unexpected response', undefined, 'invalid_response');
     return data.map(virtualUser);
   });
 }
@@ -64,7 +64,7 @@ export async function getVirtualUser(virtualUserId: string, options: VirtualUser
 
 function virtualUser(data: unknown): VirtualUser {
   if (!data || typeof data !== 'object' || Array.isArray(data) || typeof (data as VirtualUser).vuId !== 'string')
-    throw new VirtualUserError('CoSens account service returned an unexpected response');
+    throw new VirtualUserError('CoSens account service returned an unexpected response', undefined, 'invalid_response');
   return data as VirtualUser;
 }
 
@@ -90,9 +90,13 @@ async function request(method: 'GET' | 'POST', path: string, options: VirtualUse
       redirect: 'manual',
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     });
-  } catch {
+  } catch (error) {
     if (options.signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
-    throw new VirtualUserError('CoSens account service request failed');
+    const code = transportCode(error);
+    throw new VirtualUserError(
+      code === 'timeout' ? 'CoSens account service request timed out' : 'CoSens account service request failed',
+      undefined, code,
+    );
   }
   const header = response.headers.get('x-request-id');
   let requestId = header ? redact(header) : undefined;
@@ -104,7 +108,7 @@ async function request(method: 'GET' | 'POST', path: string, options: VirtualUse
   } catch {
     throw new VirtualUserError(
       redact(response.ok ? 'CoSens account service returned invalid JSON' : response.statusText),
-      response.status, undefined, requestId,
+      response.status, response.ok ? 'invalid_response' : undefined, requestId,
     );
   }
   if (typeof payload?.requestId === 'string' && payload.requestId) requestId ??= redact(payload.requestId);
@@ -117,6 +121,6 @@ async function request(method: 'GET' | 'POST', path: string, options: VirtualUse
     throw new VirtualUserError(redact(message), response.status, code, requestId);
   }
   if (payload?.data === undefined || payload.data === null)
-    throw new VirtualUserError('CoSens account service returned an unexpected response', response.status, undefined, requestId);
+    throw new VirtualUserError('CoSens account service returned an unexpected response', response.status, 'invalid_response', requestId);
   return payload.data;
 }

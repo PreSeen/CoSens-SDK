@@ -9,7 +9,7 @@ import httpx
 
 from ._credentials import INVALID_JSON, redact_data, safe_response_json
 from ._user_agent import USER_AGENT
-from .memory import _is_header_token, _path_part, _service_url
+from .memory import _is_header_token, _path_part, _service_url, _transport_code
 
 _ACCOUNT_URL = "https://api.cosens.ai"
 _NAME_MAX = 160
@@ -36,7 +36,7 @@ async def list_virtual_users(*, access_token, base_url=None):
     """List the Virtual Users the signed-in account owns or that are shared with it."""
     data = await _request("GET", "/virtual-users", access_token=access_token, base_url=base_url)
     if not isinstance(data, list):
-        raise VirtualUserError(_UNEXPECTED)
+        raise VirtualUserError(_UNEXPECTED, code="invalid_response")
     return [_virtual_user(item) for item in data]
 
 
@@ -51,7 +51,7 @@ async def get_virtual_user(virtual_user_id, *, access_token, base_url=None):
 
 def _virtual_user(data):
     if not isinstance(data, dict) or not isinstance(data.get("vuId"), str):
-        raise VirtualUserError(_UNEXPECTED)
+        raise VirtualUserError(_UNEXPECTED, code="invalid_response")
     return data
 
 
@@ -69,11 +69,13 @@ async def _request(method, path, body=None, *, access_token, base_url):
     try:
         async with httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=30.0) as client:
             response = await client.request(method, service_url + path, json=body)
-    except httpx.HTTPError:
+    except httpx.HTTPError as error:
         # Raise outside the handler so __context__ cannot expose the request.
+        failure = _transport_code(error)
         response = None
     if response is None:
-        raise VirtualUserError("CoSens account service request failed")
+        message = "CoSens account service request timed out" if failure == "timeout" else "CoSens account service request failed"
+        raise VirtualUserError(message, code=failure)
 
     status = response.status_code
     header = response.headers.get("x-request-id")
@@ -83,7 +85,10 @@ async def _request(method, path, body=None, *, access_token, base_url):
     payload = safe_response_json(response)
     if payload is INVALID_JSON:
         message = "CoSens account service returned invalid JSON" if response.is_success else response.reason_phrase
-        raise VirtualUserError(redact(message), status=status, request_id=request_id)
+        raise VirtualUserError(
+            redact(message), status=status, request_id=request_id,
+            code="invalid_response" if response.is_success else None,
+        )
     payload = payload if isinstance(payload, dict) else {}
     if request_id is None and isinstance(payload.get("requestId"), str) and payload["requestId"]:
         request_id = redact(payload["requestId"])
@@ -101,5 +106,5 @@ async def _request(method, path, body=None, *, access_token, base_url):
             request_id=request_id,
         )
     if payload.get("data") is None:
-        raise VirtualUserError(_UNEXPECTED, status=status, request_id=request_id)
+        raise VirtualUserError(_UNEXPECTED, status=status, code="invalid_response", request_id=request_id)
     return payload["data"]

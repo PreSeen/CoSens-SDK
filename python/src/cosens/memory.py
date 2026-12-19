@@ -323,6 +323,14 @@ async def _read_off_loop(stream):
         yield chunk
 
 
+# Plain HTTP is accepted only for a service on this machine.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _transport_code(error):
+    return "timeout" if isinstance(error, httpx.TimeoutException) else "network_error"
+
+
 def _service_url(base_url):
     if not isinstance(base_url, str) or not base_url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in base_url) or "\\" in base_url:
         raise ValueError("base_url must be an absolute HTTPS URL")
@@ -331,8 +339,9 @@ def _service_url(base_url):
         parts.port  # Validate the port without retaining it.
     except ValueError:
         raise ValueError("base_url must be an absolute HTTPS URL") from None
-    if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None or "?" in base_url or "#" in base_url:
-        raise ValueError("base_url must be an absolute HTTPS URL without credentials, query or fragment")
+    secure = parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS)
+    if not secure or not parts.hostname or parts.username is not None or parts.password is not None or "?" in base_url or "#" in base_url:
+        raise ValueError("base_url must be an absolute HTTPS URL without credentials, query or fragment (plain HTTP only for localhost)")
     for segment in parts.path.split("/"):
         decoded = segment
         for _ in range(5):
@@ -389,10 +398,13 @@ async def _request(
                     content=_read_off_loop(request.stream), extensions=request.extensions,
                 )
             response = await client.send(request)
-    except httpx.HTTPError:
+    except httpx.HTTPError as error:
+        # Keep only the code: raising here would chain the request into __context__.
+        failure = _transport_code(error)
         response = None
     if response is None:
-        raise MemoryError("CoSens Memory request failed")
+        message = "CoSens Memory request timed out" if failure == "timeout" else "CoSens Memory request failed"
+        raise MemoryError(message, code=failure)
 
     status = response.status_code
     header = response.headers.get("x-request-id")
@@ -411,7 +423,8 @@ async def _request(
             else response.reason_phrase
         )
         raise MemoryError(
-            redact(message), status=status, request_id=request_id
+            redact(message), status=status, request_id=request_id,
+            code="invalid_response" if response.is_success else None,
         ) from None
 
     if not response.is_success:
