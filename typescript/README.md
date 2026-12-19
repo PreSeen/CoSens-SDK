@@ -1,6 +1,6 @@
 # CoSens TypeScript RSI SDK
 
-Use Node.js 22.12 or later. The `cosens` npm package is not yet publicly available. Build and install the SDK from this repository.
+Use Node.js 22.12 or later. Install the published SDK with `npm install cosens`.
 
 ## Install from source
 
