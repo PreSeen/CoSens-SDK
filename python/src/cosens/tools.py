@@ -203,7 +203,7 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
     from urllib.parse import quote
     from .memory import memory_recall
     from .rsi.cloud import _region_gateway
-    from ._credentials import service_key
+    from ._credentials import service_key, bearer_header, recipe_get, recipe_json, safe_response_json
     key = service_key(getattr(scope, '_tool_api_key', None))
     gateway = _region_gateway(scope.region)
     if name.startswith('cosens_execution_') and scope.learning:
@@ -224,15 +224,14 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
                     check_permission()
                     if getattr(scope, '_read_recipe_expires', 0) <= scope._recipe_store.clock():
                         raise ValueError('Recipe read has expired; read it again before learning')
-                    headers = {'Authorization': f'Bearer {key}', 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key'}
+                    headers = {'Authorization': bearer_header(key), 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key'}
                     if scope.virtual_user_id is not None:
                         headers['X-Virtual-User-Id'] = scope.virtual_user_id
                     async with httpx.AsyncClient(headers=headers, follow_redirects=False) as verify_client:
-                        active = await verify_client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
+                        active = await recipe_get(verify_client, gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
                         if getattr(active, 'status_code', None) in (401, 403):
                             scope._recipe_store.clear(identity)
-                        active.raise_for_status()
-                        current = active.json()
+                        current = recipe_json(active)
                     check_permission()
                     if scope._read_recipe_expires <= scope._recipe_store.clock():
                         raise ValueError('Recipe read has expired; read it again before learning')
@@ -282,25 +281,21 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
     if name == 'cosens_recipe_get' and scope.recipes:
         if set(args) != {'recipe_id'} or not isinstance(args['recipe_id'], str) or not args['recipe_id'] or args['recipe_id'] in ('.', '..'):
             raise ValueError('recipe_id must be a valid ID')
-        headers = {'Authorization': f'Bearer {key}', 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key'}
+        headers = {'Authorization': bearer_header(key), 'X-Auth-Type': 'api_key', 'X-CoSens-Auth-Type': 'api_key'}
         if scope.virtual_user_id is not None:
             headers['X-Virtual-User-Id'] = scope.virtual_user_id
         async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
-            response = await client.get(gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
+            response = await recipe_get(client, gateway + '/api/rsi/recipes/' + quote(args['recipe_id'], safe=''), params={'version': 'active'})
             if response.status_code == 404:
-                try:
-                    payload = response.json()
-                except ValueError:
-                    response.raise_for_status()
+                payload = safe_response_json(response)
                 error = payload.get('error') if isinstance(payload, dict) else None
                 if not isinstance(error, dict) or error.get('code') != 'not_found':
-                    response.raise_for_status()
+                    recipe_json(response)
                 scope._pending_recipe = None
                 return {'error': 'recipe_not_found', 'message': 'No active Recipe found. Use only IDs from the current catalogue. Continue without this Recipe.'}
             if response.status_code in (401, 403):
                 scope._recipe_store.clear(scope._context_scope(key).identity)
-            response.raise_for_status()
-            recipe = response.json()
+            recipe = recipe_json(response)
             selected = recipe.get('selected_version') or {}
             if recipe.get('id') == args['recipe_id'] and selected.get('id') and selected.get('id') == recipe.get('active_version_id') and selected.get('content'):
                 from .rsi.recipe_file import render_recipe_markdown

@@ -339,7 +339,6 @@ async def _request(
         "X-Auth-Type": "api_key",
         "Authorization": bearer_header(api_key),
     })
-    del api_key
     if virtual_user_id is not None:
         headers["X-Virtual-User-Id"] = virtual_user_id
     if base_url is not None:

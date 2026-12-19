@@ -60,11 +60,26 @@ test('environment and shared bearer headers use the same key checks', async t =>
   await assert.rejects(getMemory(), /COSENS_API_KEY/);
   process.env.COSENS_API_KEY = ' ' + key + '\r\n';
   assert.throws(() => new CloudClient({region:'US', api_key:''}), /COSENS_API_KEY/);
-  assert.throws(() => new CloudClient({region:'CN'}, new Headers({Authorization:'Bearer a b'})), /COSENS_API_KEY/);
+  assert.throws(() => new CloudClient({region:'CN'}, new Headers({'X-Auth-Type':'api_key', Authorization:'Bearer a b'})), /COSENS_API_KEY/);
   assert.equal(seen.length, 0);
   await assert.rejects(new CloudClient({region:'US'}).recipe_list(), /denied/);
   await assert.rejects(getMemory(), /denied/);
-  await assert.rejects(new CloudClient({region:'CN'}, new Headers({Authorization:'Bearer   '+key})).recipe_list(), /denied/);
+  await assert.rejects(new CloudClient({region:'CN'}, new Headers({'X-Auth-Type':'api_key', Authorization:'Bearer   '+key})).recipe_list(), /denied/);
   assert.equal(seen.length, 3);
   for (const h of seen) assert.equal(h.get('authorization'), 'Bearer ' + key);
+});
+
+test('recipe tool detaches transport failures and malformed responses', async t => {
+  const {dispatch} = await import('../src/tools.js');
+  let malformed = false;
+  t.mock.method(globalThis, 'fetch', async (_url:string, options: RequestInit) => {
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer '+key);
+    if (malformed) return new Response(key);
+    throw new Error(key);
+  });
+  const run = () => dispatch('cosens_recipe_get', {recipe_id:'example'},
+    {region:'US', memory:false, recipes:true}, ' '+key);
+  await assert.rejects(run(), /could not be reached/);
+  malformed = true;
+  await assert.rejects(run(), /invalid JSON/);
 });

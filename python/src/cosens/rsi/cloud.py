@@ -216,9 +216,8 @@ class CloudRSIClient:
         headers = httpx.Headers(_shared_headers, encoding="iso-8859-1")
         if not headers:
             headers.update({"Authorization": bearer_header(api_key), "X-Auth-Type": "api_key"})
-        elif headers.get("Authorization", "")[:7].lower() == "bearer ":
+        elif headers.get("X-Auth-Type") == "api_key" and headers.get("Authorization", "").lower().split(" ", 1)[0] == "bearer":
             headers["Authorization"] = bearer_header(headers["Authorization"][7:])
-        del api_key
         for name in ("Content-Type", "Content-Length", "Transfer-Encoding", "Idempotency-Key"):
             headers.pop(name, None)
         headers.setdefault("User-Agent", USER_AGENT)

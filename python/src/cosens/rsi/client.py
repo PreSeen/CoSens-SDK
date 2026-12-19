@@ -1,6 +1,5 @@
 """Host-facing API for local RSI."""
 
-import os
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -14,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from .._credentials import optional_key
 from . import task
 from .materials import preflight_materials, check_count
 from ._queue_client import RSIClient as QueueClient
@@ -249,7 +249,7 @@ class RSIClient:
 
         def cloud_client():
             base_url = _cloud_base_url(self._rsi_base_url, option="config.rsi_base_url")
-            if not self._upload_headers and not os.environ.get("COSENS_API_KEY"):
+            if not self._upload_headers and not optional_key():
                 raise NotFound("recipe not found locally; configure CoSens credentials to fetch it")
             return CloudRSIClient(
                 _gateway_url=base_url,

@@ -1,4 +1,4 @@
-import { apiKey } from './credentials.js';
+import { apiKey, serviceFetch, serviceJson } from './credentials.js';
 export type ToolReceipt = {call_id: string; output?: string; result?: unknown};
 export class ToolBatchError extends Error {
   constructor(readonly completed: ToolReceipt[], readonly unknownCallId: string | undefined, cause: unknown) {
@@ -161,10 +161,10 @@ export async function dispatch(name: string, args: any, scope: {checkRecipeAcces
         if (!scope.readRecipeExpires || scope.readRecipeExpires <= Date.now()) throw new Error('Recipe read has expired; read it again before learning');
         const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
         if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
-        const currentResponse = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+        const currentResponse = await serviceFetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
         if ([401, 403].includes(currentResponse.status)) scope.revokeRecipeAccess?.();
         if (!currentResponse.ok) throw new Error(`CoSens recipe request failed (${currentResponse.status})`);
-        const current = await currentResponse.json() as any;
+        const current = await serviceJson(currentResponse) as any;
         scope.checkRecipeAccess?.();
         if (!scope.readRecipeExpires || scope.readRecipeExpires <= Date.now()) throw new Error('Recipe read has expired; read it again before learning');
         if (current?.id !== recipe.id || !recipe.versionId || current.active_version_id !== recipe.versionId || current.selected_version?.id !== recipe.versionId) throw new Error('Recipe active version changed; read it again before learning');
@@ -216,14 +216,14 @@ export async function dispatch(name: string, args: any, scope: {checkRecipeAcces
     if (Object.keys(args).length !== 1 || typeof args.recipe_id !== 'string' || !args.recipe_id || ['.','..'].includes(args.recipe_id)) throw new Error('recipe_id must be a valid ID');
     const headers: Record<string,string> = {Authorization:`Bearer ${key}`, 'X-Auth-Type':'api_key', 'X-CoSens-Auth-Type':'api_key'};
     if (scope.virtualUserId) headers['X-Virtual-User-Id'] = scope.virtualUserId;
-    const response = await fetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
+    const response = await serviceFetch(regionBaseUrl.parse(scope.region) + '/api/rsi/recipes/' + encodeURIComponent(args.recipe_id) + '?version=active', {headers, redirect:'manual', signal});
     if (response.status === 404 && (await response.json().catch(() => null))?.error?.code === 'not_found') {
       scope.pendingRecipe = undefined;
       return {error:'recipe_not_found', message:'No active Recipe found. Use only IDs from the current catalogue. Continue without this Recipe.'};
     }
     if ([401, 403].includes(response.status)) scope.revokeRecipeAccess?.();
     if (!response.ok) throw new Error(`CoSens recipe request failed (${response.status})`);
-    const recipe = await response.json() as any;
+    const recipe = await serviceJson(response) as any;
     const selected = recipe?.selected_version;
     if (recipe?.id === args.recipe_id && selected?.id && selected.id === recipe.active_version_id && selected.content) {
       const {formatRecipeMarkdown} = await import('./rsi/recipe-file.js');

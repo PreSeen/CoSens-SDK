@@ -54,3 +54,28 @@ def safe_response_json(response):
         return response.json()
     except ValueError:
         return INVALID_JSON
+
+
+async def recipe_get(client, url, **kwargs):
+    import httpx
+    try:
+        return await client.get(url, **kwargs)
+    except httpx.HTTPError:
+        pass
+    raise httpx.RequestError("CoSens Recipe service could not be reached")
+
+
+def recipe_json(response):
+    import httpx
+    status = getattr(response, "status_code", 200)
+    if not 200 <= status < 300:
+        # Keep the public HTTPStatusError type and status without the original request.
+        request = httpx.Request("GET", "https://redacted.invalid/")
+        raise httpx.HTTPStatusError(
+            f"CoSens Recipe request failed ({status})",
+            request=request, response=httpx.Response(status, request=request),
+        )
+    payload = safe_response_json(response)
+    if payload is INVALID_JSON:
+        raise ValueError("CoSens Recipe returned invalid JSON")
+    return payload

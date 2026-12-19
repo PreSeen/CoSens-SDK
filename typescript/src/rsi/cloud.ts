@@ -252,7 +252,7 @@ export class CloudClient {
       this.#headers.set('X-Auth-Type', 'api_key');
     } else {
       const auth = this.#headers.get('Authorization');
-      if (auth && /^Bearer(?: |$)/i.test(auth))
+      if (this.#headers.get('X-Auth-Type') === 'api_key' && auth && /^Bearer(?: |$)/i.test(auth))
         this.#headers.set('Authorization', 'Bearer ' + apiKey(auth.slice(7)));
     }
     for (const name of ['Content-Type', 'Content-Length', 'Transfer-Encoding', 'Idempotency-Key'])

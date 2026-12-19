@@ -1,7 +1,6 @@
 """Transparent entry point for wrapping an OpenAI-compatible client."""
 
 import os
-from ._credentials import optional_key
 import inspect
 import asyncio
 import hashlib
@@ -16,6 +15,7 @@ from copy import copy
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ._credentials import optional_key, bearer_header, recipe_get, recipe_json
 from .reminder import remind
 from .turn_boundary import parse_turn
 from .context_retrieval import ContextEnricher, ContextScope
@@ -261,13 +261,12 @@ def _recipe_request_ids(request):
 
 
 async def _recipe_catalogue(region, virtual_user_id, key):
-    headers = {"Authorization": f"Bearer {key}", "X-Auth-Type": "api_key"}
+    headers = {"Authorization": bearer_header(key), "X-Auth-Type": "api_key"}
     if virtual_user_id is not None:
         headers["X-Virtual-User-Id"] = virtual_user_id
     async with httpx.AsyncClient(headers=headers, follow_redirects=False) as client:
-        response = await client.get(_region_gateway(region) + "/api/rsi/recipes")
-        response.raise_for_status()
-        rows = response.json()
+        response = await recipe_get(client, _region_gateway(region) + "/api/rsi/recipes")
+        rows = recipe_json(response)
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("invalid recipe list")
     return [{k: v for k, v in row.items() if k in {"recipe_id", "name", "description", "active_version_id"}}
@@ -317,10 +316,16 @@ class Scope:
             return self._scope_state['retrieval']
 
     async def _prepare(self, args, kwargs, turn):
+        key = optional_key()
+        if (turn.continuation or turn.text) and not key:
+            self.last_diagnostic = "CoSens context unavailable: set COSENS_API_KEY to a valid key"
+            request = args[0] if args and isinstance(args[0], dict) else kwargs
+            if request.get("previous_response_id"):
+                self.last_diagnostic += "; model provider history may retain earlier context and cannot be retracted"
+            return args, kwargs, None
         if turn.continuation:
             request = args[0] if args and isinstance(args[0], dict) else kwargs
             items = request.get("messages", request.get("input"))
-            key = optional_key()
             identity = self._context_scope(key).identity if key else None
             ids = _request_ids(request)
             entry = self._context_store.get_entry(identity, ids) if identity else None
@@ -346,10 +351,6 @@ class Scope:
                 request["instructions"] = ((instructions + "\n") if instructions else "") + rule
             return (((request, *args[1:]), kwargs, (context, expires)) if args and isinstance(args[0], dict) else (args, request, (context, expires)))
         if not turn.text or not (self.memory or self.recipes):
-            return args, kwargs, None
-        key = optional_key()
-        if not key:
-            self.last_diagnostic = "CoSens context unavailable: set COSENS_API_KEY to a valid key"
             return args, kwargs, None
         generation = self._context_store.generation()
         gateway = _region_gateway(self.region)

@@ -91,10 +91,36 @@ def test_malformed_response_does_not_expose_json_body():
 
 def test_shared_bearer_validated_before_use():
     with pytest.raises(ValueError, match="COSENS_API_KEY"):
-        CloudRSIClient(region="CN", _shared_headers={"Authorization": "Bearer a b"})
+        CloudRSIClient(region="CN", _shared_headers={"X-Auth-Type": "api_key", "Authorization": "Bearer a b"})
     def reply(request):
         assert request.headers["Authorization"] == "Bearer " + KEY
         return httpx.Response(200, json={})
-    with closing(CloudRSIClient(region="US", _shared_headers={"Authorization": "bearer   " + KEY},
+    with closing(CloudRSIClient(region="US", _shared_headers={"X-Auth-Type": "api_key", "Authorization": "bearer   " + KEY},
                                 transport=httpx.MockTransport(reply))) as client:
         client.recipe_list()
+
+
+@pytest.mark.parametrize('status', [200, 500, None])
+def test_recipe_tool_and_catalogue_detach_request_and_response(status, monkeypatch):
+    from types import SimpleNamespace
+    from cosens.tools import dispatch
+    from cosens.wrapper import _recipe_catalogue
+
+    async def send(self, request, **kwargs):
+        assert request.headers["authorization"] == "Bearer " + KEY
+        if status is None:
+            raise httpx.ConnectError(KEY, request=request)
+        return httpx.Response(status, text=KEY, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, 'send', send)
+    scope = SimpleNamespace(region="US", recipes=True, virtual_user_id=None, _tool_api_key=" " + KEY)
+    for call in (dispatch("cosens_recipe_get", {"recipe_id": "example"}, scope),
+                 _recipe_catalogue("US", None, KEY)):
+        with pytest.raises((httpx.HTTPError, ValueError)) as caught:
+            asyncio.run(call)
+        exc = caught.value
+        assert KEY not in repr((exc, vars(exc)))
+        assert exc.__context__ is None and exc.__cause__ is None
+        if isinstance(exc, httpx.HTTPStatusError):
+            assert "authorization" not in exc.request.headers
+            assert not exc.response.content

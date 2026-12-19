@@ -1,4 +1,4 @@
-import { apiKey } from './credentials.js';
+import { apiKey, serviceFetch, serviceJson } from './credentials.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { remind } from './reminder.js';
 import { parseTurn, type Turn } from './turn-boundary.js';
@@ -244,9 +244,9 @@ function wrapClient<T extends object>(client: T, options: CoSensOptions, savedSt
       const callerSignal: AbortSignal | undefined = args[1]?.signal;
       const fetchJson = async (path: string, body: object | undefined, signal: AbortSignal, shared = false) => {
         const combinedSignal = callerSignal && !shared ? AbortSignal.any([signal, callerSignal]) : signal;
-        const response = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: combinedSignal });
+        const response = await serviceFetch(base + path, { method: body ? 'POST' : 'GET', headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body ? JSON.stringify(body) : undefined, redirect: 'manual', signal: combinedSignal });
         if (!response.ok) throw Object.assign(new Error('CoSens request failed'), { status: response.status });
-        return response.json();
+        return serviceJson(response);
       };
       const enricher = new ContextEnricher({
         profile: (_scope, signal) => fetchJson('/api/memory/user/get', { include_private: false }, signal, true),

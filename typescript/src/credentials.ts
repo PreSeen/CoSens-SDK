@@ -14,3 +14,16 @@ export function redactData(value: unknown, redact: (text: string) => string): un
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactData(item, redact)]));
   return value;
 }
+
+export async function serviceFetch(url: string, options: RequestInit): Promise<Response> {
+  try { return await fetch(url, options); }
+  catch {
+    if (options.signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
+    throw new Error('CoSens service could not be reached');
+  }
+}
+
+export async function serviceJson(response: Response) {
+  try { return await response.json(); }
+  catch { throw new Error('CoSens returned invalid JSON'); }
+}
