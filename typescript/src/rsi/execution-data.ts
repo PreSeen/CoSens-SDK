@@ -67,6 +67,7 @@ export function upgradeExecution(row: LegacyExecution): Execution {
     result: result
       ? {
           test_status: result.test_status,
+          ...(result.learning_decision ? { learning_decision: result.learning_decision } : {}),
           ...(result.score === undefined ? {} : { score: result.score }),
           provisional: result.provisional,
           published: result.published ?? result.activated ?? false,

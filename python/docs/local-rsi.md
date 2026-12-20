@@ -1,13 +1,13 @@
 # CoSens RSI SDK 接口文档
 
-云端模式默认启用，本地模式使用 SQLite schema v10。`recipe_get()` 返回 Recipe 文件的 `storage_path`。TS 从 `cosens-sdk/rsi` 导入，Python 从 `cosens.rsi` 导入。
+云端模式默认启用，本地模式使用 SQLite schema v10。`recipe_get()` 返回 Recipe 文件的 `storage_path`。TS 从 `cosens/rsi` 导入，Python 从 `cosens.rsi` 导入。
 
 ```text
 Agent 启动 → recover()
 任务开始 → recipe_list() → Agent 选择可用版本 → recipe_get(recipe_id, version_id)
 交付确认 → execution_create（上下文和文件）
 查看任务卡片 → task_list() → task_get(task_id)
-新 Recipe 生成并回放 → SDK 激活本地版本
+召回经验 → 生成候选并对照回放 → 预检反馈 → 激活胜出的版本 → 写回验证结果
 澄清完成 → SDK 冻结最终 ZIP → App 按 task_id 调用 recipes_upsert
 ```
 
@@ -58,7 +58,7 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 
 | 方法 | 必填参数 | 选填参数 | 返回与用途 |
 | --- | --- | --- | --- |
-| `execution_create` | `evidence`（对象）、`idempotency_key`（非空字符串） | `recipe_reference`（对象），参数见下表。 | 排队创建 Execution，返回执行的 `id` 和关联的 `recipe_id`。 |
+| `execution_create` | `evidence`（对象）、`idempotency_key`（非空字符串） | `recipe_reference`（对象）、`clarification_mode`（默认 `"required"`）。 | 排队创建 Execution，返回执行的 `id` 和关联的 `recipe_id`。 |
 | `execution_get` | `execution_id`（字符串） | 无 | 读取名称、阶段、进度、问题、测试结果和错误。 |
 | `execution_list` | 无 | `query`，提供时须含 `execution_ids: string[]`（Python 为 `list[str]`）。 | 返回 Execution 列表。 |
 | `task_list` | 无 | 无 | 本地模式。每个任务返回一条卡片摘要，包含当前执行的状态、进度和待答问题数量。 |
@@ -75,6 +75,42 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | `recipe_test` | `execution_id`、`recipe_id`、`version_id`、`rubrics_version_id`（均为字符串） | 无 | 在活动 Execution 内安排指定版本测试。 |
 | `recipe_version_set_archived` | `recipe_id`、`version_id`（字符串）、`archived`（布尔值） | 无 | `true` 归档版本，`false` 恢复最近发布的版本。返回两个 ID 和归档状态。 |
 
+### 经验学习
+
+交付确认后，直接调用 `execution_create`。每次学习都会读写当前账号的 Memory。云端由 Worker 使用本次调用者的授权。本地 Worker 使用 `COSENS_API_KEY`，按创建任务时的 `region` 访问 Memory，省略区域时使用 US。模型的 `api_key` 只用于模型调用。运行学习任务需要对应账号的 Memory 读写权限。
+
+普通经验和带有模式的经验共用 Memory 的记录、检索、列表和详情。经验模式在记录的 `pattern` 字段中保存状态、版本、复现次数、根因和副作用。Python 使用 `memory_experience_search(query=...)`、`get_memory_items()` 和 `get_memory_experience(experience_id)` 查询。搜索同时返回普通经验和已有模式。若当前证据支持普通经验的场景和动作，SDK 可在保留两者及原有结果的前提下，为同一 ID 添加模式。原始记忆片段仍通过 `memory_recall` 查询。
+
+SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合当前学习材料提取最多 6 条有证据的模式，并生成最多 4 条条件规则。执行器只接收编译后的 Recipe、评分要求和获准回放的输入。经验 ID、证据引用和历史评价留在学习侧。
+
+如果宿主已确认当前交付使用了哪些 Memory 片段，可在创建时提交 `evidence.episode_uuids`。SDK 将这些引用随任务保存，在澄清续跑和重启时保留。提交相同幂等键时，来源列表必须一致。经验写回会附带实际评测的 `recipe_id`、`recipe_version_id` 和宿主提交的来源列表。移除规则后取得改进时，被移除规则的反馈关联包含该规则的候选版本。Memory 校验片段归属。
+
+经验模式的 `history` 按修订倒序提供至多八条先前带规则的归因。当前一次没有结论时，生成器仍可核对之前的正负反馈。未发布只表明该候选未被采用。历史只供学习参考，不能充当本轮证据。若模型为同一模式另起标签，只有类型、场景、根因和动作全部相同且唯一命中本次召回时才沿用原修订。多个同名候选需要明确指定经验 ID。
+
+检索结果的可选 `context` 包含关联的记忆片段、实体和其他经验 ID。生成器将它们作为历史参考，当前规则仍须引用本次学习材料。SDK 不会从这些检索结果、文件定位符或模型输出推断本次交付的来源 ID。
+
+每条新规则必须说明适用条件 `when`、不同的排除条件 `do_not_apply_when` 和动作 `instruction`。三者一起进入 Recipe 和逐条归因。任意一处变化都视为规则变更。历史经验里的环境限制仅供参考，当前任务、宿主能力和工具实际结果优先。只记录 `scripts_disabled`、`package_read_only` 和 `strict_json` 等已知限制，不把工具报错写入经验。
+
+首次学习要求回放通过。更新时，候选和原版本使用同一份当前任务输入、评分标准和客观检查。候选必须通过且已评分的单项不能下降，原版本通过时还要求总分提高。当前的适用条件自动组成描述。生成器提供的自由文本不进入执行正文，正文只包含宿主约束和保留的原子规则。已有包资源仍按原路径暂存。
+
+首次学习最多验证两个私有子集。更新时，原版通过且满分或所有规则都没有变化时跳过额外回放。其余情况如果出现单项退化，模型可通过前后工具名、评分证据摘要和检查结果提议移除一组规则。优先测试该组合，再尝试只保留针对失败的规则、逐条移除等候选。每轮更新最多回放四个不同子集，精简版胜出即可停止。一组规则共同移除的效果不能归给组内单条规则。删除唯一规则的私有对照只用于归因，不发布空规则版本。若拟替换原版的优势仅来自模型评分，另用新工作区各复测一次候选和原版。首次学习靠删去规则才胜出时，比较精简版和完整版。复测未能再次胜出就不发布。复测与逐条归因单独保存，均不增加公开的测试记录。只有胜出的精简版本会成为正式候选。连续两轮没有读到新证据或进入末轮时，评估器只能提交评分。必评项不可验证时停止发布。
+
+只有完整版本发布、单一来源的规则有独立正向证据且没有相反证据，才能将对应经验标为已验证。平局、多来源或证据不足不会把已有验证抹掉。仅有一次模型评分支持移除时，记录为疑似有害 `suspected_harmful`。只有对应的确定性检查从失败转为通过，或精简版复测再次胜过完整版，才记为 `harmful`。
+
+查看 `result.learning_decision` 区分 `promote`（选中候选）、`keep`（未选中候选）和 `no_action`（沿用原版本，跳过回放）。用 `result.published` 确认实际发布结果。按 `test_results[].version_id` 匹配各版本评分。显式调用 `recipe_test` 不触发经验读写。
+
+发布前按整批事件预检，发布确认后提交同一批次。Memory 在一个数据库事务中更新经验、事件及图投影任务。预检不锁定未来版本，跨服务操作仍可能在发布后失败。`result.feedback_pending=true` 表示发布已确认，经验回执尚未确认。核对错误码再处理，版本冲突不能直接覆盖。
+
+### 回放工具的重复操作
+
+执行器按轮检查证据读取、文件读写的返回内容和路径。整轮没有新结果时，提醒模型总结或修正。连续两轮没有新结果时，轨迹记录 `stop_reason=repeated_tool_results`，停止继续请求模型，保留文件供原有校验和独立评分使用。停止本身不代表任务完成。脚本可能改变工作区，因此调用脚本后重新记录文件和证据结果。
+
+### 确定性 JSON 校验
+
+例如提交 `{"path":"confirmed.json","role":"artifact","verify_json_as":"report.json"}`。SDK 将已确认的交付件冻结为本次回放的参考。执行器无法读取参考文件。新生成的 Recipe 会明确要求 JSON 交付件只包含原始 JSON，不加 Markdown 代码围栏或解释。生成时还会提示保留任务指定的字段集合，额外分析单独交付，随输入变化的键保持动态。移除单条规则的对照也保留纯 JSON 要求。宿主将新输出和参考文件逐项比较，对象字段顺序和空白可以不同，数组顺序、字段集合、值及类型必须一致。整数与小数表示分开校验。输入必须是键唯一的 UTF-8 JSON。每次提交同一路径只能声明一次，后续补充的同路径参考覆盖旧参考。
+
+`test_results[].checks` 中的 `json_equals` 仅返回路径与通过状态。即使模型评分为 1，缺失输出、格式无效或内容不同仍会阻止发布。开放式交付省略该字段。此检查用于已确认交付的当前输入回放，其他输入需要单独提供对应交付件。
+
 ### `execution_create()` 的材料参数
 
 | 参数 | 必填条件 | 类型和用途 |
@@ -83,9 +119,11 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | `evidence.context_path` | 必填。 | 上下文文件路径。 |
 | `evidence.files` | 本地模式和 TS 云端模式必填。Python 云端模式可省略，默认 `[]`。 | 文件项数组，无附加文件时传 `[]`。本地模式下，附加文件与参考 Recipe、`input_text` 生成的文件合计最多 1000 个。 |
 | `evidence.created_at` | 云端模式选填，也用于 `execution_append_evidence()`。 | 材料的原始创建时间，使用带 `Z` 或 UTC 偏移的 ISO 8601 日期时间。原始时间未知时省略。 |
+| `evidence.episode_uuids` | 选填，仅用于 `execution_create()`。 | 当前账号下已知的来源片段 UUID 数组，最多 16 个，不能重复，每个 1 至 256 字符。未知时省略。 |
 | `evidence.input_text` | 选填，仅用于 `execution_create()`。 | 用于回放的用户原文。须含非空白字符且不能含 NUL。SDK 将原文保存为 UTF-8 的 `task-input.txt`，角色为 `input`。 |
 | `evidence.files[].path` | 每个文件项必填。 | 本地文件路径。 |
 | `evidence.files[].role` | 每个文件项必填。 | 取值 `input`、`artifact`、`reference` 或 `feedback`。 |
+| `evidence.files[].verify_json_as` | 选填，仅适用于 `artifact`。 | 对于答案唯一的 JSON 交付件，传入回放应生成的相对文件路径，如 `report.json`。 |
 | `recipe_reference` | 选填，Python 可传 `None`。 | 对象，指定一份供首轮生成参考的 Recipe。 |
 | `recipe_reference.path` | 提供参考对象时必填。 | 参考 Recipe 的本地文件路径，支持直接使用已有版本的 `RECIPE.md`。 |
 | `recipe_reference.recipe_id` | 选填。 | 字符串。传入时关联已有 Recipe，新版本归到该 ID。省略或在 Python 中传 `None` 时，使用参考文件学习并新建 Recipe。 |
@@ -140,6 +178,8 @@ run = client.execution_create(
 ### 本地材料预检
 
 本地创建任务和追加材料时，`input` 和 `artifact` 每个文件最多 20 MiB（20,971,520 字节），无需配置。其他附件、单独输入的 `input_text` 和脚本输出仍各限 4 MiB。每批附件合计最多 32 MiB、1,000 项，context 另计。
+
+预检可沿用创建请求的 `episode_uuids` 和 `verify_json_as`，来源 ID 不计入附件大小。同一批不能重复声明同一输出路径。预检只读取文件元数据，提交时才在流式复制后的快照上解析参考 JSON。
 
 调用 `client.preflight_materials({"context_path": context_path, "files": files})` 可在提交前获取 `attachment_count`、`attachment_bytes`、`context_bytes` 和 `issues`。预检只读取文件元数据。更新 Recipe 时把已解析的基础版本以 `recipe` 角色放入预检清单一次。单独的 `input_text` 作为同名字段传入，按 UTF-8 字节计量。
 
@@ -236,9 +276,9 @@ recipe_file = (
 
 首次学习时，`execution_ids` 包含本次 Execution 的 ID。已有 Recipe 没有关联执行时返回 `[]`。未归档的 Execution 按创建时间从新到旧排序，创建时间相同时按 ID 倒序。
 
-`active_version_id` 表示 Recipe 当前可用的版本。新版本可以在待澄清时激活，对应 Execution 的 `result.provisional` 为 `true`。任务进度和澄清状态通过 `task_list()` 或 `task_get()` 读取。手动归档可用版本后，条目仍在列表，可用版本 ID 变为 `null`。恢复时可用 `recipe_get(recipe_id, "latest")`（Python 用 `version="latest"`）读取 `latest_qualified_version_id`，再调用 `recipe_version_set_archived`。
+`active_version_id` 表示 Recipe 当前可用的版本。默认需要回答所有必要的澄清问题才能激活新版本。待澄清时 `result.provisional` 为 `true`。任务进度和澄清状态通过 `task_list()` 或 `task_get()` 读取。手动归档可用版本后，条目仍在列表，可用版本 ID 变为 `null`。恢复时可用 `recipe_get(recipe_id, "latest")`（Python 用 `version="latest"`）读取 `latest_qualified_version_id`，再调用 `recipe_version_set_archived`。
 
-上一个可用版本保留到编号更高的版本激活。低分或无法评分的新 Recipe 也可以激活，评分留在测试详情中。显式复测仍按 Rubric 判断是否可以发布。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本。
+上一个可用版本保留到编号更高的版本激活。候选未通过或无法验证时，保留现有版本。显式复测仍按 Rubric 判断是否可以发布。切换和旧版归档在同一个事务完成。旧版可按 ID 读取，`selected_version.archived` 表示所查版本的归档状态。恢复仅支持最近发布的版本。手动归档只作用于指定版本。
 
 用 `rubrics_get(recipe_id, recipe_version_id=version_id)` 读取指定版本关联的评分标准。云端通过 `GET /api/rsi/recipes/{recipe_id}/versions/{recipe_version_id}/rubrics` 查询。导入的 ZIP 版本若没有评分标准关联，查询返回 `not_found`。
 
@@ -260,7 +300,7 @@ TS 用 `execution_list({ execution_ids: [id1, id2] })`，Python 用 `execution_l
 | `recipe_id` | `execution_create` 返回的关联 Recipe ID。尚未绑定 Recipe 的历史执行可能为 `null`。 |
 | `recipe_version_id`, `rubrics_version_id` | 候选版本和实际采用的评分标准版本，相应阶段完成前为 `null`。 |
 | `test_results[]` | 所有测试轮次的记录，可按 `input_revision` 选择本轮评分。 |
-| `result` | 流程结束后包含 `test_status`、`provisional` 和 `published`。新生成的本地 Recipe 还返回 `score`，无法评分时为 `null`。`published` 表示完成时的发布结果，当前可用版本以 `recipe_list()` 为准。未完成时整项为 `null`。 |
+| `result` | 流程结束后包含 `test_status`、`provisional` 和 `published`。学习任务还返回 `learning_decision`。新生成的本地 Recipe 还返回 `score`，无法评分时为 `null`。`published` 表示完成时的发布结果，当前可用版本以 `recipe_list()` 为准。未完成时整项为 `null`。 |
 | `error` | 失败信息，含 `code`、`type`、`stage`，有上游状态时含 `upstream_status`。无错误时为 `null`。 |
 
 新版首次打开数据目录时，会在同一事务中将旧业务记录迁到 `executions`、`recipes`，删除废弃字段和通用的 `objects` 表。升级前先停止旧版本 Worker。升级后使用同一版本的 SDK 读取和写入该数据目录。查看生成状态时，从 Execution 顶层读取 `stage` 和当前输入对应的候选 `recipe_version_id`。如果追加过证据，可按版本查 Recipe，并核对 `selected_version.provenance` 中的 `execution_id` 和 `input_revision`。用 `result.published` 展示最终的发布结果。
@@ -331,7 +371,7 @@ TS 用 `await client.recover({ recipe_id: recipeId })`，Python 用 `client.reco
 
 ### 失败任务的显式重试
 
-任务卡片上的「重试」调用 `recover`，同时传入 `recipe_id` 和 `retry_key`。SDK 找到该 Recipe 最近的 Execution，接受状态为 `failed`、错误码为 `timeout` 的模型调用超时。旧版本仍可用时，也可以重试这条最近失败的 Execution。普通恢复调用沿用上面的条件。
+任务卡片上的「重试」调用 `recover`，同时传入 `recipe_id` 和 `retry_key`。SDK 找到该 Recipe 最近的 Execution，接受状态为 `failed`、错误码为 `timeout` 的模型调用超时。旧版本仍可用时，也可以重试这条最近失败的 Execution。若错误码为 `memory_request_failed` 且反馈仍待确认，只有输入修订号与当前激活版本均匹配才可重试。SDK 按原事件 ID 重送已保存的批次，跳过模型调用和发布。
 
 重试保留 Recipe ID、Execution ID、材料快照、已保存的候选版本和 LangGraph 断点。新 Client 使用原 `model_id` 和 `base_url`、同一 `config.credential_scope` 和当前有效的 `api_key`。旧任务没有 `credential_scope` 时，重试匹配原凭证绑定。调用 `recover` 会调度 Worker，即使 Client 设置了 `auto_start: false`。
 
@@ -354,6 +394,9 @@ execution = client.execution_get(retry["execution_id"])
 | TS 方法 | Python 方法 | 必填参数（TS / Python） | 选填参数和默认值（TS / Python） | 服务接口 |
 | --- | --- | --- | --- | --- |
 | `memoryRecall` | `memory_recall` | `query`（字符串） | `tokenBudget` / `token_budget`（整数，默认 1000，范围 1–8000） | `POST /memory/recall` |
+| `memoryExperienceSearch` | `memory_experience_search` | `query` | `limit`（默认 10，范围 1–50） | `POST /memory/experiences/search` |
+| `memoryExperienceUpsert` | `memory_experience_upsert` | `experienceId` / `experience_id`、`situation`、`action` | `result`、`pattern`（包含事件 ID 和预期版本） | `POST /memory/experiences/upsert` |
+| `memoryExperienceBatch` | `memory_experience_batch` | `items`（1–6 条带模式事件的经验） | `validateOnly` / `validate_only`（默认关闭，开启只预检） | `POST /memory/experiences/batch` |
 | `memoryIngest` | `memory_ingest` | `content`（字符串）、`requestKey` / `request_key`（1–256 字符） | `sourceKind` / `source_kind`（默认 `"decision"`）、`durable`（布尔值，默认 `true`）、`sourceId` / `source_id`（非空字符串）、`expectedRevision` / `expected_revision`（非负整数） | `POST /memory/ingest` |
 | `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/v1/files` |
 | `documentUpload` | `document_upload` | `fileIds` / `file_ids`（文件 ID 数组） | `threadId` / `thread_id`、`source`、`scope`（`personal` 默认、`company`、`team:<team_id>`）、`mode`（`auto` 默认、`event`、`semantic`、`graph`）、`distill`（`auto` 默认、`true`、`false`；`true` 不能与 `mode=event` 同用）、`summary`、`background`、`createdAt` / `created_at`（带时区的 ISO 8601）、`waitSeconds` / `wait_seconds`（0–3600，默认 0；经网关请用 0 或较短的值，见下文） | `POST /memory/document/upload` |
@@ -363,14 +406,14 @@ execution = client.execution_get(retry["execution_id"])
 | `getMemoryExperience` | `get_memory_experience` | `experienceId` / `experience_id`（经验 ID） | `revision`（版本号） | `GET /memory/experiences/{experience_id}` |
 | `getMemory` | `get_memory` | 无 | 无 | `GET /memory` |
 
-`memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 为召回条目。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码、请求 ID 和结构化的 `details`。
+`memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 保留原始记忆。有匹配且剩余预算足够时，`experiences` 单独返回已验证的经验模式，可含来源、实体和 Recipe 版本引用。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码、请求 ID 和结构化的 `details`。
 
 文档上传分两步。先用 `uploadFile` / `upload_file` 把文件存入 CoSens 文件服务（单个文件上限 100 MiB），再把返回的 `file_id` 交给 `documentUpload` / `document_upload`。上传 zip 时传 `unpack`，返回 `files`（每个解包文件一个 `file_id`）和 `skipped`；未解包的 zip 不能作为文档。两步使用同一个 API Key 和 Virtual User。文件服务默认地址是 `https://api.cosens.ai`；在 `uploadFile` / `upload_file` 上，`baseUrl` / `base_url` 指文件服务地址。`documentUpload` / `document_upload` 返回 `batch_id`、逐文件的 `files` 和被拒的 `rejected`。全部文件被拒时抛出 `MemoryError`，`details.rejected` / `details["rejected"]` 列出每个文件的 `error`（`code`、`message`、`retryable`）。
 
 受理不等于处理完成：`files` 里的条目可能是 `status="failed"`，只有 `recall_ready` 为 `true` 才确认可检索。`wait_seconds` 的服务端上限是 3600，但网关按自己的时限结束请求（默认网关最长 60 秒，含受理文件的时间），被结束的请求拿不到响应和 `batch_id`，而文件可能已经受理。经网关请用 0，确需等待时只设较短的值。结果用返回的 `batch_id` 查询：`getDocumentBatch` / `get_document_batch` 返回批次 `status` 和逐文件状态。请求被结束而拿不到响应时，用同一个 API Key 和 Virtual User 重新提交原请求：`file_ids`、`scope`、`mode`、`distill` 等参数保持不变，只把 `wait_seconds` 改为 0；目标范围和处理参数相同、内容完全相同的文件复用已有文档。
 
 ```ts
-import { uploadFile, documentUpload, getDocumentBatch } from 'cosens-sdk/memory';
+import { uploadFile, documentUpload, getDocumentBatch } from 'cosens/memory';
 
 const { file_id } = await uploadFile({ path: './report.pdf' });
 const batch = await documentUpload({ fileIds: [file_id] });
@@ -386,7 +429,7 @@ status = await get_document_batch(batch["batch_id"])
 ```
 
 ```ts
-import { memoryRecall } from 'cosens-sdk/memory';
+import { memoryRecall } from 'cosens/memory';
 
 const { items } = await memoryRecall({ query: taskIntent });
 ```

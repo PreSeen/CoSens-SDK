@@ -28,7 +28,23 @@ export interface MemoryIngest extends MemoryEndpointOptions, VirtualUserSelectio
   sourceId?: string;
   expectedRevision?: number;
 }
+export interface RecalledExperiencePattern {
+  type: 'experience_pattern';
+  experience_id: string;
+  revision: number;
+  kind: 'failure_pattern' | 'success_pattern';
+  status: 'addressed';
+  situation: string;
+  action: string;
+  result?: string;
+  root_cause: string;
+  episode_uuids?: string[];
+  entity_uuids?: string[];
+  recipes?: { recipe_id: string; version_id: string }[];
+  related_experience_ids?: string[];
+}
 export interface MemoryRecallResult extends Record<string, unknown> {
+  experiences?: RecalledExperiencePattern[];
   items: Record<string, unknown>[];
 }
 export interface FileUploadOptions extends MemoryEndpointOptions, VirtualUserSelection {
@@ -150,6 +166,77 @@ export function memoryRecall(options: MemoryEndpointOptions & VirtualUserSelecti
   }, options, options);
 }
 
+export function memoryExperienceSearch(options: MemoryEndpointOptions & VirtualUserSelection & {
+  query: string;
+  limit?: number;
+}) {
+  const { query, limit = 10 } = options;
+  return request<MemoryRecallResult>('POST', '/experiences/search', {
+    query,
+    limit: boundedInteger(limit, 'limit', 1, 50),
+  }, options, options);
+}
+
+export type EnvironmentConstraint = 'scripts_disabled' | 'strict_json' | 'package_read_only';
+
+export interface RuleAttribution {
+  rule_id: string;
+  when?: string;
+  do_not_apply_when?: string;
+  instruction?: string;
+  verdict: 'helpful' | 'harmful' | 'suspected_harmful' | 'neutral' | 'inconclusive';
+  comparison_version_id?: string;
+  score: number | null;
+  comparison_score: number | null;
+}
+
+export type ExperiencePatternEvent = {
+  published?: boolean;
+  attribution?: RuleAttribution[];
+  environment_constraints?: EnvironmentConstraint[];
+  episode_uuids?: string[];
+  event_id: string;
+  expected_revision: number;
+  kind: 'failure_pattern' | 'success_pattern';
+  root_cause: string;
+  source_ref: string;
+  outcome: 'observed' | 'accepted' | 'rejected' | 'helpful' | 'harmful' | 'suspected_harmful';
+  note?: string;
+  merge_from?: { experience_id: string; revision: number }[];
+} & ({ recipe_id: string; recipe_version_id: string } | { recipe_id?: never; recipe_version_id?: never });
+
+export function memoryExperienceUpsert(options: MemoryEndpointOptions & VirtualUserSelection & {
+  experienceId: string;
+  situation: string;
+  action: string;
+  result?: string;
+  pattern?: ExperiencePatternEvent;
+}) {
+  const { experienceId, situation, action, result, pattern } = options;
+  return request<{ experience_id: string; revision?: number }>('POST', '/experiences/upsert', {
+    experience_id: experienceId, situation, action, result, pattern,
+  }, options, options);
+}
+
+export interface ExperienceBatchItem {
+  experience_id: string;
+  situation: string;
+  action: string;
+  result?: string;
+  pattern: ExperiencePatternEvent;
+}
+
+export function memoryExperienceBatch(options: MemoryEndpointOptions & VirtualUserSelection & {
+  items: ExperienceBatchItem[];
+  validateOnly?: boolean;
+}) {
+  const { items, validateOnly = false } = options;
+  if (!Array.isArray(items) || items.length < 1 || items.length > 6 || typeof validateOnly !== 'boolean')
+    throw new TypeError('Expected 1–6 items and a boolean validateOnly');
+  return request<{ items: { experience_id: string; revision: number }[] }>('POST', '/experiences/batch', {
+    items, validate_only: validateOnly,
+  }, options, options);
+}
 
 function rejectIdentityOptions(options: object) {
   for (const key of ['user_id', 'userId', 'graph_id', 'graphId', 'graph_ids', 'graphIds'])

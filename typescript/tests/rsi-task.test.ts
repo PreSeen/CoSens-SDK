@@ -1,3 +1,4 @@
+import { proposalFields } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -208,8 +209,8 @@ test('append stores the context only when it changes and analysis reads the late
         rubrics: { criteria: [{ id: 'answer', description: 'Write the answer', source: 'agent_inference' }] },
       };
     },
-    async generate() {
-      return { name: 'Write the answer', description: 'Write the answer.', instructions: 'Write 42 to answer.txt.' };
+    async generate(_context, files) {
+      return { ...proposalFields(files), name: 'Write the answer', description: 'Write the answer.', instructions: 'Write 42 to answer.txt.' };
     },
     async execute(_context, _files, workspace) {
       writeFileSync(join(workspace, 'answer.txt'), '42');

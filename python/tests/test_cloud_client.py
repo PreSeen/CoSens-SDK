@@ -144,6 +144,7 @@ def test_create_uploads_only_declared_evidence(tmp_path, input_text, mode):
     assert request["headers"]["user-agent"].startswith("cosens-sdk-python/")
     body = request["body"]
     assert body["idempotency_key"] == "delivery-1"
+    assert "experience_mode" not in body
     assert body.get("clarification_mode") == ("unattended" if mode == "unattended" else None)
     assert body["context"] == {"name": "context.txt", "content": "[user] weekly report", "encoding": "utf-8"}
     expected_names = ["sales.csv", "chart.png", "RECIPE.md"]
@@ -484,6 +485,34 @@ def test_recipe_destination_matches_only_the_same_base_and_virtual_user():
     assert not _matches_recipe_destination({**current, "virtual_user_id": "vu2"}, current)
     for base in (cn, cn + "/api", cn + "/api/v1", cn + "/v1", "https://other.test/api/rsi"):
         assert not _matches_recipe_destination({"base_url": base, "virtual_user_id": "vu1"}, current)
+
+
+def test_cloud_create_carries_only_declared_source_episodes(tmp_path):
+    context = tmp_path / "context.md"
+    context.write_text("Report")
+    evidence = {"context_path": str(context), "files": []}
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", transport=transport)
+    client.execution_create(evidence={**evidence, "episode_uuids": ["ep-a"]}, idempotency_key="create")
+    assert seen[0]["body"]["episode_uuids"] == ["ep-a"]
+    for invalid in [[" "], ["x" * 257], ["a", "a"], list(map(str, range(17)))]:
+        with pytest.raises(ValueError):
+            client.execution_create(evidence={**evidence, "episode_uuids": invalid}, idempotency_key="other")
+    assert len(seen) == 1
+
+
+def test_cloud_forwards_verified_json_artifact(tmp_path):
+    context = tmp_path / "context.md"
+    context.write_text("Report")
+    artifact = tmp_path / "confirmed.json"
+    artifact.write_text('{"ids": []}')
+    transport, seen = recording()
+    client = CloudRSIClient(api_key="fixture", transport=transport)
+    client.execution_create(evidence={"context_path": str(context), "files": [
+        {"role": "artifact", "path": str(artifact), "verify_json_as": "report.json"},
+    ]}, idempotency_key="json")
+    file, = seen[0]["body"]["files"]
+    assert file["verify_json_as"] == "report.json" and file["role"] == "artifact"
 
 
 def test_cloud_material_diagnostics_survive_transport():

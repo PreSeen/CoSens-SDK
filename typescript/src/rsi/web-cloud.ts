@@ -10,11 +10,11 @@ import {
   type RecipeUpsertOptions,
   type RecipeUpsertResult,
 } from './cloud-core.js';
-import { EvidenceCreatedAtSchema, TASK_INPUT_FILENAME, TaskInputTextSchema } from './models.js';
+import { EpisodeUUIDsSchema, EvidenceCreatedAtSchema, TASK_INPUT_FILENAME, TaskInputTextSchema } from './models.js';
 
 /** A document sent to cloud RSI: UTF-8 text, or bytes (sent as text when they are UTF-8, else base64). */
 export type CloudDocument = { name: string; content: string | Uint8Array };
-export type CloudEvidenceFile = CloudDocument & { role: string };
+export type CloudEvidenceFile = CloudDocument & { role: string; verify_json_as?: string };
 export type CloudEvidence = {
   /** The task context; required by execution_create, optional on an append. */
   context?: CloudDocument;
@@ -24,7 +24,8 @@ export type CloudEvidence = {
 /** A Recipe the execution should start from, as the content of its file. */
 export type CloudRecipeReference = CloudDocument & { recipe_id?: string };
 
-type Upload = { name: string; content: string; encoding: 'utf-8' | 'base64'; role?: string; recipe_id?: string };
+type UploadFields = { role?: string; recipe_id?: string; verify_json_as?: string };
+type Upload = { name: string; content: string; encoding: 'utf-8' | 'base64' } & UploadFields;
 
 function base64(bytes: Uint8Array): string {
   let binary = '';
@@ -33,7 +34,7 @@ function base64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function upload(document: CloudDocument, label: string, extra: { role?: string; recipe_id?: string } = {}): Upload {
+function upload(document: CloudDocument, label: string, extra: UploadFields = {}): Upload {
   const { name, content } = document ?? ({} as CloudDocument);
   if (typeof name !== 'string' || !name.trim() || /[\/\\\x00-\x1f\x7f]/.test(name))
     throw new TypeError(`${label} needs a file name without path separators`);
@@ -59,7 +60,7 @@ function evidenceBody(evidence: CloudEvidence, recipeReference?: CloudRecipeRefe
     if (!file?.role) throw new TypeError('each evidence file needs name, content and role');
     if (file.role === 'recipe')
       throw new TypeError('supply the Recipe using execution_create.recipe_reference');
-    files.push(upload(file, 'each evidence file', { role: file.role }));
+    files.push(upload(file, 'each evidence file', { role: file.role, verify_json_as: file.verify_json_as }));
   }
   if (recipeReference !== undefined) {
     const { recipe_id } = recipeReference;
@@ -86,7 +87,7 @@ function aborted(signal?: AbortSignal) {
  */
 export class CloudClient extends CloudClientBase {
   async execution_create(request: {
-    evidence: CloudEvidence & { input_text?: string };
+    evidence: CloudEvidence & { input_text?: string; episode_uuids?: string[] };
     idempotency_key: string;
     recipe_reference?: CloudRecipeReference;
     clarification_mode?: 'required' | 'unattended';
@@ -94,6 +95,7 @@ export class CloudClient extends CloudClientBase {
     if (!request?.idempotency_key)
       throw new TypeError('idempotency_key must be a nonempty string');
     const clarificationMode = z.enum(['required', 'unattended']).default('required').parse(request.clarification_mode);
+    const episode_uuids = EpisodeUUIDsSchema.optional().parse(request.evidence?.episode_uuids);
     const inputText = TaskInputTextSchema.optional().parse(request.evidence?.input_text);
     aborted(signal);
     const evidence = evidenceBody(request.evidence, request.recipe_reference);
@@ -103,6 +105,7 @@ export class CloudClient extends CloudClientBase {
       signal,
       body: {
         idempotency_key: request.idempotency_key,
+        ...(episode_uuids?.length ? { episode_uuids } : {}),
         ...(clarificationMode === 'unattended' ? { clarification_mode: clarificationMode } : {}),
         ...evidence,
       },
@@ -110,6 +113,8 @@ export class CloudClient extends CloudClientBase {
   }
 
   async execution_append_evidence(id: string, evidence: CloudEvidence) {
+    if (Object.hasOwn(evidence ?? {}, 'episode_uuids'))
+      throw new TypeError('episode_uuids requires execution_create');
     if (Object.hasOwn(evidence ?? {}, 'input_text'))
       throw new TypeError('input_text requires execution_create');
     return this.request('POST', `/executions/${segment(id)}/evidence`, {

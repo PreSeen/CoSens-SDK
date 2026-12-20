@@ -2,6 +2,12 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Unreleased
+
+- Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare up to two changed rules against the full Recipe. A passing incumbent at the score ceiling skips rule trials.
+- Hosts can set `verify_json_as` on a confirmed JSON artifact to require an exact structured match during replay.
+- Learning requires Memory's batch endpoint. Activation records pending feedback so a retry can deliver the same events without another model run or publication.
+
 ## TypeScript 0.11.2
 
 - The cloud `CloudClient` works in Cloudflare Workers. Every RSI call used to fail there with `service_unavailable`, because Workers refuse the fetch option `redirect: 'error'`. A redirect answer is still refused, now with the code `redirect_not_followed`.

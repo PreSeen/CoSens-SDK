@@ -1,3 +1,4 @@
+import { proposalFields, memoryResponse } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -58,6 +59,8 @@ test('GPT-6.2 Sol Recipe analysis and generation use Responses function calling'
   const requests: Array<{ url: string; body: ResponsesRequest }> = [];
   const reasoning = { type: 'reasoning', id: 'rs_analysis', summary: [], encrypted_content: 'fixture-encrypted' };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const memory = memoryResponse(url, options);
+    if (memory) return memory;
     const body = JSON.parse(String(options.body)) as ResponsesRequest;
     requests.push({ url: String(url), body });
     if (!String(url).endsWith('/v1/responses')) {
@@ -87,6 +90,7 @@ test('GPT-6.2 Sol Recipe analysis and generation use Responses function calling'
       }
     } else if (names.has('RecipeContent')) {
       output.push(toolCall('RecipeContent', {
+        ...proposalFields(JSON.parse(body.input.find((item) => item.role === 'user')!.content!).evidence_catalog),
         name: 'Summarize work', description: 'Extract the main points', instructions: 'Write a short summary.',
       }, 'generate'));
     } else {

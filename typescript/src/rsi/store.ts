@@ -552,6 +552,7 @@ export class Store {
     operation_key?: string,
     provenance: Record<string, unknown> = {},
     recipeMarkdown?: string,
+    versionId = uid('version'),
   ): Version<C> {
     if (operation_key) {
       const prev = this.operation<C>(operation_key);
@@ -563,7 +564,7 @@ export class Store {
       )
       .get(obj.id) as { number: number };
     const version = {
-      id: uid('version'),
+      id: versionId,
       object_id: obj.id,
       number,
       content,

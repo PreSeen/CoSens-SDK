@@ -13,6 +13,7 @@ from .store import uid
 
 def failure_details(exc, stage):
     """Keep actionable status metadata, never upstream bodies, headers or prompts."""
+    from ..memory import MemoryError as MemoryRequestError
     from .chat_completions import ModelStatusError
 
     details = {
@@ -20,6 +21,10 @@ def failure_details(exc, stage):
         "type": type(exc).__name__,
         "stage": stage,
     }
+    if isinstance(exc, MemoryRequestError):
+        details["code"] = "memory_conflict" if exc.status == 409 else "memory_request_failed"
+        if exc.status is not None:
+            details["upstream_status"] = exc.status
     if isinstance(exc, ModelStatusError):
         details["upstream_status"] = exc.status_code
         details["code"] = (

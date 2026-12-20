@@ -41,6 +41,8 @@ export const TaskInputTextSchema = z.string().refine(
   (value) => /\S/u.test(value) && !value.includes('\0'),
   'input_text must contain non-whitespace text without NUL characters',
 );
+export const EpisodeUUIDsSchema = z.array(z.string().max(256).regex(/^\S+$/u)).max(16)
+  .refine((ids) => new Set(ids).size === ids.length, 'episode_uuids must contain distinct IDs');
 export const TASK_INPUT_FILENAME = 'task-input.txt';
 export const ModelConfigSchema = z.strictObject({
   model: text,
@@ -97,6 +99,10 @@ export function parseStoredLocalConfig(value: unknown): LocalConfig {
   }
   return LocalConfigSchema.parse(value);
 }
+export const JsonTargetSchema = z.string().min(1).max(512).refine(
+  (p) => !/[\\:\0]/.test(p) && !p.split('/').some((part) => ['', '.', '..'].includes(part)),
+  'verify_json_as must be a relative output path',
+);
 export const ManifestSchema = z.strictObject({
   context_path: text.nullish(),
   files: z
@@ -107,7 +113,9 @@ export const ManifestSchema = z.strictObject({
           .enum(['input', 'artifact', 'reference', 'feedback', 'recipe'])
           .default('input'),
         description: z.string().default(''),
-      }),
+        verify_json_as: JsonTargetSchema.optional(),
+      }).refine((file) => !file.verify_json_as || file.role === 'artifact',
+        'verify_json_as requires a confirmed artifact'),
     )
     .max(1000)
     .default([]),
@@ -316,6 +324,7 @@ export interface ObjectMetadata {
   description?: string;
 }
 export interface EvidenceFile {
+  verify_json_as?: string;
   path: string;
   snapshot: string;
   locator: string;
@@ -361,7 +370,7 @@ export interface TestResult {
   status: 'passed' | 'failed' | 'unverifiable';
   score: number | null;
   scores: z.input<typeof AssessmentSchema>['scores'];
-  checks: Array<z.output<typeof CheckSchema> & { passed: boolean }>;
+  checks: Array<(z.output<typeof CheckSchema> | { kind: 'json_equals'; path: string }) & { passed: boolean }>;
   artifacts: EvidenceFile[];
   reason?: string;
   error?: NonNullable<Execution['error']>;
@@ -370,6 +379,8 @@ export interface TestResult {
   evaluator_trace_path?: string;
 }
 export interface ExecutionResult {
+  feedback_pending?: boolean;
+  learning_decision?: 'promote' | 'keep' | 'no_action';
   test_status: TestResult['status'];
   score?: number | null;
   provisional: boolean;
@@ -384,6 +395,13 @@ export interface ExecutionAnswer {
   continuation_execution_id?: string;
 }
 export interface Execution extends ObjectMetadata {
+  episode_uuids?: string[];
+  publication_base_version_id?: string | null;
+  memory_region?: import('./cloud.js').CloudOptions['region'];
+  rule_trials?: TestResult[];
+  confirmation_tests?: TestResult[];
+  pending_publication?: { input_revision: number; version_id: string };
+  learning_draft?: import('./experience.js').LearningDraft;
   runtime_config: LocalConfig;
   recovery_config?: LocalConfig;
   material_ids: string[];
@@ -444,6 +462,7 @@ export interface ClarificationAnswer {
   idempotency_key?: string;
 }
 export interface Runtime {
+  diagnose?(context: Record<string, unknown>): Promise<unknown>;
   extract_feedback?(
     files: EvidenceFile[],
     trace_path: string,

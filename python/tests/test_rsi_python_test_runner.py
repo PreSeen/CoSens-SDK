@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from learning_fixture import proposal
 from model_stream import stream_body
 from pydantic import ValidationError
 
@@ -25,6 +26,8 @@ from cosens.rsi.python_runner import run_host_script
 from cosens.rsi.engine import Engine
 from cosens.rsi.runtime import ChatRuntime
 from cosens.rsi.worker import drain
+
+pytestmark = pytest.mark.usefixtures("isolated_experiences")
 
 
 def tool_reply(name, args):
@@ -237,6 +240,7 @@ console.log('Calculated on host');
         if "RecipeContent" in tools:
             assert "requires_python" not in payload["context"]["analysis"]["rubrics"]
             return tool_reply("RecipeContent", {
+                **proposal(catalog),
                 "name": "Compute verified quantities",
                 "description": "Calculate and verify CSV quantities",
                 "instructions": "Compute each derived quantity from the supplied input and verify the CSV.",
@@ -402,8 +406,9 @@ console.log('Calculated on host');
     execution = client.execution_get(accepted["id"])
     assert execution["status"] == "completed", execution
     assert execution["result"]["test_status"] == test_status, execution
-    assert execution["result"]["published"] is (test_status == "passed" or not scripts_off)
-    assert len(assessed) == 1
+    assert execution["result"]["published"] is (test_status == "passed")
+    trials = 1 if test_status == "unverifiable" else 2
+    assert len(assessed) == trials
     assert len(execution["test_results"]) == 1
     tested = execution["test_results"][-1]
     trace = json.loads(Path(tested["trace_path"]).read_text())
@@ -491,6 +496,7 @@ def test_local_replay_uses_the_task_language(tmp_path, monkeypatch, outcome):
         if "RecipeContent" in tools:
             assert "task_presentation" not in payload["context"]["analysis"]
             return tool_reply("RecipeContent", {
+                **proposal(catalog),
                 "name": "汇总余额",
                 "description": "计算并报告余额总额。",
                 "instructions": "将输入的余额相加，并将结果写入交付文件。",
@@ -527,7 +533,7 @@ def test_local_replay_uses_the_task_language(tmp_path, monkeypatch, outcome):
     assert execution["status"] == "completed", execution
     assert execution["questions"] == [{**question, "revision": 1}]
     assert execution["result"]["provisional"] is True
-    assert execution["result"]["published"] is True
+    assert execution["result"]["published"] is False
     assert client.task_get(accepted["id"])["artifact"] is None
     [test] = execution["test_results"]
     assert test["reason"] == {

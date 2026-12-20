@@ -121,3 +121,24 @@ def test_changed_snapshot_and_short_write_cleanup(tmp_path, monkeypatch):
         assert not client.task_list()
     monkeypatch.setattr(materials, "_copy_checked", copy)
     assert client.execution_create(evidence=evidence, idempotency_key="retry")["status"] == "queued"
+
+
+def test_preflight_and_streaming_snapshot_with_verified_json(tmp_path):
+    client = local(tmp_path / "db")
+    context = tmp_path / "task.txt"
+    context.write_text("Reconcile")
+    path = tmp_path / "confirmed.json"
+    path.write_bytes(b" " * (5 * MIB) + b'{"paid":true}')
+    ref = {"path": str(path), "role": "artifact", "verify_json_as": "report.json"}
+    evidence = {"context_path": str(context), "files": [ref], "episode_uuids": ["episode-a"]}
+    report = client.preflight_materials(evidence)
+    assert report["issues"] == [] and report["attachment_bytes"] == path.stat().st_size
+    with pytest.raises(ValueError, match="duplicate verify_json_as"):
+        client.preflight_materials({**evidence, "files": [ref, ref]})
+    job = client.execution_create(evidence=evidence, idempotency_key="stream")
+    artifact, = [f for f in client._queue.execution_evidence(client._queue.execution_get(job["id"])) if f["role"] == "artifact"]
+    assert artifact["verify_json_as"] == "report.json"
+    assert Path(artifact["snapshot"]).read_bytes() == path.read_bytes()
+    path.write_text("invalid")
+    with pytest.raises(ValueError, match="valid UTF-8 JSON"):
+        client.execution_create(evidence=evidence, idempotency_key="invalid")

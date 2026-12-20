@@ -1,3 +1,5 @@
+import { isUtf8 } from 'node:buffer';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import {
   type Stats,
@@ -20,6 +22,7 @@ import { join, extname, basename, resolve, sep, isAbsolute } from 'node:path';
 import { unzipSync } from 'fflate';
 import {
   ManifestSchema,
+  EpisodeUUIDsSchema,
   RSIError,
   TaskInputTextSchema,
   type MaterialIssue,
@@ -37,7 +40,7 @@ const HOST_FILE_LIMIT = 20 * 1024 * 1024;
 export const digest = (data: Uint8Array) =>
   createHash('sha256').update(data).digest('hex');
 
-export type PreflightEvidence = MaterialManifest & { input_text?: string };
+export type PreflightEvidence = MaterialManifest & { input_text?: string; episode_uuids?: string[] };
 
 function reject(message: string, issues: MaterialIssue[]): never {
   throw new RSIError('invalid_argument', message, undefined, issues);
@@ -51,6 +54,8 @@ export function checkCount(count: number) {
 function inspect(input: MaterialManifest, config: LocalConfig, textSize?: number) {
   checkCount((input.files?.length ?? 0) + Number(textSize !== undefined));
   const manifest = ManifestSchema.parse(input);
+  const targets = manifest.files.flatMap((f) => f.verify_json_as ? [f.verify_json_as] : []);
+  if (new Set(targets).size !== targets.length) fail('invalid_argument', 'duplicate verify_json_as output path');
   const issues: MaterialIssue[] = [];
   let total = 0;
   const count = (size: number, limit: number, name: string, role: string, index: number) => {
@@ -98,7 +103,8 @@ function inspect(input: MaterialManifest, config: LocalConfig, textSize?: number
   return { manifest, files, summary };
 }
 
-export function preflightMaterials({ input_text, ...manifest }: PreflightEvidence, config: LocalConfig) {
+export function preflightMaterials({ input_text, episode_uuids, ...manifest }: PreflightEvidence, config: LocalConfig) {
+  EpisodeUUIDsSchema.optional().parse(episode_uuids);
   const text = TaskInputTextSchema.optional().parse(input_text);
   return inspect(manifest, config, text === undefined ? undefined : Buffer.byteLength(text)).summary;
 }
@@ -162,6 +168,72 @@ export function authorizedTestFiles(
   return selected;
 }
 
+// JSON.parse keeps the last repeated key. Count member separators outside
+// strings so a duplicate in either document cannot silently pass.
+function verifiedJson(data: Uint8Array): unknown {
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+  let keys = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') keys++;
+  }
+  const value = JSON.parse(text, (_key: string, v: unknown, ctx?: { source: string }) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)) keys -= Object.keys(v).length;
+    // Node 22+ provides the original number token. Keep large integers exact
+    // and distinguish integer fields from decimal or exponential notation.
+    if (typeof v === 'number') {
+      const raw = ctx!.source;
+      if (!/[.eE]/.test(raw)) return BigInt(raw);
+      return new DecimalToken(raw);
+    }
+    return v;
+  });
+  if (keys !== 0) throw new SyntaxError('Duplicate JSON key');
+  return value;
+}
+
+class DecimalToken {
+  readonly digits: string;
+  readonly exponent: bigint;
+  constructor(raw: string) {
+    const [mantissa, power = '0'] = raw.split(/[eE]/);
+    const [whole, fraction = ''] = mantissa.split('.');
+    const digits = (whole.replace('-', '') + fraction).replace(/^0+/, '');
+    if (power.length > 22) throw new SyntaxError('Invalid decimal exponent');
+    let end = digits.length;
+    while (end && digits[end - 1] === '0') end--;
+    const significant = digits.slice(0, end);
+    this.digits = (digits && whole.startsWith('-') ? '-' : '') + significant;
+    this.exponent = digits ? BigInt(power) + BigInt(digits.length - significant.length - fraction.length) : 0n;
+  }
+}
+
+function checkedBytes(file: EvidenceFile) {
+  const bytes = readFileSync(file.snapshot);
+  if (digest(bytes) !== file.sha256) fail('invalid_argument', 'evidence snapshot integrity check failed');
+  return bytes;
+}
+
+export function jsonChecks(files: EvidenceFile[], artifacts: EvidenceFile[]) {
+  const refs = new Map<string, EvidenceFile>();
+  for (const f of files) if (f.verify_json_as) refs.set(f.verify_json_as, f);
+  return [...refs].map(([path, ref]) => {
+    const expected = verifiedJson(checkedBytes(ref));
+    const output = artifacts.find((f) => f.locator === 'test/' + path);
+    let passed = false;
+    if (output) {
+      const bytes = checkedBytes(output);
+      try {
+        passed = isDeepStrictEqual(expected, verifiedJson(bytes));
+      } catch (error) {
+        if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError)) throw error;
+      }
+    }
+    return { kind: 'json_equals' as const, path, passed };
+  });
+}
+
 export function snapshot(
   root: string,
   input: MaterialManifest,
@@ -181,6 +253,14 @@ export function snapshot(
       const target = join(directory, String(index) + extname(path).toLowerCase());
       files.push({ ...ref, path, snapshot: target, locator: `${id}/${index}`,
         ...copySnapshot(path, target, info) });
+      if (ref.role === 'artifact' && ref.verify_json_as) {
+        const bytes = readFileSync(target);
+        try {
+          verifiedJson(bytes);
+        } catch {
+          fail('invalid_argument', 'Expected valid UTF-8 JSON with unique keys');
+        }
+      }
     }
     if (inputText) {
       const path = join(directory, TASK_INPUT_FILENAME);
@@ -232,9 +312,7 @@ export function dropUnchangedContext<T extends { manifest: { context_path?: stri
 }
 
 export function read_snapshot_text(file: EvidenceFile): string {
-  const data = readFileSync(file.snapshot);
-  if (digest(data) !== file.sha256)
-    fail('invalid_argument', 'evidence snapshot integrity check failed');
+  const data = checkedBytes(file);
   const suffix = extname(file.path).toLowerCase();
   let text: string;
   if (['.docx', '.xlsx'].includes(suffix)) {
@@ -289,6 +367,23 @@ export function read_snapshot(file: EvidenceFile) {
 }
 
 export const EVIDENCE_PAGE_CHARS = 8192;
+
+// Share a single page budget across complete, authorized UTF-8 snapshots.
+export function inlineReplayText(files: EvidenceFile[], catalog: { locator: string; text?: string }[], evaluating: boolean) {
+  let remaining = EVIDENCE_PAGE_CHARS;
+  for (const [index, file] of files.entries()) {
+    if (file.role !== 'input' && !(evaluating && file.role === 'artifact')) continue;
+    if (file.verify_json_as || file.size <= 0 || file.size > remaining) continue;
+    const data = checkedBytes(file);
+    if (data.includes(0) || !isUtf8(data)) continue;
+    const text = data.toString('utf8');
+    const size = Buffer.byteLength(JSON.stringify(text));
+    if (size <= remaining) {
+      catalog[index].text = text;
+      remaining -= size;
+    }
+  }
+}
 
 export function evidencePage(text: string, offset: number, limit: number, query?: string) {
   const total_chars = text.length;

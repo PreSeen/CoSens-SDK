@@ -61,6 +61,40 @@ async def memory_recall(*, query, token_budget=1000, virtual_user_id=None, base_
     )
 
 
+async def memory_experience_search(
+    *, query, limit=10, virtual_user_id=None, base_url=None, api_key=None, access_token=None,
+):
+    """Retrieve experiences with their learned patterns when available."""
+    body = {"query": query, "limit": _bounded_integer(limit, "limit", 1, 50)}
+    return await _request("POST", "/experiences/search", body, virtual_user_id=virtual_user_id,
+                          base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def memory_experience_upsert(
+    *, experience_id, situation, action, result=None, pattern=None,
+    virtual_user_id=None, base_url=None, api_key=None, access_token=None,
+):
+    """Save an experience or record an idempotent, revision-checked experience pattern."""
+    body = {"experience_id": experience_id, "situation": situation, "action": action}
+    if result is not None:
+        body["result"] = result
+    if pattern is not None:
+        body["pattern"] = pattern
+    return await _request("POST", "/experiences/upsert", body, virtual_user_id=virtual_user_id,
+                          base_url=base_url, api_key=api_key, access_token=access_token)
+
+
+async def memory_experience_batch(
+    *, items, validate_only=False, virtual_user_id=None, base_url=None, api_key=None, access_token=None,
+):
+    """Validate or atomically apply the pattern events of one learning attempt."""
+    if not isinstance(items, list) or not 1 <= len(items) <= 6 or type(validate_only) is not bool:
+        raise ValueError("Expected 1–6 items and a boolean validate_only")
+    return await _request(
+        "POST", "/experiences/batch", {"items": items, "validate_only": validate_only},
+        virtual_user_id=virtual_user_id, base_url=base_url, api_key=api_key, access_token=access_token,
+    )
+
 
 async def agent_memory_recall(*, query, thread_id=None, valid_at=None, sort_by=None, start_time=None, end_time=None, limit=None, detailed=None, virtual_user_id=None, base_url=None, api_key=None, access_token=None):
     body = {k: v for k, v in locals().items() if k not in ("virtual_user_id", "base_url", "api_key", "access_token") and v is not None}

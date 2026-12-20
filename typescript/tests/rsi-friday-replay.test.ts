@@ -1,3 +1,4 @@
+import { proposalFields } from './experience-fixture.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -63,8 +64,9 @@ function fixture(t: TestContext) {
         rubrics: { criteria: [{ id: 'order', description: 'Preserve list order', source: 'agent_inference' }] },
       };
     },
-    async generate() {
+    async generate(_context, files) {
       return {
+        ...proposalFields(files),
         name: 'Organize a checklist',
         description: 'Write a checklist in the requested order.',
         instructions: 'Use the supplied request to determine the list and destination.',
@@ -117,7 +119,7 @@ test('Friday replay gives the executor the anchored frozen request for new tasks
   assert.equal((await client.execution_get(legacy.id)).status, 'failed');
   assert.deepEqual(await run(), { processed: 2 });
 
-  assert.equal(replays.length, 2);
+  assert.equal(replays.length, 4);
   for (const { instruction, roles } of replays) {
     assert.deepEqual(roles, []);
     assert.ok(instruction.includes(original));
@@ -148,12 +150,12 @@ test('Friday replay respects the original entry point, authoring commands, and e
   const command = await client.execution_create({ evidence, idempotency_key: 'friday-authoring:command' });
   assert.deepEqual(await run(), { processed: 3 });
 
-  assert.equal(replays.length, 3);
+  assert.equal(replays.length, 4);
   for (const { instruction } of replays) {
     assert.ok(!instruction.includes(original));
     assert.ok(!instruction.includes(prior));
   }
-  assert.deepEqual(replays.filter(({ roles }) => roles.length > 0).map(({ roles }) => roles), [['input']]);
+  assert.deepEqual(replays.filter(({ roles }) => roles.length > 0).map(({ roles }) => roles), [['input'], ['input']]);
   for (const id of [unrelated.id, command.id]) {
     assert.equal((await client.execution_get(id)).test_results[0].status, 'unverifiable');
   }
