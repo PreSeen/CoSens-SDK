@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { RSIClient, memoryExperienceSearch, memoryExperienceUpsert } from '../src/index.js';
 import { RSIClient as WorkerClient } from '../src/rsi/client.js';
 import { Engine } from '../src/rsi/engine.js';
+import { bindModelHeaders } from '../src/rsi/model-headers.js';
 import { digest, jsonChecks } from '../src/rsi/materials.js';
 import { parseProposal, planRemovals, renderProposal, trialIndices } from '../src/rsi/experience.js';
 import type { Runtime, TestResult } from '../src/rsi/models.js';
@@ -30,6 +31,10 @@ function fixture(t: TestContext, extraPattern: object = {}) {
     base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
     config: { auto_start: false, rsi_base_url: 'https://custom.example' } });
   const worker = new WorkerClient({ data_dir, auto_start: false });
+  // Mirror the credential binding passed to the spawned Worker.
+  const binding = bindModelHeaders('http://127.0.0.1:1/v1', 'fixture', { Authorization: 'Bearer fixture' });
+  process.env[binding.name] = binding.value;
+  t.after(() => { delete process.env[binding.name]; });
   const key = process.env.COSENS_API_KEY;
   process.env.COSENS_API_KEY = 'test-secret';
   t.after(() => {
@@ -116,7 +121,7 @@ function fixture(t: TestContext, extraPattern: object = {}) {
     await worker.run_pending({ runtime });
     return client.execution_get(execution.id);
   }
-  return { client, worker, base, runtime, runs, calls, request, run, batches, transport, rejectWrite: () => { conflict = true; } };
+  return { binding, client, worker, base, runtime, runs, calls, request, run, batches, transport, rejectWrite: () => { conflict = true; } };
 }
 
 test('Experience Learning replays the baseline and removes a harmful rule before publishing', async (t) => {
@@ -139,7 +144,7 @@ test('Experience Learning replays the baseline and removes a harmful rule before
   assert.doesNotMatch(JSON.stringify(result), /confirmation_tests|scripts_disabled/);
   assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
   assert.ok(calls.every(({ url, headers }) => url.startsWith('https://rsi-dev.cosens.ai/api/memory/experiences/')
-    && headers.get('authorization') === 'Bearer test-secret' && !headers.has('x-virtual-user-id')));
+    && headers.get('authorization') === 'Bearer fixture' && !headers.has('x-virtual-user-id')));
   assert.deepEqual(calls[0].body, { query: 'Preserve order', limit: 8 });
   assert.deepEqual(batches.map(({ active, body }) => [active, body.validate_only]), [
     [base.active_version_id, true], [result.recipe_version_id, false],
@@ -219,12 +224,27 @@ test('learning cannot rewrite the content of an ordinary experience', async (t) 
   assert.equal(runs.length, 0);
 });
 
-test('local learning fails before generation when Memory credentials are missing', async (t) => {
-  const { run, calls, runs } = fixture(t);
+test('local learning uses the client key without COSENS_API_KEY', async (t) => {
+  const { run, calls } = fixture(t);
   delete process.env.COSENS_API_KEY;
-  const result = await run();
-  assert.equal(result.status, 'failed');
-  assert.equal(result.error?.code, 'invalid_argument');
+  assert.equal((await run()).status, 'completed');
+  assert.ok(calls.length > 1);
+  assert.ok(calls.every(({ headers }) => headers.get('authorization') === 'Bearer fixture'));
+});
+
+test('local learning falls back to COSENS_API_KEY without a bound key', async (t) => {
+  const { run, calls, binding } = fixture(t);
+  delete process.env[binding.name];
+  assert.equal((await run()).status, 'completed');
+  assert.ok(calls.length > 1);
+  assert.ok(calls.every(({ headers }) => headers.get('authorization') === 'Bearer test-secret'));
+});
+
+test('local learning fails before generation without either key', async (t) => {
+  const { run, calls, runs, binding } = fixture(t);
+  delete process.env[binding.name];
+  delete process.env.COSENS_API_KEY;
+  assert.equal((await run()).error?.code, 'invalid_argument');
   assert.deepEqual(calls, []);
   assert.deepEqual(runs, []);
 });

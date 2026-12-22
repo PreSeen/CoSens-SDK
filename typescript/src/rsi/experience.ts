@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { memoryExperienceSearch, memoryExperienceBatch, type EnvironmentConstraint, type ExperienceBatchItem, type RuleAttribution } from '../memory.js';
 import { regionBaseUrl } from './cloud.js';
+import { modelHeaders } from './model-headers.js';
 import { digest } from './materials.js';
 import { fail, RecipeSchema, type EvidenceFile, type Execution, type RecipeContent, type TestResult } from './models.js';
 
@@ -82,10 +83,12 @@ export function environmentConstraints(files: EvidenceFile[], hasResources: bool
 }
 
 function endpoint(execution: Execution) {
-  const apiKey = process.env.COSENS_API_KEY;
-  if (!apiKey) return fail('invalid_argument', 'Set COSENS_API_KEY for Experience Learning');
-  if (!execution.memory_region) return {};
-  return { baseUrl: regionBaseUrl.parse(execution.memory_region) + '/api/memory', apiKey };
+  const config = execution.recovery_config ?? execution.runtime_config;
+  const name = config.model.api_key_env;
+  const headers = process.env[name] ? modelHeaders(name) : {};
+  const apiKey = /^Bearer (.+)$/i.exec(headers.authorization ?? '')?.[1] ?? process.env.COSENS_API_KEY;
+  if (!apiKey) return fail('invalid_argument', 'Experience learning requires RSIClient api_key or COSENS_API_KEY');
+  return { baseUrl: regionBaseUrl.parse(execution.memory_region ?? 'US') + '/api/memory', apiKey };
 }
 
 export async function recallExperiences(execution: Execution, query: string) {

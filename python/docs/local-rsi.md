@@ -77,7 +77,7 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 
 ### 经验学习
 
-交付确认后，直接调用 `execution_create`。每次学习都会读写当前账号的 Memory。云端由 Worker 使用本次调用者的授权。本地 Worker 使用 `COSENS_API_KEY`，按创建任务时的 `region` 访问 Memory，省略区域时使用 US。模型的 `api_key` 只用于模型调用。运行学习任务需要对应账号的 Memory 读写权限。
+交付确认后，直接调用 `execution_create`。每次学习都会读写当前账号的 Memory。云端由 Worker 使用本次调用者的授权。本地 Worker 会将 `RSIClient` 的 `api_key` 同时发送给模型服务和 CoSens Memory，请使用获准访问两个服务的密钥。仅当 Worker 无法取得 Client 密钥时，才会使用 `COSENS_API_KEY` 访问 Memory。Memory 使用创建任务时的 `region`，默认 US。运行学习任务需要对应账号的 Memory 读写权限。
 
 普通经验和带有模式的经验共用 Memory 的记录、检索、列表和详情。经验模式在记录的 `pattern` 字段中保存状态、版本、复现次数、根因和副作用。Python 使用 `memory_experience_search(query=...)`、`get_memory_items()` 和 `get_memory_experience(experience_id)` 查询。搜索同时返回普通经验和已有模式。若当前证据支持普通经验的场景和动作，SDK 可在保留两者及原有结果的前提下，为同一 ID 添加模式。原始记忆片段仍通过 `memory_recall` 查询。
 

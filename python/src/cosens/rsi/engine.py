@@ -287,7 +287,7 @@ class Engine:
         return {"analysis": analysis, "rubrics_version_id": rubrics_version_id}
 
     def experience_store(self, execution):
-        return experience.MemoryExperiences(execution.get("memory_region"))
+        return experience.MemoryExperiences(execution)
 
     def recall_experiences(self, execution, criteria):
         return experience.recall(self.experience_store(execution), criteria)
