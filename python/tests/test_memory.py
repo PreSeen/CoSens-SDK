@@ -151,10 +151,12 @@ def test_virtual_user_selection_is_per_call_and_unsupported_methods_reject(monke
             memory_ingest(content="b", request_key="k", virtual_user_id="vu_b"),
             get_memory_items(virtual_user_id="vu_b"), get_memory_job("j", virtual_user_id="vu_a"), get_memory_items(),
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(MemoryError) as exc:
             await get_memory(virtual_user_id="vu_a")
-        with pytest.raises(ValueError):
+        assert (exc.value.status, exc.value.code) == (400, "VIRTUAL_USER_UNSUPPORTED_ROUTE")
+        with pytest.raises(MemoryError) as exc:
             await get_memory_experience("e", virtual_user_id="vu_a")
+        assert (exc.value.status, exc.value.code) == (400, "VIRTUAL_USER_UNSUPPORTED_ROUTE")
     asyncio.run(run())
     assert set(seen) == {("/api/memory/recall", "vu_a"), ("/api/memory/ingest", "vu_b"), ("/api/memory/items", None), ("/api/memory/items", "vu_b"), ("/api/memory/jobs/j", "vu_a")}
 

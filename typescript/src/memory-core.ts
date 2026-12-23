@@ -3,7 +3,7 @@
 import { apiKey as validateKey, redactData } from './credentials.js';
 import { sdkUserAgent } from './sdk-user-agent.js';
 import { environmentValue, isBareCredential, serviceUrl, transportCode, utf8Length } from './service-url.js';
-import { rejectVirtualUser, selectedVirtualUser, type VirtualUserSelection } from './virtual-user.js';
+import { selectedVirtualUser, type VirtualUserSelection } from './virtual-user.js';
 
 const SERVICE_URL = 'https://rsi.cosens.ai/api/memory';
 const FILE_SERVICE_URL = 'https://api.cosens.ai';
@@ -489,7 +489,12 @@ export function getMemoryExperience(
   experienceId: string,
   options: MemoryEndpointOptions & { revision?: number } & VirtualUserSelection = {},
 ) {
-  rejectVirtualUser(options, 'experience details');
+  if (selectedVirtualUser(options) !== undefined)
+    throw new MemoryError(
+      'Virtual User selection is not supported for experience details',
+      400,
+      'VIRTUAL_USER_UNSUPPORTED_ROUTE',
+    );
   const { revision } = options;
   const suffix =
     revision === undefined
@@ -499,7 +504,12 @@ export function getMemoryExperience(
 }
 
 export function getMemory(options: MemoryEndpointOptions & VirtualUserSelection = {}) {
-  rejectVirtualUser(options, 'memory overview');
+  if (selectedVirtualUser(options) !== undefined)
+    throw new MemoryError(
+      'Virtual User selection is not supported for memory overview',
+      400,
+      'VIRTUAL_USER_UNSUPPORTED_ROUTE',
+    );
   return request('GET', '', undefined, {}, options);
 }
 

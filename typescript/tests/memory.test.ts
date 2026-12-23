@@ -25,6 +25,11 @@ function useFixtureKey(t: import('node:test').TestContext) {
   });
 }
 
+const unsupportedVirtualUserRoute = (error: unknown) =>
+  error instanceof MemoryError &&
+  error.status === 400 &&
+  error.code === 'VIRTUAL_USER_UNSUPPORTED_ROUTE';
+
 test('Memory atoms send the six 10-26 requests', async (t) => {
   const requests: Array<[string, string, unknown]> = [];
   useFixtureKey(t);
@@ -131,8 +136,8 @@ test('virtual user selection is per call and unsupported operations reject', asy
     ['/api/memory/recall', 'vu_a'], ['/api/memory/ingest', 'vu_b'],
     ['/api/memory/items', 'vu_b'], ['/api/memory/jobs/j', 'vu_a'], ['/api/memory/items', null],
   ]);
-  assert.throws(() => getMemory({ virtualUserId: 'vu_a' }), TypeError);
-  assert.throws(() => getMemoryExperience('e', { virtualUserId: 'vu_a' }), TypeError);
+  assert.throws(() => getMemory({ virtualUserId: 'vu_a' }), unsupportedVirtualUserRoute);
+  assert.throws(() => getMemoryExperience('e', { virtualUserId: 'vu_a' }), unsupportedVirtualUserRoute);
 });
 
 test('virtual_user_id is rejected by every Memory call before any request', async (t) => {
@@ -188,7 +193,10 @@ test('explicit Memory service and key are per call and fail closed', async (t) =
   await assert.rejects(getMemory({baseUrl: 'https://regional.example/memory'}), TypeError);
   await assert.rejects(getMemoryExperience('e', {apiKey: 'explicit'}), TypeError);
   await assert.rejects(getMemory({baseUrl: 'http://example.test/memory', apiKey: 'explicit'}), TypeError);
-  assert.throws(() => getMemory({baseUrl: 'https://regional.example/memory', apiKey: 'explicit', virtualUserId: 'vu_a'}), TypeError);
+  assert.throws(
+    () => getMemory({baseUrl: 'https://regional.example/memory', apiKey: 'explicit', virtualUserId: 'vu_a'}),
+    unsupportedVirtualUserRoute,
+  );
   for (const baseUrl of ['http://example.test/a', 'https://u:p@example.test/a', 'https://example.test/a?x=1', 'https://example.test/a#x', 'https://example.test/a/../b', 'https://example.test/a/%2e%2e/b', 'https://example.test/a%2fb', 'https://example.test/a\\b', 'https://@example.test/a', 'https://example.test/a/%00b'])
     await assert.rejects(memoryRecall({query:'a', baseUrl, apiKey:'explicit'}), TypeError);
   await assert.rejects(memoryRecall({query:'a', baseUrl:'https://regional.example/memory'}), TypeError);

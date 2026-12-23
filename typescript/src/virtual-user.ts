@@ -14,9 +14,3 @@ export function selectedVirtualUser(selection: VirtualUserSelection = {}): strin
     throw new TypeError('virtualUserId must be a nonempty header value');
   return virtualUserId;
 }
-
-/** Throws when an operation without Virtual User support is given a selection. */
-export function rejectVirtualUser(selection: VirtualUserSelection, operation: string): void {
-  if (selectedVirtualUser(selection) !== undefined)
-    throw new TypeError(`Virtual User selection is not supported for ${operation}`);
-}

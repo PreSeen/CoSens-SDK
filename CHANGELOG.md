@@ -7,6 +7,7 @@ Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned sep
 - Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare up to two changed rules against the full Recipe. A passing incumbent at the score ceiling skips rule trials.
 - Hosts can set `verify_json_as` on a confirmed JSON artifact to require an exact structured match during replay.
 - Learning requires Memory's batch endpoint. Activation records pending feedback so a retry can deliver the same events without another model run or publication.
+- Memory's `get_memory` and `get_memory_experience` (`getMemory` and `getMemoryExperience`) reject a Virtual User selection with `MemoryError` status `400` and code `VIRTUAL_USER_UNSUPPORTED_ROUTE`, instead of `ValueError` / `TypeError`.
 
 ## TypeScript 0.11.2
 
