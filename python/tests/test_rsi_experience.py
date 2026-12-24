@@ -43,8 +43,7 @@ def events(monkeypatch):
             for item in body["items"]
         ]})
 
-    monkeypatch.delenv("COSENS_API_KEY", raising=False)
-    monkeypatch.setenv("RSI_MODEL_API_KEY", "fixture-key")
+    monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
     return writes
 
@@ -184,8 +183,15 @@ def test_guard_against_individual_score_regression():
     assert wins(result(1, 1), result(.8, 1))
 
 
-def test_public_create_pins_memory_region_and_replays(tmp_path, monkeypatch):
-    monkeypatch.setenv("COSENS_API_KEY", "unrelated")
+def test_memory_region_is_explicit(monkeypatch):
+    monkeypatch.setenv("COSENS_API_KEY", "memory-key")
+    monkeypatch.setenv("RSI_MODEL_API_KEY", "model-key")
+    assert MemoryExperiences("CN").options == {
+        "base_url": "https://friday-rsi-cn.stardust-ai.com/api/memory", "api_key": "memory-key",
+    }
+
+
+def test_public_create_pins_memory_region_and_replays(tmp_path):
     from cosens.rsi import RSIClient as PublicClient
 
     context = tmp_path / "context.txt"
@@ -195,19 +201,7 @@ def test_public_create_pins_memory_region_and_replays(tmp_path, monkeypatch):
     request = dict(evidence={"context_path": str(context), "files": []}, idempotency_key="case")
     public = local.execution_create(**request)
     assert "experience_mode" not in public
-    execution = local._queue.execution_get(public["id"])
-    assert execution["memory_region"] == "CN"
-    # Mirror the credential binding passed to the spawned Worker.
-    monkeypatch.setenv(*local._queue._model_header_binding)
-    assert MemoryExperiences(execution).options == {
-        "base_url": "https://friday-rsi-cn.stardust-ai.com/api/memory", "api_key": "fixture",
-    }
-    monkeypatch.delenv(local._queue._model_header_binding[0])
-    assert MemoryExperiences(execution).options["api_key"] == "unrelated"
-    monkeypatch.delenv("COSENS_API_KEY")
-    from cosens import MemoryError as MemoryRequestError
-    with pytest.raises(MemoryRequestError, match="RSIClient api_key"):
-        MemoryExperiences(execution)
+    assert local._queue.execution_get(public["id"])["memory_region"] == "CN"
     assert local.execution_create(**request)["id"] == public["id"]
 
 
@@ -279,21 +273,20 @@ def test_explicit_replay_does_not_access_memory(client, tmp_path, events, monkey
     assert len(events) == 1
 
 
-def test_host_episode_ids_are_part_of_the_request_and_survive_restart(tmp_path, events, monkeypatch):
+def test_host_episode_ids_are_part_of_the_request_and_survive_restart(tmp_path, events):
     from cosens.rsi import RSIClient as PublicClient
     from cosens.rsi.models import Conflict
 
     context = tmp_path / "context.txt"
     context.write_text("Write an answer")
     local = PublicClient(data_dir=tmp_path / "db", config={"auto_start": False},
-                         model_id="test", api_key="fixture-key", base_url="https://model.example")
+                         model_id="test", api_key="fixture", base_url="https://model.example")
     evidence = {"context_path": str(context), "files": [], "episode_uuids": ["host-ep"]}
     public = local.execution_create(evidence=evidence, idempotency_key="case")
     with pytest.raises(Conflict):
         local.execution_create(evidence={**evidence, "episode_uuids": ["other"]}, idempotency_key="case")
     restarted = local.task_restart(public["id"], idempotency_key="retry")
     queue = local._queue
-    monkeypatch.setenv(*queue._model_header_binding)
     assert queue.execution_get(restarted["execution_id"])["episode_uuids"] == ["host-ep"]
     queue.run_pending(runtime=LearningRuntime(questions=True))
     assert not events
@@ -379,7 +372,7 @@ def test_publication_retry_resumes_only_the_atomic_batch(client, tmp_path, event
     assert failed["result"]["published"]
     assert failed["result"]["feedback_pending"]
     assert not events
-    monkeypatch.setenv("RSI_MODEL_API_KEY", "fixture-key")
+    monkeypatch.setenv("RSI_MODEL_API_KEY", "fixture")
     for checkpoint in client.data_dir.rglob("checkpoints-*.sqlite3"):
         checkpoint.unlink()
     # Keep the second worker in this process, but use the public retry path to requeue.

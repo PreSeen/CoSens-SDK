@@ -70,7 +70,7 @@ For manual submission, the host confirms the deliverable and selects the task tr
 
 Experience learning runs on every new learning execution. The Worker searches the account's Memory for both ordinary experiences and patterns. It compares the candidate against the current Recipe on the same case, and can test one variant with the last rule removed. A tie retains the incumbent. See `result.learning_decision` and `result.published` for the decision and the publication outcome. Explicit `recipe_test` requests do not read or write experiences.
 
-Cloud learning uses the caller's Memory permissions. Local learning sends the same `RSIClient` `api_key` to both the model endpoint and CoSens Memory. Use only a key authorized for both services. For Memory requests only, the Worker falls back to `COSENS_API_KEY` if no client key is available. It uses the Memory service for the selected `region`, defaulting to US. Finish any in-flight learning jobs with the previous SDK before upgrading, since their saved candidates lack the new evidence and rule plan.
+Cloud learning uses the caller's Memory permissions. Local learning needs `COSENS_API_KEY` in the Worker environment. It uses the Memory service for the selected `region`, defaulting to US. Finish any in-flight learning jobs with the previous SDK before upgrading, since their saved candidates lack the new evidence and rule plan.
 
 For unattended evaluation, pass `clarification_mode="unattended"` to the
 Python SDK, or `clarification_mode: 'unattended'` to the TypeScript cloud

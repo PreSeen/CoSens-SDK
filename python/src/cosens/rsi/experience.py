@@ -8,7 +8,6 @@ from typing import Annotated, Literal, get_args
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, TypeAdapter, model_validator
 
 from .. import memory
-from .model_headers import model_headers
 from .models import BundledRecipeContent, Contract, ModelOutputError, RecipeContent
 from .portability import recipe_rule_text
 
@@ -130,18 +129,16 @@ class LearningBundle(LearningRecipe, BundledRecipeContent):
 
 
 class MemoryExperiences:
-    def __init__(self, execution):
+    def __init__(self, region):
         from .cloud import _region_gateway
 
-        config = execution.get("recovery_config") or execution["runtime_config"]
-        name = config["model"]["api_key_env"]
-        headers = model_headers(name) if os.getenv(name) else {}
-        scheme, _, token = headers.get("authorization", "").partition(" ")
-        key = token if scheme.lower() == "bearer" and token else os.getenv("COSENS_API_KEY")
-        if not key:
-            raise memory.MemoryError("Experience learning requires RSIClient api_key or COSENS_API_KEY")
-        gateway = _region_gateway(execution.get("memory_region") or "US")
-        self.options = dict(base_url=gateway + "/api/memory", api_key=key)
+        gateway = _region_gateway(region)
+        self.options = {}
+        if gateway:
+            key = os.getenv("COSENS_API_KEY")
+            if not key:
+                raise memory.MemoryError("Set COSENS_API_KEY to authorize experience learning")
+            self.options = dict(base_url=gateway + "/api/memory", api_key=key)
 
     def search(self, query, *, limit):
         result = asyncio.run(memory.memory_experience_search(

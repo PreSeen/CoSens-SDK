@@ -36,7 +36,7 @@ rsi = RSIClient(
 )
 ```
 
-Every learning run uses the account's Memory. Cloud Workers use the caller's permissions. Local learning sends the same `RSIClient` `api_key` to both the model endpoint and CoSens Memory. Use only a key authorized for both services. For Memory requests only, the Worker falls back to `COSENS_API_KEY` if no client key is available. Memory uses the selected `region` (US by default). Wait for older jobs to finish before upgrading. Explicit `recipe_test` runs do not use Memory.
+Every learning run uses the account's Memory. Cloud Workers use the caller's permissions. Local Workers need `COSENS_API_KEY` and use the Memory endpoint for the selected `region` (US by default). The model key remains separate. Wait for older jobs to finish before upgrading. Explicit `recipe_test` runs do not use Memory.
 
 Use `await memory_experience_search(query="...")` to find ordinary experiences and learned patterns together. Patterns carry version and validation metadata in `pattern`. See [experience learning](docs/local-rsi.md#经验学习) for replay and publication rules.
 
