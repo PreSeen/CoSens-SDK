@@ -178,7 +178,7 @@ const client = cosens(new OpenAI(), {region: 'US'});
 const response = await client.responses.create({model: 'your-model', input: 'Hello'});
 ```
 
-Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 600 ms wait budget. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
+Responses and Chat Completions `create` calls retrieve the profile, relevant memories and Recipe catalogue for a new user turn within a shared 600 ms wait budget. SDK release acceptance measures added overhead before the request is sent to the model against the same native request, with a P95 target of 400 ms for each language. Total first-token time is observational because it also includes provider, network and generation effects. The host supplies business tools, conversation history and UI. Context is untrusted and sent to the model; selected evidence is sent to RSI. CoSens tool continuations can add model calls and cost. A queued learning execution is not a published Recipe.
 
 The Agent can delete a known memory directly. It should verify the intended target and ask if uncertain. Deletion can be irreversible. Disable Memory if your application cannot allow this.
 
