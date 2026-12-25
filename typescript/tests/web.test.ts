@@ -86,7 +86,7 @@ test('a failed request does not echo the access token', async (t) => {
 
 test('uploads take a Blob and the access token reaches both services', async (t) => {
   withoutApiKey(t);
-  const calls = mockFetch(t, ({ url }) => url.pathname === '/v1/files'
+  const calls = mockFetch(t, ({ url }) => url.pathname === '/api/v1/files'
     ? Response.json({ data: { file_id: 'file_1' } })
     : Response.json({ batch_id: 'batch_1', files: [] }));
   const stored = await uploadFile({ file: new Blob(['hello']), filename: 'a.txt', accessToken: 'tok' });
@@ -97,10 +97,10 @@ test('uploads take a Blob and the access token reaches both services', async (t)
   await documentUpload({ file: new File(['x'], 'b.md'), accessToken: 'tok', virtualUserId: 'vu_1' });
   await nodeDocumentUpload({ file: new File(['x'], 'c.md'), accessToken: 'tok' });
   assert.deepEqual(calls.map(({ url }) => url.origin + url.pathname), [
-    'https://api.cosens.ai/v1/files',
-    'https://api.cosens.ai/v1/files',
+    'https://api.cosens.ai/api/v1/files',
+    'https://api.cosens.ai/api/v1/files',
     'https://rsi.cosens.ai/api/memory/document/upload',
-    'https://api.cosens.ai/v1/files',
+    'https://api.cosens.ai/api/v1/files',
     'https://rsi.cosens.ai/api/memory/document/upload',
   ]);
   for (const { headers } of calls) {

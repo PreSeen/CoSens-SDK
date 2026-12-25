@@ -173,7 +173,7 @@ test('document tool requires an authorized opaque reference', async (t) => {
   const requests: Array<[string,string|null,string|null]> = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const headers = new Headers(init?.headers); requests.push([String(url), headers.get('authorization'), headers.get('x-virtual-user-id')]);
-    return String(url).endsWith('/v1/files') ? Response.json({data:{file_id:'file-1'}}, {status:201}) : Response.json({batch_id:'b', authorization:'key-a', files:[{file_id:'file-key-a',status:'created',recall_ready:false,filename:path,metadata:{token:'key-a'}}],rejected:[{error:{code:'code-key-a',message:path,details:{token:'key-a'}}}]});
+    return String(url).endsWith('/api/v1/files') ? Response.json({data:{file_id:'file-1'}}, {status:201}) : Response.json({batch_id:'b', authorization:'key-a', files:[{file_id:'file-key-a',status:'created',recall_ready:false,filename:path,metadata:{token:'key-a'}}],rejected:[{error:{code:'code-key-a',message:path,details:{token:'key-a'}}}]});
   });
   const scope = {region:'US', virtualUserId:'vu-a', memory:true, recipes:false, resolveDocument: async (ref:string) => ref === 'ref-1' ? path : undefined, fileBaseUrl:'https://us-files.example'};
   const result = await dispatch('cosens_document_upload', {file_ref:'ref-1'}, scope, 'key-a');
@@ -191,11 +191,11 @@ test('document tool requires an authorized opaque reference', async (t) => {
   assert.equal(requests.length, 2);
   const aborting = {...scope, resolveDocument: async () => { throw new DOMException('cancelled', 'AbortError'); }};
   await assert.rejects(dispatch('cosens_document_upload', {file_ref:'ref-1'}, aborting, 'key-a'), {name:'AbortError'});
-  assert.deepEqual(requests, [['https://us-files.example/v1/files','Bearer key-a','vu-a'],['https://rsi.cosens.ai/api/memory/document/upload','Bearer key-a','vu-a']]);
+  assert.deepEqual(requests, [['https://us-files.example/api/v1/files','Bearer key-a','vu-a'],['https://rsi.cosens.ai/api/memory/document/upload','Bearer key-a','vu-a']]);
   const cn = {...scope, region:'CN', virtualUserId:'vu-b', fileBaseUrl:'https://cn-files.example'};
   await dispatch('cosens_document_upload', {file_ref:'ref-1'}, cn, 'key-b');
   const {regionBaseUrl} = await import('../src/rsi/cloud.js');
-  assert.deepEqual(requests.slice(2), [['https://cn-files.example/v1/files','Bearer key-b','vu-b'],[regionBaseUrl.parse('CN') + '/api/memory/document/upload','Bearer key-b','vu-b']]);
+  assert.deepEqual(requests.slice(2), [['https://cn-files.example/api/v1/files','Bearer key-b','vu-b'],[regionBaseUrl.parse('CN') + '/api/memory/document/upload','Bearer key-b','vu-b']]);
   await assert.rejects(dispatch('cosens_document_upload', {file_ref:'/etc/passwd'}, scope, 'key-a'), /not authorized/);
   assert.throws(() => validate('cosens_document_upload', {path:'/etc/passwd'}));
   const failing = {...scope, resolveDocument: async () => { throw new Error('/secret key-a'); }};

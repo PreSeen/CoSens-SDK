@@ -204,7 +204,7 @@ async def upload_file(*, path, filename=None, mime_type=None, unpack=False, virt
         try:
             payload = await _request(
                 "POST",
-                "/v1/files",
+                "/api/v1/files",
                 form=form,
                 files={"file": (name, content) if mime_type is None else (name, content, mime_type)},
                 default_url=_FILE_SERVICE_URL,

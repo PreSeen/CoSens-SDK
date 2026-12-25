@@ -235,7 +235,7 @@ test('a document upload stores the file first, then submits its file id', async 
   const requests: Array<[string, Headers, unknown]> = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     requests.push([String(url), new Headers(init?.headers), init?.body]);
-    return String(url).endsWith('/v1/files')
+    return String(url).endsWith('/api/v1/files')
       ? Response.json({ result: 'success', code: 201, data: { file_id: 'file_1' } }, { status: 201 })
       : Response.json({ ok: true, batch_id: 'batch-1', files: [], rejected: [] });
   });
@@ -258,8 +258,8 @@ test('a document upload stores the file first, then submits its file id', async 
   assert.throws(() => documentUpload({ fileIds: ['file_1'], waitSeconds: 3601 }), TypeError);
 
   assert.deepEqual(requests.map(([url]) => url), [
-    'https://api.cosens.ai/v1/files',
-    'https://files.example/root/v1/files',
+    'https://api.cosens.ai/api/v1/files',
+    'https://files.example/root/api/v1/files',
     'https://rsi.cosens.ai/api/memory/document/upload',
     'https://rsi.cosens.ai/api/memory/document/upload',
   ]);
@@ -441,7 +441,7 @@ test('one-call document upload preserves regional identity and rejects ambiguous
   const requests: Array<{url:string; headers:Headers; body:any}> = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     requests.push({url:String(url), headers:new Headers(init?.headers), body:init?.body});
-    return Response.json(String(url).endsWith('/v1/files') ? {data:{file_id:'file_1'}} : {batch_id:'batch_1'});
+    return Response.json(String(url).endsWith('/api/v1/files') ? {data:{file_id:'file_1'}} : {batch_id:'batch_1'});
   });
   const path = fixtureFile(t, 'report.txt', 'content');
   for (const region of ['cn','us']) {
@@ -451,7 +451,7 @@ test('one-call document upload preserves regional identity and rejects ambiguous
   await documentUpload({fileId:'existing', baseUrl:'https://cn.example/memory', apiKey:'key'});
   assert.throws(() => documentUpload({path, baseUrl:'https://cn.example/memory', apiKey:'key'}));
   assert.throws(() => documentUpload({path, fileId:'existing'}));
-  assert.deepEqual(requests.map(r => r.url), ['https://cn.example/files/v1/files','https://cn.example/memory/document/upload','https://us.example/files/v1/files','https://us.example/memory/document/upload','https://cn.example/memory/document/upload']);
+  assert.deepEqual(requests.map(r => r.url), ['https://cn.example/files/api/v1/files','https://cn.example/memory/document/upload','https://us.example/files/api/v1/files','https://us.example/memory/document/upload','https://cn.example/memory/document/upload']);
   for (const request of requests.slice(0,4)) assert.equal(request.headers.get('X-Virtual-User-Id'), 'vu_1');
   assert.deepEqual(JSON.parse(requests[1].body), {file_ids:['file_1']});
   assert.deepEqual(JSON.parse(requests[4].body), {file_ids:['existing']});
@@ -464,7 +464,7 @@ test('one-call submission failure and abort retain uploaded file and original er
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url) => {
     calls++;
-    if (String(url).endsWith('/v1/files')) return Response.json({data:{file_id:'file_123'}});
+    if (String(url).endsWith('/api/v1/files')) return Response.json({data:{file_id:'file_123'}});
     if (calls === 4) controller.abort();
     throw new Error('network timeout');
   });
