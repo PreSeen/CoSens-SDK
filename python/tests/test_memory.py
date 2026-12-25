@@ -206,7 +206,7 @@ def test_two_step_document_upload(monkeypatch, tmp_path):
 
     def mock(request):
         requests.append((str(request.url), dict(request.headers), request.read()))
-        if request.url.path.endswith("/v1/files"):
+        if request.url.path.endswith("/api/v1/files"):
             return httpx.Response(201, json={"result": "success", "code": 201, "data": {"file_id": "file_1"}})
         return httpx.Response(200, json={"ok": True, "batch_id": "batch-1", "files": [], "rejected": []})
 
@@ -237,8 +237,8 @@ def test_two_step_document_upload(monkeypatch, tmp_path):
 
     asyncio.run(run())
     assert [url for url, _, _ in requests] == [
-        "https://api.cosens.ai/v1/files",
-        "https://files.example/root/v1/files",
+        "https://api.cosens.ai/api/v1/files",
+        "https://files.example/root/api/v1/files",
         "https://rsi.cosens.ai/api/memory/document/upload",
         "https://rsi.cosens.ai/api/memory/document/upload",
     ]
@@ -406,7 +406,7 @@ def test_document_upload_one_call_regional_identity(monkeypatch, tmp_path):
     requests = []
     def mock(request):
         requests.append((str(request.url), dict(request.headers), request.read()))
-        if request.url.path.endswith('/v1/files'):
+        if request.url.path.endswith('/api/v1/files'):
             return httpx.Response(201, json={'data': {'file_id': 'file_1'}})
         return httpx.Response(200, json={'batch_id': 'batch_1'})
     monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(mock)))
@@ -422,7 +422,7 @@ def test_document_upload_one_call_regional_identity(monkeypatch, tmp_path):
         with pytest.raises(ValueError):
             await document_upload(path=path, file_id='existing')
     asyncio.run(run())
-    assert [x[0] for x in requests] == ['https://cn.example/files/v1/files', 'https://cn.example/memory/document/upload', 'https://us.example/files/v1/files', 'https://us.example/memory/document/upload', 'https://cn.example/memory/document/upload']
+    assert [x[0] for x in requests] == ['https://cn.example/files/api/v1/files', 'https://cn.example/memory/document/upload', 'https://us.example/files/api/v1/files', 'https://us.example/memory/document/upload', 'https://cn.example/memory/document/upload']
     assert all(x[1].get('x-virtual-user-id') == 'vu_1' for x in requests[:4])
     assert json.loads(requests[1][2]) == {'file_ids': ['file_1']}
     assert json.loads(requests[4][2]) == {'file_ids': ['existing']}
@@ -474,7 +474,7 @@ def test_file_upload_lost_response_preserves_error_and_has_no_file_id(monkeypatc
             assert error.upload_status == 'unknown'
             assert not hasattr(error, 'file_id')
     asyncio.run(run())
-    assert calls == ['/v1/files', '/v1/files']
+    assert calls == ['/api/v1/files', '/api/v1/files']
 
 
 def test_upload_read_failure_after_partial_stream_has_unknown_outcome(monkeypatch, tmp_path):

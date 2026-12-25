@@ -113,7 +113,7 @@ def test_document_upload_forwards_the_access_token(monkeypatch, tmp_path):
 
     def mock(request):
         seen.append(_auth(request) + (request.headers.get("x-virtual-user-id"),))
-        if request.url.path.endswith("/v1/files"):
+        if request.url.path.endswith("/api/v1/files"):
             return httpx.Response(201, json={"data": {"file_id": "file_1"}})
         return httpx.Response(200, json={"batch_id": "batch_1"})
 
@@ -142,13 +142,13 @@ def test_document_upload_forwards_the_access_token(monkeypatch, tmp_path):
     asyncio.run(run())
     token = ("Bearer oauth-token", "mcp_access_token")
     assert seen == [
-        ("https://api.cosens.ai/v1/files", *token, None, "vu_1"),
+        ("https://api.cosens.ai/api/v1/files", *token, None, "vu_1"),
         ("https://rsi.cosens.ai/api/memory/document/upload", *token, None, "vu_1"),
-        ("https://cn.example/files/v1/files", *token, "mcp_access_token", None),
+        ("https://cn.example/files/api/v1/files", *token, "mcp_access_token", None),
         ("https://cn.example/memory/document/upload", *token, "mcp_access_token", None),
-        ("https://cn.example/files/v1/files", *token, "mcp_access_token", None),
+        ("https://cn.example/files/api/v1/files", *token, "mcp_access_token", None),
         ("https://rsi.cosens.ai/api/memory/document/upload", *token, None, None),
-        ("https://api.cosens.ai/v1/files", *token, None, None),
+        ("https://api.cosens.ai/api/v1/files", *token, None, None),
     ]
 
 

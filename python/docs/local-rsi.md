@@ -398,7 +398,7 @@ execution = client.execution_get(retry["execution_id"])
 | `memoryExperienceUpsert` | `memory_experience_upsert` | `experienceId` / `experience_id`、`situation`、`action` | `result`、`pattern`（包含事件 ID 和预期版本） | `POST /memory/experiences/upsert` |
 | `memoryExperienceBatch` | `memory_experience_batch` | `items`（1–6 条带模式事件的经验） | `validateOnly` / `validate_only`（默认关闭，开启只预检） | `POST /memory/experiences/batch` |
 | `memoryIngest` | `memory_ingest` | `content`（字符串）、`requestKey` / `request_key`（1–256 字符） | `sourceKind` / `source_kind`（默认 `"decision"`）、`durable`（布尔值，默认 `true`）、`sourceId` / `source_id`（非空字符串）、`expectedRevision` / `expected_revision`（非负整数） | `POST /memory/ingest` |
-| `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/v1/files` |
+| `uploadFile` | `upload_file` | `path`（本地文件路径） | `filename`、`mimeType` / `mime_type`、`unpack`（默认 `false`） | `POST https://api.cosens.ai/api/v1/files` |
 | `documentUpload` | `document_upload` | `fileIds` / `file_ids`（文件 ID 数组） | `threadId` / `thread_id`、`source`、`scope`（`personal` 默认、`company`、`team:<team_id>`）、`mode`（`auto` 默认、`event`、`semantic`、`graph`）、`distill`（`auto` 默认、`true`、`false`；`true` 不能与 `mode=event` 同用）、`summary`、`background`、`createdAt` / `created_at`（带时区的 ISO 8601）、`waitSeconds` / `wait_seconds`（0–3600，默认 0；经网关请用 0 或较短的值，见下文） | `POST /memory/document/upload` |
 | `getDocumentBatch` | `get_document_batch` | `batchId` / `batch_id`（上传返回的批次 ID） | 无 | `GET /memory/document/batches/{batch_id}` |
 | `getMemoryItems` | `get_memory_items` | 无 | `limit`（整数，默认 200，范围 1–500） | `GET /memory/items` |

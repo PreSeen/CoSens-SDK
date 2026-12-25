@@ -374,7 +374,7 @@ export async function uploadFrom(source: UploadSource, options: FileUploadOption
   let payload: { data?: StoredFile | UnpackedFiles };
   try {
     payload = await request<{ data?: StoredFile | UnpackedFiles }>(
-      'POST', '/v1/files', form, options, options,
+      'POST', '/api/v1/files', form, options, options,
       { defaultUrl: FILE_SERVICE_URL, timeoutMs: 600_000 },
     );
     if (!payload?.data || typeof payload.data !== 'object' || (!unpack && (typeof payload.data.file_id !== 'string' || !payload.data.file_id)))

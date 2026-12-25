@@ -4,6 +4,7 @@ Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned sep
 
 ## Unreleased
 
+- Python and TypeScript upload Memory documents (`upload_file` / `uploadFile`, `document_upload` / `documentUpload`) to the account service's file API at `/api/v1/files` instead of `/v1/files`. Older SDK versions keep working on the old path.
 - Local RSI experience learning authorizes Memory with `COSENS_API_KEY` only. An unreleased change had also sent the model `api_key` to CoSens Memory.
 - Python and TypeScript RSI now expand structured tool schemas, bound repeated evidence reads, and compare up to two changed rules against the full Recipe. A passing incumbent at the score ceiling skips rule trials.
 - Hosts can set `verify_json_as` on a confirmed JSON artifact to require an exact structured match during replay.
