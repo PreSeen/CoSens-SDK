@@ -2,7 +2,7 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
-## Unreleased
+## Python 0.11.16 and TypeScript 0.11.3
 
 - Python and TypeScript upload Memory documents (`upload_file` / `uploadFile`, `document_upload` / `documentUpload`) to the account service's file API at `/api/v1/files` instead of `/v1/files`. Older SDK versions keep working on the old path.
 - Local RSI experience learning authorizes Memory with `COSENS_API_KEY` only. An unreleased change had also sent the model `api_key` to CoSens Memory.
