@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## TypeScript (unreleased)
+
+- Local RSI can use the signed-in account from `config.headers` for Memory experience search and feedback. Without an account token, the Worker still uses `COSENS_API_KEY`. Memory failures now include the HTTP status and a safe request ID when available.
+
 ## Python 0.11.16 and TypeScript 0.11.3
 
 - Python and TypeScript upload Memory documents (`upload_file` / `uploadFile`, `document_upload` / `documentUpload`) to the account service's file API at `/api/v1/files` instead of `/v1/files`. Older SDK versions keep working on the old path.

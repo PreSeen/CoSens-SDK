@@ -199,7 +199,8 @@ export class RSIClient {
       ? undefined
       : credentialScopeId(modelSettings.credential_scope);
     const binding = connection
-      ? bindModelHeaders(connection.base_url, connection.model_id, { Authorization: `Bearer ${connection.api_key}` }, scope)
+      ? bindModelHeaders(connection.base_url, connection.model_id,
+          { Authorization: `Bearer ${connection.api_key}` }, scope, this.#uploadHeaders)
       : undefined;
     this.#queue = new QueueClient({
       data_dir,

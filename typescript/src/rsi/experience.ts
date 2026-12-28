@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { accountAccessToken } from '../memory-core.js';
+import { workerMemoryLogin } from './model-headers.js';
 import { memoryExperienceSearch, memoryExperienceBatch, type EnvironmentConstraint, type ExperienceBatchItem, type RuleAttribution } from '../memory.js';
 import { regionBaseUrl } from './cloud.js';
 import { digest } from './materials.js';
@@ -82,10 +84,13 @@ export function environmentConstraints(files: EvidenceFile[], hasResources: bool
 }
 
 function endpoint(execution: Execution) {
+  const login = workerMemoryLogin(execution.runtime_config.model.api_key_env);
+  const baseUrl = regionBaseUrl.parse(execution.memory_region ?? 'US') + '/api/memory';
+  if (login) return { baseUrl, [accountAccessToken]: login.token, virtualUserId: login.virtualUserId };
   const apiKey = process.env.COSENS_API_KEY;
   if (!apiKey) return fail('invalid_argument', 'Set COSENS_API_KEY for Experience Learning');
   if (!execution.memory_region) return {};
-  return { baseUrl: regionBaseUrl.parse(execution.memory_region) + '/api/memory', apiKey };
+  return { baseUrl, apiKey };
 }
 
 export async function recallExperiences(execution: Execution, query: string) {

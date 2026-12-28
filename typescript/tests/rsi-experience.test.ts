@@ -139,6 +139,7 @@ test('Experience Learning replays the baseline and removes a harmful rule before
   assert.doesNotMatch(JSON.stringify(result), /confirmation_tests|scripts_disabled/);
   assert.equal(worker.recipe_get(base.id).active_version_id, result.recipe_version_id);
   assert.ok(calls.every(({ url, headers }) => url.startsWith('https://rsi-dev.cosens.ai/api/memory/experiences/')
+    && headers.get('x-auth-type') === 'api_key' && headers.get('x-cosens-auth-type') === 'api_key'
     && headers.get('authorization') === 'Bearer test-secret' && !headers.has('x-virtual-user-id')));
   assert.deepEqual(calls[0].body, { query: 'Preserve order', limit: 8 });
   assert.deepEqual(batches.map(({ active, body }) => [active, body.validate_only]), [
@@ -227,6 +228,25 @@ test('local learning fails before generation when Memory credentials are missing
   assert.equal(result.error?.code, 'invalid_argument');
   assert.deepEqual(calls, []);
   assert.deepEqual(runs, []);
+});
+
+test('a Worker missing the bound login cannot switch to the environment API key', async (t) => {
+  const { worker, request, runtime, calls } = fixture(t);
+  const host = new RSIClient({
+    data_dir: worker.data_dir, model_id: 'fixture', base_url: 'http://127.0.0.1:1/v1', api_key: 'fixture',
+    config: { auto_start: false, headers: { Authorization: 'Bearer account-login', 'X-Auth-Type': 'access_token' } },
+  });
+  try {
+    const execution = await host.execution_create(request);
+    // This in-process test Worker has COSENS_API_KEY but no credentials from the submitting host.
+    await worker.run_pending({ runtime });
+    const result = await host.execution_get(execution.id);
+    assert.equal(result.error?.stage, 'generate');
+    assert.equal(result.error?.code, 'invalid_state');
+    assert.deepEqual(calls, []);
+  } finally {
+    host.close();
+  }
 });
 
 test('explicit Recipe tests run without Memory retrieval or feedback', async (t) => {
@@ -389,6 +409,19 @@ test('unchanged rules skip trials and unproven observations cannot overwrite an 
   assert.equal(batches.length, 1);
   assert.equal(batches[0].body.items.length, 1);
   assert.notEqual(batches[0].body.items[0].experience_id, 'exp_solved');
+});
+
+test('Memory rejection retains status and request ID without persisting the server message', async (t) => {
+  const { run, transport } = fixture(t);
+  transport.reply = () => Response.json({ message: 'rejected test-secret' }, {
+    status: 401, headers: { 'x-request-id': 'req_401' },
+  });
+  const result = await run();
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error?.code, 'memory_request_failed');
+  assert.equal(result.error?.upstream_status, 401);
+  assert.deepEqual(result.error?.upstream_error, { request_id: 'req_401' });
+  assert.doesNotMatch(JSON.stringify(result.error), /test-secret/);
 });
 
 test('misordered receipts prevent promotion and partial feedback', async (t) => {

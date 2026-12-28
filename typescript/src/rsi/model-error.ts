@@ -29,8 +29,14 @@ export function failureDetails(error: unknown, stage: string) {
       ? error.status
       : undefined;
   const info = { stage, type: error instanceof Error ? error.name : 'Error' };
-  if (error instanceof MemoryError)
-    return { ...info, code: status === 409 ? 'memory_conflict' : 'memory_request_failed' };
+  if (error instanceof MemoryError) {
+    const id = error.requestId;
+    return {
+      ...info, code: status === 409 ? 'memory_conflict' : 'memory_request_failed',
+      ...(typeof status === 'number' && { upstream_status: status }),
+      ...(id && ERROR_TOKEN.test(id) && !CREDENTIAL_VALUE.test(id) && { upstream_error: { request_id: id } }),
+    };
+  }
   if (typeof status !== 'number')
     return {
       ...info,

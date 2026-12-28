@@ -444,6 +444,34 @@ test('recover leaves pending work for the Client with the matching model key', a
   }
 });
 
+test('a shared model key cannot claim work for a different Memory login or Virtual User', async (t) => {
+  const data_dir = mkdtempSync(join(tmpdir(), 'cosens-rsi-login-'));
+  t.after(() => rmSync(data_dir, { recursive: true, force: true }));
+  const open = (token: string, virtualUserId?: string) => new PublicRSIClient({
+    data_dir, model_id: 'fixture', base_url: 'http://localhost:9/v1', api_key: 'same-model-key',
+    config: { auto_start: false, headers: {
+      'x-auth-type': 'access_token', authorization: token,
+      ...(virtualUserId && { 'X-Virtual-User-Id': virtualUserId }),
+    } },
+  });
+  assert.throws(() => open('Basic wrong-scheme'), /Bearer token/);
+  const host = open('Bearer first-login');
+  const other = open('Bearer other-login');
+  const virtual = open('Bearer first-login', 'vu_fixture');
+  try {
+    const context_path = join(data_dir, 'context.md');
+    writeFileSync(context_path, 'Task transcript');
+    const execution = await host.execution_create({
+      evidence: { context_path, files: [] }, idempotency_key: 'account',
+    });
+    assert.deepEqual(await other.recover(), { started: 0 });
+    assert.deepEqual(await virtual.recover(), { started: 0 });
+    assert.equal((await host.execution_get(execution.id)).status, 'queued');
+  } finally {
+    for (const client of [host, other, virtual]) client.close();
+  }
+});
+
 test('independent Node hooks enqueue work that persists and passes a file test after the hooks exit', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'cosens-rsi-ts-'));
   const data_dir = join(directory, 'rsi');
@@ -477,6 +505,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
         assert.equal(req.headers.authorization, 'Bearer fixture-model-' + key);
         assert.equal(req.headers['x-auth-type'], undefined);
         assert.equal(req.headers['x-api-key'], undefined);
+        assert.equal(req.headers['x-virtual-user-id'], undefined);
       }
       const { context, evidence_catalog } = JSON.parse(
         input.messages.find((m: { role: string }) => m.role === 'user').content,
@@ -802,10 +831,13 @@ test('independent Node hooks enqueue work that persists and passes a file test a
       import { RSIClient } from 'cosens-sdk/rsi';
       const [data_dir, evidenceText, key, configText] = process.argv.slice(1);
       const { model, base_url } = JSON.parse(configText).model;
+      process.env.RSI_TEST_MEMORY_ACCOUNT = key;
       const client = new RSIClient({
         data_dir, model_id: model + '-' + key, base_url, api_key: 'fixture-model-' + key,
+        region: key === 'b' ? 'CN' : 'US',
         config: { headers: {
-          Authorization: 'Bearer fixture-upload-token', 'X-Auth-Type': 'access_token', 'X-Api-Key': 'fixture-upload-key',
+          Authorization: 'Bearer fixture-upload-' + key, 'X-Auth-Type': 'access_token', 'X-Api-Key': 'fixture-upload-key',
+          ...(key === 'c' && { 'X-Virtual-User-Id': 'vu_fixture' }),
         } },
       });
       const execution = await client.execution_create({
@@ -879,6 +911,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
         'fixture-' + ['a', 'b', 'c'][ids.indexOf(id)],
       );
       assert.doesNotMatch(JSON.stringify(run.runtime_config), /fixture-(?:gateway|provider)/);
+      assert.doesNotMatch(JSON.stringify(run), /fixture-(?:model|upload)-[abc]|fixture-upload-key/);
       assert.equal(
         JSON.parse(readFileSync(run.test_results[0].trace_path!, 'utf8')).model,
         run.runtime_config.model.model,

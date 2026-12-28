@@ -7,6 +7,8 @@ import { selectedVirtualUser, type VirtualUserSelection } from './virtual-user.j
 
 const SERVICE_URL = 'https://rsi.cosens.ai/api/memory';
 const FILE_SERVICE_URL = 'https://api.cosens.ai';
+// Local RSI account sessions use a different auth type from the public MCP OAuth option.
+export const accountAccessToken = Symbol('CoSens account access token');
 
 export interface MemoryEndpointOptions {
   baseUrl?: string;
@@ -513,8 +515,14 @@ export function getMemory(options: MemoryEndpointOptions & VirtualUserSelection 
   return request('GET', '', undefined, {}, options);
 }
 
-/** The service address and credential of a call: an OAuth access token, or an API key. */
-function credential(options: MemoryEndpointOptions, defaultUrl: string) {
+/** Resolve the service address and the matching authentication scheme together. */
+function credential(options: MemoryEndpointOptions & { [accountAccessToken]?: string }, defaultUrl: string) {
+  const login = options[accountAccessToken];
+  if (login !== undefined) {
+    if (!isBareCredential(login) || options.apiKey !== undefined || options.accessToken !== undefined)
+      throw new TypeError('Expected only a bare account access token');
+    return { base: serviceUrl(options.baseUrl ?? defaultUrl), secret: login, authType: 'access_token' };
+  }
   if (options.apiKey !== undefined && options.accessToken !== undefined)
     throw new TypeError('give apiKey or accessToken, not both');
   if (options.accessToken !== undefined) {

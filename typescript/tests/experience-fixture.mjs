@@ -1,12 +1,25 @@
 // Detached workers run in their own Node process. Preload this same test-only
 // Memory transport before they import the SDK, leaving local model calls intact.
-process.env.COSENS_API_KEY = 'test-memory-key';
+const account = process.env.RSI_TEST_MEMORY_ACCOUNT;
+if (account === 'a') delete process.env.COSENS_API_KEY;
+else process.env.COSENS_API_KEY = 'test-memory-key';
 const preload = '--import=' + import.meta.url;
 if (!process.env.NODE_OPTIONS?.includes(preload))
   process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, preload].filter(Boolean).join(' ');
 
 export function memoryResponse(url, options) {
   const path = String(url);
+  if (account && path.includes('/experiences/')) {
+    const headers = new Headers(options.headers);
+    const origin = account === 'b' ? 'https://friday-rsi-cn.stardust-ai.com' : 'https://rsi.cosens.ai';
+    if (!path.startsWith(origin + '/api/memory/experiences/')
+        || headers.get('authorization') !== 'Bearer fixture-upload-' + account
+        || headers.get('x-auth-type') !== 'access_token'
+        || headers.get('x-cosens-auth-type') !== 'access_token'
+        || headers.get('x-virtual-user-id') !== (account === 'c' ? 'vu_fixture' : null)
+        || headers.has('x-api-key'))
+      return Response.json({}, { status: 401 });
+  }
   if (path.endsWith('/experiences/search')) return Response.json({ items: [] });
   if (path.endsWith('/experiences/batch')) {
     const { items } = JSON.parse(options.body);

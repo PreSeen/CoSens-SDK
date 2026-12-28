@@ -12,7 +12,7 @@ import {
 } from './materials.js';
 import { restartExecution } from './progress.js';
 import { Store, uid, now, encode, type RetryTarget } from './store.js';
-import { isHeaderBinding } from './model-headers.js';
+import { isHeaderBinding, type bindModelHeaders } from './model-headers.js';
 import { recipeRubricsVersionId } from './recipe-rubrics.js';
 import {
   baseRecipePath,
@@ -76,7 +76,7 @@ export class RSIClient {
   readonly data_dir: string;
   readonly auto_start: boolean;
   private readonly node_executable: string;
-  private readonly model_header_binding?: { name: string; value: string };
+  private readonly model_header_binding?: ReturnType<typeof bindModelHeaders>;
   constructor({
     data_dir,
     config,
@@ -88,7 +88,7 @@ export class RSIClient {
     config?: LocalConfigInput;
     auto_start?: boolean;
     node_executable?: string;
-    model_header_binding?: { name: string; value: string };
+    model_header_binding?: ReturnType<typeof bindModelHeaders>;
   }) {
     this.store = new Store(data_dir);
     this.data_dir = this.store.root;
@@ -1072,6 +1072,9 @@ export class RSIClient {
           ...process.env,
           ...(this.model_header_binding && {
             [this.model_header_binding.name]: this.model_header_binding.value,
+          }),
+          ...(this.model_header_binding?.memory && {
+            [this.model_header_binding.name + '_MEMORY']: this.model_header_binding.memory,
           }),
           LANGSMITH_TRACING: 'false',
           LANGCHAIN_TRACING_V2: 'false',
