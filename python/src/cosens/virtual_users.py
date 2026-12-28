@@ -29,12 +29,12 @@ async def create_virtual_user(*, name, access_token, base_url=None):
     stripped = name.strip() if isinstance(name, str) else ""
     if not stripped or len(stripped) > _NAME_MAX:
         raise ValueError(f"name must be 1–{_NAME_MAX} characters")
-    return _virtual_user(await _request("POST", "/virtual-users", {"name": stripped}, access_token=access_token, base_url=base_url))
+    return _virtual_user(await _request("POST", "/api/v1/virtual-users", {"name": stripped}, access_token=access_token, base_url=base_url))
 
 
 async def list_virtual_users(*, access_token, base_url=None):
     """List the Virtual Users the signed-in account owns or that are shared with it."""
-    data = await _request("GET", "/virtual-users", access_token=access_token, base_url=base_url)
+    data = await _request("GET", "/api/v1/virtual-users", access_token=access_token, base_url=base_url)
     if not isinstance(data, list):
         raise VirtualUserError(_UNEXPECTED, code="invalid_response")
     return [_virtual_user(item) for item in data]
@@ -46,7 +46,7 @@ async def get_virtual_user(virtual_user_id, *, access_token, base_url=None):
         segment = _path_part(virtual_user_id)
     except ValueError:
         raise ValueError("virtual_user_id must be a nonempty safe path segment") from None
-    return _virtual_user(await _request("GET", f"/virtual-users/{segment}", access_token=access_token, base_url=base_url))
+    return _virtual_user(await _request("GET", f"/api/v1/virtual-users/{segment}", access_token=access_token, base_url=base_url))
 
 
 def _virtual_user(data):

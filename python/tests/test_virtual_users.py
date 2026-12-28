@@ -38,7 +38,7 @@ def test_create_list_and_get_send_the_access_token(monkeypatch):
     def respond(request):
         if request.method == "POST":
             return httpx.Response(201, json=envelope(VU))
-        if request.url.path == "/virtual-users":
+        if request.url.path == "/api/v1/virtual-users":
             return httpx.Response(200, json=envelope([VU]))
         return httpx.Response(200, json=envelope(VU))
 
@@ -52,9 +52,9 @@ def test_create_list_and_get_send_the_access_token(monkeypatch):
 
     asyncio.run(run())
     assert [(r.method, str(r.url)) for r in seen] == [
-        ("POST", "https://api.cosens.ai/virtual-users"),
-        ("GET", "https://api.cosens.ai/virtual-users"),
-        ("GET", "https://account.example/virtual-users/vu%2F1"),
+        ("POST", "https://api.cosens.ai/api/v1/virtual-users"),
+        ("GET", "https://api.cosens.ai/api/v1/virtual-users"),
+        ("GET", "https://account.example/api/v1/virtual-users/vu%2F1"),
     ]
     assert json.loads(seen[0].content) == {"name": "Visitor"}
     for request in seen:
