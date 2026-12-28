@@ -38,7 +38,7 @@ def test_create_list_and_get_send_the_access_token(monkeypatch):
     def respond(request):
         if request.method == "POST":
             return httpx.Response(201, json=envelope(VU))
-        if request.url.path == "/virtual-users":
+        if request.url.path == "/api/v1/virtual-users":
             return httpx.Response(200, json=envelope([VU]))
         return httpx.Response(200, json=envelope(VU))
 
@@ -49,12 +49,14 @@ def test_create_list_and_get_send_the_access_token(monkeypatch):
         assert await create_virtual_user(name="  Visitor ", access_token="oauth-token") == VU
         assert await list_virtual_users(access_token="oauth-token") == [VU]
         assert await get_virtual_user("vu/1", access_token="oauth-token", base_url="https://account.example/") == VU
+        assert await get_virtual_user("vu/1", access_token="oauth-token", base_url="https://account.example/api/v1/") == VU
 
     asyncio.run(run())
     assert [(r.method, str(r.url)) for r in seen] == [
-        ("POST", "https://api.cosens.ai/virtual-users"),
-        ("GET", "https://api.cosens.ai/virtual-users"),
-        ("GET", "https://account.example/virtual-users/vu%2F1"),
+        ("POST", "https://api.cosens.ai/api/v1/virtual-users"),
+        ("GET", "https://api.cosens.ai/api/v1/virtual-users"),
+        ("GET", "https://account.example/api/v1/virtual-users/vu%2F1"),
+        ("GET", "https://account.example/api/v1/virtual-users/vu%2F1"),
     ]
     assert json.loads(seen[0].content) == {"name": "Visitor"}
     for request in seen:

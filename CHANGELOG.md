@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python and TypeScript (unreleased)
+
+- Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.
+
 ## TypeScript (unreleased)
 
 - Local RSI can use the signed-in account from `config.headers` for Memory experience search and feedback. Without an account token, the Worker still uses `COSENS_API_KEY`. Memory failures now include the HTTP status and a safe request ID when available.

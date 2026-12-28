@@ -59,6 +59,8 @@ async def _request(method, path, body=None, *, access_token, base_url):
     if not _is_header_token(access_token):
         raise ValueError("access_token must be a bare OAuth access token; the account service does not take API keys")
     service_url = _ACCOUNT_URL if base_url is None else _service_url(base_url)
+    if not service_url.endswith("/api/v1"):
+        service_url += "/api/v1"
 
     def redact(value):
         return redact_data(str(value), f"Bearer {access_token}")

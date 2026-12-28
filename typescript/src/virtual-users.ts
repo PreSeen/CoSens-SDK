@@ -71,7 +71,8 @@ function virtualUser(data: unknown): VirtualUser {
 async function request(method: 'GET' | 'POST', path: string, options: VirtualUserOptions, body?: object): Promise<unknown> {
   if (!options || !isBareCredential(options.accessToken))
     throw new TypeError('accessToken must be a bare OAuth access token; the account service does not take API keys');
-  const base = options.baseUrl === undefined ? ACCOUNT_URL : serviceUrl(options.baseUrl);
+  const root = options.baseUrl === undefined ? ACCOUNT_URL : serviceUrl(options.baseUrl);
+  const base = root.endsWith('/api/v1') ? root : root + '/api/v1';
   const token = options.accessToken;
   const redact = (value: string) => value.split(token).join('[REDACTED]');
   const headers = new Headers({
