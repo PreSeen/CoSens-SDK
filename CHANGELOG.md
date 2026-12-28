@@ -4,7 +4,7 @@ Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned sep
 
 ## Python and TypeScript (unreleased)
 
-- Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs still identify the service root.
+- Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.
 
 ## TypeScript (unreleased)
 

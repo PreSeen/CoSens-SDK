@@ -44,12 +44,12 @@ export async function createVirtualUser(options: VirtualUserOptions & { name: st
   // Count code points, as the service and the Python client do.
   if (!name || [...name].length > NAME_MAX)
     throw new TypeError(`name must be 1–${NAME_MAX} characters`);
-  return request('POST', '/api/v1/virtual-users', options, { name }).then(virtualUser);
+  return request('POST', '/virtual-users', options, { name }).then(virtualUser);
 }
 
 /** Lists the Virtual Users the signed-in account owns or that are shared with it. */
 export async function listVirtualUsers(options: VirtualUserOptions): Promise<VirtualUser[]> {
-  return request('GET', '/api/v1/virtual-users', options).then((data) => {
+  return request('GET', '/virtual-users', options).then((data) => {
     if (!Array.isArray(data)) throw new VirtualUserError('CoSens account service returned an unexpected response', undefined, 'invalid_response');
     return data.map(virtualUser);
   });
@@ -59,7 +59,7 @@ export async function listVirtualUsers(options: VirtualUserOptions): Promise<Vir
 export async function getVirtualUser(virtualUserId: string, options: VirtualUserOptions): Promise<VirtualUser> {
   if (typeof virtualUserId !== 'string' || !virtualUserId || virtualUserId === '.' || virtualUserId === '..')
     throw new TypeError('virtualUserId must be a nonempty safe path segment');
-  return request('GET', `/api/v1/virtual-users/${encodeURIComponent(virtualUserId)}`, options).then(virtualUser);
+  return request('GET', `/virtual-users/${encodeURIComponent(virtualUserId)}`, options).then(virtualUser);
 }
 
 function virtualUser(data: unknown): VirtualUser {
@@ -71,7 +71,8 @@ function virtualUser(data: unknown): VirtualUser {
 async function request(method: 'GET' | 'POST', path: string, options: VirtualUserOptions, body?: object): Promise<unknown> {
   if (!options || !isBareCredential(options.accessToken))
     throw new TypeError('accessToken must be a bare OAuth access token; the account service does not take API keys');
-  const base = options.baseUrl === undefined ? ACCOUNT_URL : serviceUrl(options.baseUrl);
+  const root = options.baseUrl === undefined ? ACCOUNT_URL : serviceUrl(options.baseUrl);
+  const base = root.endsWith('/api/v1') ? root : root + '/api/v1';
   const token = options.accessToken;
   const redact = (value: string) => value.split(token).join('[REDACTED]');
   const headers = new Headers({

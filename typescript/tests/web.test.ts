@@ -119,9 +119,11 @@ test('Virtual Users are created, listed and read with the access token', async (
   assert.deepEqual(await createVirtualUser({ name: '  Demo  ', accessToken: 'tok' }), vu);
   assert.deepEqual(await listVirtualUsers({ accessToken: 'tok' }), [vu]);
   assert.deepEqual(await getVirtualUser('vu_1', { accessToken: 'tok', baseUrl: 'https://accounts.example' }), vu);
+  assert.deepEqual(await getVirtualUser('vu_1', { accessToken: 'tok', baseUrl: 'https://accounts.example/api/v1/' }), vu);
   assert.deepEqual(calls.map(({ init, url }) => `${init.method} ${url.href}`), [
     'POST https://api.cosens.ai/api/v1/virtual-users',
     'GET https://api.cosens.ai/api/v1/virtual-users',
+    'GET https://accounts.example/api/v1/virtual-users/vu_1',
     'GET https://accounts.example/api/v1/virtual-users/vu_1',
   ]);
   assert.deepEqual(JSON.parse(String(calls[0].init.body)), { name: 'Demo' });
