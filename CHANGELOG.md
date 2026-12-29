@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Unreleased
+
+- During local RSI feedback extraction and analysis, both SDKs prompt the model after one turn without new evidence and require a structured result after two consecutive such turns. Rereading part of a visible page keeps the other page in view.
+
 ## Python 0.11.17 and TypeScript 0.11.4
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.

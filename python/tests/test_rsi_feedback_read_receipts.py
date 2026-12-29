@@ -49,18 +49,19 @@ def test_feedback_receipts_exclude_omitted_pages_and_rejected_submissions(
     def replay(settings, headers, messages, tools):
         nonlocal turn
         turn += 1
-        if turn == 1:
+        if turn <= 2:
             calls = [
                 (
                     "read_evidence",
                     json.dumps({"locator": f["locator"], "offset": 2, "limit": 4}),
                 )
-                for f in files
+                for f in (files if turn == 1 else files[-1:])
             ]
-        elif turn == 2:
+        elif turn == 3:
             pages = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
             assert pages[0]["text_omitted"] and "text" not in pages[0]
-            assert [p["text"] for p in pages[1:]] == ["1111", "2222"]
+            assert [p["text"] for p in pages[1:3]] == ["1111", "2222"]
+            assert pages[3]["text_omitted"] and "text" not in pages[3]
             calls = [("FeedbackExtraction", "[]")]
         else:
             calls = [("FeedbackExtraction", json.dumps({"items": items}))]
@@ -69,7 +70,7 @@ def test_feedback_receipts_exclude_omitted_pages_and_rejected_submissions(
                 "role": "assistant",
                 "tool_calls": [
                     {
-                        "id": f"{turn}-{i}",
+                        "id": f"call-{i}",
                         "type": "function",
                         "function": {"name": name, "arguments": arg},
                     }
@@ -113,13 +114,13 @@ def test_feedback_receipts_exclude_omitted_pages_and_rejected_submissions(
         if completion_failure:
             with pytest.raises(OSError, match="synthetic completion failure"):
                 chat.extract_feedback(files, trace)
-            assert turn == 3
+            assert turn == 4
             assert completed == []
             return
         assert chat.extract_feedback(files, tmp_path / "normal-sdk-trace.json") == {
             "items": items
         }
-    assert turn == 3
+    assert turn == 4
     if broken_receipt:
         assert completed == []
         return
