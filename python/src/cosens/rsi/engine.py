@@ -142,9 +142,13 @@ class Engine:
         allowed_paths = [f["path"] for f in test_files]
         allowed_paths.extend(check["path"] for check in task.get("checks", []))
         # The host declared these output names, so a rule may state them.
-        allowed_paths.extend(f["verify_json_as"] for f in files.values() if f.get("verify_json_as"))
+        allowed_paths.extend(
+            f["verify_json_as"] for f in self.files(execution) if f.get("verify_json_as")
+        )
+        # Only the snapshot generated from input_text is its own source path.
         requests = [
-            read_snapshot_text(f) for f in test_files if Path(f["path"]).name == TASK_INPUT_FILENAME
+            read_snapshot_text(f) for f in test_files
+            if f["path"] == f["snapshot"] and Path(f["path"]).name == TASK_INPUT_FILENAME
         ]
         return LearningLiterals(files.values(), allowed_paths, requests)
 

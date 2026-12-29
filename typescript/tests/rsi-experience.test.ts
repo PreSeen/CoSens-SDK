@@ -632,6 +632,27 @@ for (const [filename, declared, input_text, completes] of [
   });
 
 
+test('only the current request and declarations allow file names', async (t) => {
+  const { worker: { data_dir }, runtime } = fixture(t);
+  const worker = new WorkerClient({ data_dir, auto_start: false, config: { model: { model: 'fixture' } } });
+  t.after(() => worker.close());
+  const report = join(data_dir, 'report.json');
+  const attached = join(data_dir, 'task-input.txt');
+  writeFileSync(report, '{}');
+  writeFileSync(attached, Buffer.concat([Buffer.from([0xff]), Buffer.from(' report.json')]));
+  const earlier = worker.material_create({ manifest: { files: [
+    { path: report, role: 'artifact', verify_json_as: 'report.json' }] } });
+  const current = worker.material_create({ manifest: { files: [{ path: attached, role: 'input' }] } });
+  const create = (id: string, test_task: object) => worker.execution_create({ material_ids: [id],
+    policy: { artifact_confirmed: true, confirmation_ref: 'names', test_task } } as never);
+  const source = await create(earlier.id, { instruction: 'Write the answer' });
+  const execution = await create(current.id, { instruction: 'Write the answer', input_locators: [current.files[0].locator] });
+  const engine = new Engine(worker, runtime, 'worker', 1, execution.id) as any;
+  assert.equal(engine.learningLiterals(execution, source.id).foundIn(['Save report.json']), true);
+  assert.equal(engine.learningLiterals(source).foundIn(['Save report.json']), false);
+});
+
+
 test('JSON reference comparison preserves precision, integer fields, unique keys and snapshots', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'confirmed-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));

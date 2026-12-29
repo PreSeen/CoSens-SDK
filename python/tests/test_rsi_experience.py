@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from cosens.rsi._queue_client import RSIClient
+from cosens.rsi.engine import Engine
 from cosens.rsi.experience import MemoryExperiences, wins
 from test_rsi_v2 import FileRuntime, material, policy, settings
 
@@ -496,6 +497,21 @@ def test_rules_may_name_only_declared_or_requested_files(
         assert result["result"]["published"] is True
     else:
         assert result["error"]["code"] == "invalid_model_output"
+
+
+def test_only_the_current_request_and_declarations_allow_file_names(client, tmp_path):
+    report, attached = tmp_path / "report.json", tmp_path / "task-input.txt"
+    report.write_text("{}")
+    attached.write_bytes(b"\xff report.json")
+    earlier = client.material_create(manifest={"files": [
+        {"path": str(report), "role": "artifact", "verify_json_as": "report.json"}]})
+    current = client.material_create(manifest={"files": [{"path": str(attached), "role": "input"}]})
+    task = {"instruction": "Write the answer", "input_locators": [current["files"][0]["locator"]]}
+    source = client.execution_create(material_ids=[earlier["id"]], policy=policy())
+    execution = client.execution_create(material_ids=[current["id"]], policy=policy(test_task=task))
+    engine = Engine(client, None, "worker", 1, execution["id"])
+    assert engine.learning_literals(execution, source["id"]).found_in(["Save report.json"])
+    assert not engine.learning_literals(source).found_in(["Save report.json"])
 
 
 def test_trial_budget_prioritizes_independent_failures_and_skips_unbeatable_base():

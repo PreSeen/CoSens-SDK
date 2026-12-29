@@ -153,10 +153,11 @@ export class Engine {
       ...testFiles.map((file) => file.path),
       ...(execution.policy.test_task?.checks ?? []).map((check) => check.path),
       // The host declared these output names, so a rule may state them.
-      ...[...files.values()].flatMap((file) => file.verify_json_as ?? []),
+      ...this.evidence(execution).flatMap((file) => file.verify_json_as ?? []),
     ];
+    // Only the snapshot generated from input_text is its own source path.
     const requests = testFiles
-      .filter((file) => basename(file.path) === TASK_INPUT_FILENAME)
+      .filter((file) => file.path === file.snapshot && basename(file.path) === TASK_INPUT_FILENAME)
       .map(read_snapshot_text);
     return new LearningLiterals([...files.values()], allowedPaths, requests);
   }
