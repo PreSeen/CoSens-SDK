@@ -2,14 +2,11 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
-## Python and TypeScript (unreleased)
+## Python 0.11.17 and TypeScript 0.11.4
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.
 - Local RSI no longer fails with `invalid_model_output` when a confirmed artifact is named after the deliverable the task asks for, such as `report.json`. Rules may state a file name that the user's `input_text` contains or that `verify_json_as` declares for a replay of the current case. Other learning file names are still rejected.
-
-## TypeScript (unreleased)
-
-- Local RSI can use the signed-in account from `config.headers` for Memory experience search and feedback. Without an account token, the Worker still uses `COSENS_API_KEY`. Memory failures now include the HTTP status and a safe request ID when available.
+- TypeScript local RSI can use the signed-in account from `config.headers` for Memory experience search and feedback. Without an account token, the Worker still uses `COSENS_API_KEY`. Memory failures now include the HTTP status and a safe request ID when available.
 
 ## Python 0.11.16 and TypeScript 0.11.3
 
