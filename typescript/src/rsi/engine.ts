@@ -152,8 +152,9 @@ export class Engine {
     const allowedPaths = [
       ...testFiles.map((file) => file.path),
       ...(execution.policy.test_task?.checks ?? []).map((check) => check.path),
-      // The host declared these output names, so a rule may state them.
-      ...this.evidence(execution).flatMap((file) => file.verify_json_as ?? []),
+      // A replay of the current case must write these declared outputs, so a rule may name them.
+      ...(execution.policy.test_task?.replay_current_case ? this.evidence(execution) : [])
+        .flatMap((file) => file.verify_json_as ?? []),
     ];
     // Only the snapshot generated from input_text is its own source path.
     const requests = testFiles

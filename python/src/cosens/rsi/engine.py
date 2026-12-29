@@ -141,10 +141,11 @@ class Engine:
         test_files = self.files(execution, test=True)
         allowed_paths = [f["path"] for f in test_files]
         allowed_paths.extend(check["path"] for check in task.get("checks", []))
-        # The host declared these output names, so a rule may state them.
-        allowed_paths.extend(
-            f["verify_json_as"] for f in self.files(execution) if f.get("verify_json_as")
-        )
+        # A replay of the current case must write these declared outputs, so a rule may name them.
+        if task.get("replay_current_case"):
+            allowed_paths.extend(
+                f["verify_json_as"] for f in self.files(execution) if f.get("verify_json_as")
+            )
         # Only the snapshot generated from input_text is its own source path.
         requests = [
             read_snapshot_text(f) for f in test_files

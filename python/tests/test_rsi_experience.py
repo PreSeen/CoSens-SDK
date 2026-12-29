@@ -507,10 +507,13 @@ def test_only_the_current_request_and_declarations_allow_file_names(client, tmp_
         {"path": str(report), "role": "artifact", "verify_json_as": "report.json"}]})
     current = client.material_create(manifest={"files": [{"path": str(attached), "role": "input"}]})
     task = {"instruction": "Write the answer", "input_locators": [current["files"][0]["locator"]]}
-    source = client.execution_create(material_ids=[earlier["id"]], policy=policy())
+    replay = {"instruction": "Write the answer", "replay_current_case": True}
+    source = client.execution_create(material_ids=[earlier["id"]], policy=policy(test_task=replay))
+    separate = client.execution_create(material_ids=[earlier["id"]], policy=policy())
     execution = client.execution_create(material_ids=[current["id"]], policy=policy(test_task=task))
     engine = Engine(client, None, "worker", 1, execution["id"])
     assert engine.learning_literals(execution, source["id"]).found_in(["Save report.json"])
+    assert engine.learning_literals(separate).found_in(["Save report.json"])
     assert not engine.learning_literals(source).found_in(["Save report.json"])
 
 

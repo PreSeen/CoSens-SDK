@@ -645,10 +645,12 @@ test('only the current request and declarations allow file names', async (t) => 
   const current = worker.material_create({ manifest: { files: [{ path: attached, role: 'input' }] } });
   const create = (id: string, test_task: object) => worker.execution_create({ material_ids: [id],
     policy: { artifact_confirmed: true, confirmation_ref: 'names', test_task } } as never);
-  const source = await create(earlier.id, { instruction: 'Write the answer' });
+  const source = await create(earlier.id, { instruction: 'Write the answer', replay_current_case: true });
+  const separate = await create(earlier.id, { instruction: 'Write the answer' });
   const execution = await create(current.id, { instruction: 'Write the answer', input_locators: [current.files[0].locator] });
   const engine = new Engine(worker, runtime, 'worker', 1, execution.id) as any;
   assert.equal(engine.learningLiterals(execution, source.id).foundIn(['Save report.json']), true);
+  assert.equal(engine.learningLiterals(separate).foundIn(['Save report.json']), true);
   assert.equal(engine.learningLiterals(source).foundIn(['Save report.json']), false);
 });
 
