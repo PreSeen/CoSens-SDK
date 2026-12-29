@@ -148,11 +148,19 @@ export class Engine {
         if (replaysCurrentCase || !authorized.has(file.locator))
           files.set(file.locator, file);
     }
+    const testFiles = this.evidence(execution, true);
     const allowedPaths = [
-      ...this.evidence(execution, true).map((file) => file.path),
+      ...testFiles.map((file) => file.path),
       ...(execution.policy.test_task?.checks ?? []).map((check) => check.path),
+      // A replay of the current case must write these declared outputs, so a rule may name them.
+      ...(execution.policy.test_task?.replay_current_case ? this.evidence(execution) : [])
+        .flatMap((file) => file.verify_json_as ?? []),
     ];
-    return new LearningLiterals([...files.values()], allowedPaths);
+    // Only the snapshot generated from input_text is its own source path.
+    const requests = testFiles
+      .filter((file) => file.path === file.snapshot && basename(file.path) === TASK_INPUT_FILENAME)
+      .map(read_snapshot_text);
+    return new LearningLiterals([...files.values()], allowedPaths, requests);
   }
 
   private directory(revision: number) {

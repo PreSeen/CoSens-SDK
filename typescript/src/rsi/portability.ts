@@ -19,7 +19,7 @@ export class LearningLiterals {
   private rows = new Set<string>();
   private filenames: RegExp[];
 
-  constructor(files: EvidenceFile[], allowedPaths: string[]) {
+  constructor(files: EvidenceFile[], allowedPaths: string[], requests: string[]) {
     const allowedNames = new Set(
       allowedPaths.map((path) => basename(path).toLowerCase()),
     );
@@ -34,7 +34,9 @@ export class LearningLiterals {
           `(?<![\\p{L}\\p{N}_.-])${escaped}(?![\\p{L}\\p{N}_.-])`,
           'iu',
         );
-      });
+      })
+      // The replay receives the user's request, so a name written there is not learning-only.
+      .filter((name) => !requests.some((text) => name.test(text)));
     for (const file of files) {
       this.paths.add(file.path);
       this.paths.add(file.snapshot);

@@ -17,8 +17,10 @@ from .materials import (
     digest,
     json_checks,
     read_snapshot,
+    read_snapshot_text,
 )
 from .models import (
+    TASK_INPUT_FILENAME,
     Analysis,
     Assessment,
     FeedbackExtraction,
@@ -136,9 +138,20 @@ class Engine:
                 if replays_current_case or f["locator"] not in authorized
             )
         task = execution["policy"].get("test_task") or {}
-        allowed_paths = [f["path"] for f in self.files(execution, test=True)]
+        test_files = self.files(execution, test=True)
+        allowed_paths = [f["path"] for f in test_files]
         allowed_paths.extend(check["path"] for check in task.get("checks", []))
-        return LearningLiterals(files.values(), allowed_paths)
+        # A replay of the current case must write these declared outputs, so a rule may name them.
+        if task.get("replay_current_case"):
+            allowed_paths.extend(
+                f["verify_json_as"] for f in self.files(execution) if f.get("verify_json_as")
+            )
+        # Only the snapshot generated from input_text is its own source path.
+        requests = [
+            read_snapshot_text(f) for f in test_files
+            if f["path"] == f["snapshot"] and Path(f["path"]).name == TASK_INPUT_FILENAME
+        ]
+        return LearningLiterals(files.values(), allowed_paths, requests)
 
     def directory(self, state):
         directory = (

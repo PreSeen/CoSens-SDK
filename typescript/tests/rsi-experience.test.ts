@@ -602,6 +602,59 @@ test('confirmed JSON gates perfect assessments without revealing the reference',
 });
 
 
+for (const [filename, declared, input_text, completes] of [
+  ['report.json', true, 'Calculate the amount', true],
+  ['report.json', false, 'Save report.json', true],
+  ['report.json', false, 'Save old-report.json', false],
+  ['confirmed.json', true, 'Save report.json', false],
+] as const)
+  test(`rules may name only declared or requested files: ${filename}, ${declared}, ${input_text}`, async (t) => {
+    const { client, request, worker, runtime } = fixture(t);
+    const path = join(worker.data_dir, filename);
+    writeFileSync(path, '{"amount":42}');
+    const job = await client.execution_create({ ...request, evidence: { ...request.evidence, input_text,
+      files: [{ path, role: 'artifact', ...(declared && { verify_json_as: 'report.json' }) }] } });
+    runtime.extract_feedback = async ([{ locator }]) => ({ items: [{
+      kind: 'requirement', rule: `Deliver ${filename} as raw JSON`,
+      evidence_refs: [{ material_id: locator.split('/')[0], locator }],
+    }] });
+    runtime.execute = async (_context, _files, workspace) => {
+      writeFileSync(join(workspace, 'report.json'), '{"amount":42}');
+      return {};
+    };
+    runtime.assess = async () => ({ verifiable: true, reason: 'Correct', scores: [
+      { criterion_id: 'order', score: 1, evidence: 'report.json' },
+    ] });
+    await worker.run_pending({ runtime });
+    const result = await client.execution_get(job.id);
+    if (completes) assert.equal(result.status, 'completed', JSON.stringify(result.error));
+    else assert.equal(result.error?.code, 'invalid_model_output');
+  });
+
+
+test('only the current request and declarations allow file names', async (t) => {
+  const { worker: { data_dir }, runtime } = fixture(t);
+  const worker = new WorkerClient({ data_dir, auto_start: false, config: { model: { model: 'fixture' } } });
+  t.after(() => worker.close());
+  const report = join(data_dir, 'report.json');
+  const attached = join(data_dir, 'task-input.txt');
+  writeFileSync(report, '{}');
+  writeFileSync(attached, Buffer.concat([Buffer.from([0xff]), Buffer.from(' report.json')]));
+  const earlier = worker.material_create({ manifest: { files: [
+    { path: report, role: 'artifact', verify_json_as: 'report.json' }] } });
+  const current = worker.material_create({ manifest: { files: [{ path: attached, role: 'input' }] } });
+  const create = (id: string, test_task: object) => worker.execution_create({ material_ids: [id],
+    policy: { artifact_confirmed: true, confirmation_ref: 'names', test_task } } as never);
+  const source = await create(earlier.id, { instruction: 'Write the answer', replay_current_case: true });
+  const separate = await create(earlier.id, { instruction: 'Write the answer' });
+  const execution = await create(current.id, { instruction: 'Write the answer', input_locators: [current.files[0].locator] });
+  const engine = new Engine(worker, runtime, 'worker', 1, execution.id) as any;
+  assert.equal(engine.learningLiterals(execution, source.id).foundIn(['Save report.json']), true);
+  assert.equal(engine.learningLiterals(separate).foundIn(['Save report.json']), true);
+  assert.equal(engine.learningLiterals(source).foundIn(['Save report.json']), false);
+});
+
+
 test('JSON reference comparison preserves precision, integer fields, unique keys and snapshots', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'confirmed-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));

@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from cosens.rsi._queue_client import RSIClient
+from cosens.rsi.engine import Engine
 from cosens.rsi.experience import MemoryExperiences, wins
 from test_rsi_v2 import FileRuntime, material, policy, settings
 
@@ -458,6 +459,62 @@ def test_host_json_verification_overrides_perfect_model(client, tmp_path, events
     assert all(not catalog for catalog in runtime.test_catalogs)
     if not passed:
         assert test["status"] == "failed" and "answer.txt" in test["reason"]
+
+
+@pytest.mark.parametrize("filename,declared,request_text,completes", [
+    ("report.json", True, "Calculate the amount", True),
+    ("report.json", False, "Save report.json", True),
+    ("report.json", False, "Save old-report.json", False),
+    ("confirmed.json", True, "Save report.json", False),
+])
+def test_rules_may_name_only_declared_or_requested_files(
+    client, tmp_path, events, filename, declared, request_text, completes,
+):
+    reference = tmp_path / filename
+    reference.write_text('{"amount": 42}')
+    context = tmp_path / "context.txt"
+    context.write_text("Deliver the amount")
+    job = client.execution_create_with_evidence(
+        evidence={"context_path": str(context), "files": [
+            {"path": str(reference), "role": "artifact"} | ({"verify_json_as": "report.json"} if declared else {}),
+        ]}, input_text=request_text, confirmation_ref="named", idempotency_key="named", base=None,
+    )
+
+    class NamingRuntime(LearningRuntime):
+        def extract_feedback(self, files, trace_path):
+            return {"items": [{"kind": "requirement", "rule": f"Deliver {filename} as raw JSON",
+                               "evidence_refs": [{"material_id": files[0]["locator"].split("/")[0],
+                                                  "locator": files[0]["locator"]}]}]}
+
+        def execute(self, context, files, workspace, trace_path):
+            (workspace / "report.json").write_text(self.output)
+            return super().execute(context, files, workspace, trace_path)
+
+    client.run_pending(runtime=NamingRuntime(output='{"amount": 42}'))
+    result = client.execution_get(job["id"])
+    if completes:
+        assert result["status"] == "completed", result["error"]
+        assert result["result"]["published"] is True
+    else:
+        assert result["error"]["code"] == "invalid_model_output"
+
+
+def test_only_the_current_request_and_declarations_allow_file_names(client, tmp_path):
+    report, attached = tmp_path / "report.json", tmp_path / "task-input.txt"
+    report.write_text("{}")
+    attached.write_bytes(b"\xff report.json")
+    earlier = client.material_create(manifest={"files": [
+        {"path": str(report), "role": "artifact", "verify_json_as": "report.json"}]})
+    current = client.material_create(manifest={"files": [{"path": str(attached), "role": "input"}]})
+    task = {"instruction": "Write the answer", "input_locators": [current["files"][0]["locator"]]}
+    replay = {"instruction": "Write the answer", "replay_current_case": True}
+    source = client.execution_create(material_ids=[earlier["id"]], policy=policy(test_task=replay))
+    separate = client.execution_create(material_ids=[earlier["id"]], policy=policy())
+    execution = client.execution_create(material_ids=[current["id"]], policy=policy(test_task=task))
+    engine = Engine(client, None, "worker", 1, execution["id"])
+    assert engine.learning_literals(execution, source["id"]).found_in(["Save report.json"])
+    assert engine.learning_literals(separate).found_in(["Save report.json"])
+    assert not engine.learning_literals(source).found_in(["Save report.json"])
 
 
 def test_trial_budget_prioritizes_independent_failures_and_skips_unbeatable_base():
