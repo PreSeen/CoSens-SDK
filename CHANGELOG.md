@@ -2,6 +2,11 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Unreleased
+
+- Both SDKs report Memory write quota refusals in `ToolBatchError.rejected` and keep earlier receipts. TypeScript streams preserve a confirmed refusal even if cancellation arrives at the same time. A timeout still reports the call ID as unknown.
+- Both SDKs validate all tool call IDs before automatically executing a streamed batch.
+
 ## Python 0.11.17 and TypeScript 0.11.4
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.

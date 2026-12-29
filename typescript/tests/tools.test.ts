@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { drive, registerTools } from '../src/tools.js';
+import { drive, registerTools, ToolBatchError } from '../src/tools.js';
+import { MemoryError } from '../src/memory.js';
 const reply = (...calls: [string, string][]) => ({status:'completed',output: calls.map(([call_id, name]) => ({type:'function_call', call_id, name, arguments:'{}'}))});
 test('pure calls continue without mutating input', async () => {
  const request = {input:'hello'}; const seen: any[] = [];
@@ -80,12 +81,76 @@ test('wrapper binds credentials before model round', async () => {
 });
 
 test('partial batch failure exposes completed receipts', async () => {
- const {ToolBatchError} = await import('../src/tools.js');
  await assert.rejects(drive({input:'hi'}, async () => reply(['1','cosens_memory_write'],['2','cosens_memory_delete']), async name => {if (name === 'cosens_memory_delete') throw Error('failed'); return {episode_id:'saved'};}, new Set(['cosens_memory_write','cosens_memory_delete'])), (e: any) => {assert.ok(e instanceof ToolBatchError); assert.deepEqual(e.completed,[{call_id:'1',output:'{"episode_id":"saved"}'}]); return true;});
 });
 
+test('a memory write quota rejection stops the batch and exposes a safe receipt', async () => {
+  const write = 'cosens_memory_write';
+  const details = {kind:'graph_records', used:5000, limit:5000};
+  const cause = new MemoryError('private server message', 403, 'MEMORY_QUOTA_EXCEEDED', 'private-id',
+    {...details, token:'private', incoming:null, computed_at:null});
+  const calls: string[] = [];
+  const create = async () => reply(['first',write], ['full',write], ['later',write]);
+  await assert.rejects(drive({input:'hi'}, create, async (_name, _args, _responseId, id) => {
+    calls.push(id);
+    if (id === 'full') throw cause;
+    return {ok:true};
+  }, new Set([write])), error => {
+    assert.ok(error instanceof ToolBatchError);
+    assert.equal(error.cause, cause);
+    assert.deepEqual(error.completed, [{call_id:'first', output:'{"ok":true}'}]);
+    assert.equal(error.unknownCallId, undefined);
+    const message = 'Memory quota exceeded (5000/5000 graph records). Free up space or increase your quota before trying again.';
+    assert.equal(error.message, message);
+    assert.deepEqual(JSON.parse(JSON.stringify(error.rejected)), {
+      call_id:'full', status:403, code:'MEMORY_QUOTA_EXCEEDED', retryable:false, message, details,
+    });
+    return true;
+  });
+  assert.deepEqual(calls, ['first','full']);
+});
+
+test('invalid quota details never hide the rejection or leak into the receipt', async () => {
+  const write = 'cosens_memory_write';
+  const code = 'MEMORY_QUOTA_EXCEEDED';
+  const counts = {kind:'graph_records', used:5000, limit:5000};
+  for (const details of [undefined, {...counts, kind:'file_bytes'}, {...counts, used:'private'},
+    {...counts, used:true}, {...counts, limit:-1}, {...counts, used:2 ** 53}, {...counts, limit:1.5}]) {
+    const cause = new MemoryError('private', 403, code, undefined, details);
+    await assert.rejects(drive({input:'hi'}, async () => reply(['full',write]),
+      async () => { throw cause; }, new Set([write])), error => {
+      assert.ok(error instanceof ToolBatchError);
+      assert.deepEqual(error.completed, []);
+      assert.equal(error.unknownCallId, undefined);
+      assert.deepEqual(error.rejected, {call_id:'full', status:403, code, retryable:false,
+        message:'Memory quota exceeded. Free up space or increase your quota before trying again.'});
+      return true;
+    });
+  }
+});
+
+test('only an explicit write quota rejection clears the unknown call ID', async () => {
+  const write = 'cosens_memory_write';
+  const code = 'MEMORY_QUOTA_EXCEEDED';
+  for (const [name, cause] of [
+    [write, new MemoryError('full', 403, 'PERMISSION_DENIED')],
+    [write, new MemoryError('full', 503, code)],
+    [write, new MemoryError('timeout', undefined, 'timeout')],
+    [write, Object.assign(new Error('full'), {status:403, code})],
+    ['cosens_document_upload', new MemoryError('full', 403, code)],
+  ] as const) {
+    await assert.rejects(drive({input:'hi'}, async () => reply(['one',name]),
+      async () => { throw cause; }, new Set([name])), error => {
+      assert.ok(error instanceof ToolBatchError);
+      assert.equal(error.cause, cause);
+      assert.equal(error.unknownCallId, 'one');
+      assert.equal(error.rejected, undefined);
+      return true;
+    });
+  }
+});
+
 test('later failures retain receipts and timeout outcome is unknown', async () => {
- const {ToolBatchError} = await import('../src/tools.js');
  for (const mode of ['create','duplicate','limit','serialize']) {
   let count = 0;
   const create = async () => {count++; if (mode === 'create' && count === 2) throw Error('model failed'); return reply([mode === 'duplicate' ? 'same' : String(count),'cosens_recipe_get']);};

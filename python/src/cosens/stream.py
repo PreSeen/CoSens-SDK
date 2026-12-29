@@ -5,7 +5,15 @@ import json
 import threading
 from types import SimpleNamespace
 
-from .tools import ToolBatchError, ToolCancelled, ToolHandoff, _get, _plain, _validate_batch
+from .tools import ToolBatchError, ToolCancelled, ToolHandoff, _batch_failure, _get, _plain, _validate_batch
+
+
+def _checked_call_ids(ordered, used):
+    ids = [call['id'] for call in ordered]
+    if (any(not isinstance(cid, str) or not cid or cid in used for cid in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError('invalid or duplicate tool call ID')
+    return ids
 
 
 def _run(coro):
@@ -368,9 +376,7 @@ class Stream:
                     return
                 if turn == 4:
                     raise RuntimeError('CoSens tool limit exceeded: 4 turns')
-                ids = [c['id'] for c in ordered]
-                if len(set(ids)) != len(ids) or any(id in used for id in ids):
-                    raise ValueError('invalid or duplicate tool call ID')
+                ids = _checked_call_ids(ordered, used)
                 args = [json.loads(c['arguments']) for c in ordered]
                 rejected = _validate_batch(validate, [call['name'] for call in ordered], args)
                 if any(c['name'] == 'cosens_recipe_get' for c in ordered) and any(c['name'] == 'cosens_execution_create' and 'recipe_id' in arg for c, arg in zip(ordered, args)):
@@ -383,7 +389,7 @@ class Stream:
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         raise ToolCancelled(list(completed), call['id']) from exc
                     except Exception as exc:
-                        raise ToolBatchError(list(completed), call['id']) from exc
+                        raise _batch_failure(list(completed), call, exc) from exc
                     receipt = {'call_id': call['id'], 'result': result}
                     completed.append(receipt)
                     encoded = json.dumps(result, ensure_ascii=False)
@@ -670,9 +676,7 @@ class AsyncStream:
                     return
                 if turn == 4:
                     raise RuntimeError('CoSens tool limit exceeded: 4 turns')
-                ids = [c['id'] for c in ordered]
-                if len(set(ids)) != len(ids) or any(id in used for id in ids):
-                    raise ValueError('invalid or duplicate tool call ID')
+                ids = _checked_call_ids(ordered, used)
                 args = [json.loads(c['arguments']) for c in ordered]
                 rejected = _validate_batch(validate, [call['name'] for call in ordered], args)
                 if any(c['name'] == 'cosens_recipe_get' for c in ordered) and any(c['name'] == 'cosens_execution_create' and 'recipe_id' in arg for c, arg in zip(ordered, args)):
@@ -685,7 +689,7 @@ class AsyncStream:
                     except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                         raise ToolCancelled(list(completed), call['id']) from exc
                     except Exception as exc:
-                        raise ToolBatchError(list(completed), call['id']) from exc
+                        raise _batch_failure(list(completed), call, exc) from exc
                     receipt = {'call_id': call['id'], 'result': result}
                     completed.append(receipt)
                     encoded = json.dumps(result, ensure_ascii=False)

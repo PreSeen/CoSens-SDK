@@ -193,6 +193,9 @@ Mixed host and CoSens tool batches return to the host. For a non-streaming respo
 
 Context associations use response/tool-call IDs and expire at most five minutes from retrieval; continuations do not refresh access, so revocation can be detected only on a later retrieval. Provider-side history cannot be retracted. With `create({stream: true})` the wrapper processes complete CoSens tool batches and otherwise hands control to the host. Consume or close a handed-off stream. Native OpenAI `.stream()` helpers use an isolated client and preserve the native runner. Helpers without an independent `withOptions()` client fall back to the native helper without enhancement and set a scope diagnostic; their runner may not have a `cosens-sdk` property. `.asResponse()` skips the tool loop and does not capture continuation context, while `.withResponse()` returns tool calls to the host.
 
+If Memory refuses an automatic `cosens_memory_write` with HTTP 403 and `MEMORY_QUOTA_EXCEEDED`, the wrapper stops the batch and throws `ToolBatchError`. Earlier calls stay in `completed`. The refused write appears in `rejected` with `retryable: false` and `unknownCallId` is `undefined`. A stream preserves this receipt even if cancellation arrives as the SDK finishes reading the refusal. Wait until space is available before submitting that write again. Direct `memoryWrite` calls still throw `MemoryError`.
+
+The host can display `error.rejected.message` or localize it using `code` and the optional `details` (`kind`, `used`, `limit`). To send the refusal to another process, serialize just the `ToolRejection` object. Cloning an error can drop custom fields, and the cause and completed outputs can contain private data.
 
 For a native `.stream()` helper, inspect `runner.cosens.error` when the runner fails or is cancelled. OpenAI may wrap the error or replace cancellation errors, so when enhancement is active this property retains the CoSens receipt while native events and final methods keep their usual behavior:
 
@@ -207,6 +210,8 @@ try {
   if (receipt instanceof ToolHandoff) {
     // Inspect receipt.completed and receipt.request before continuing.
     // Consume receipt.response fully, or close its iterator when done.
+  } else if (receipt instanceof ToolBatchError && receipt.rejected) {
+    sendToHost(JSON.stringify(receipt.rejected));
   } else if (receipt instanceof ToolBatchError || receipt instanceof ToolCancelled) {
     // Inspect receipt.completed and receipt.unknownCallId before any retry.
     // An unknown call may have completed remotely; verify its outcome first.

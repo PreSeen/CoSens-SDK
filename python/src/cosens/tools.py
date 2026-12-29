@@ -3,15 +3,40 @@
 The caller supplies the enabled names and dispatcher; unsupported operations are
 never inferred from a model-supplied name.
 """
-import json
 import asyncio
+import json
+
+from .memory import MemoryError
 
 
 class ToolBatchError(RuntimeError):
-    def __init__(self, completed, unknown_call_id=None):
-        super().__init__('CoSens tool processing failed; inspect completed and unknown_call_id before retry')
+    """A stopped batch. A rejected call is separate from completed calls and has no unknown ID."""
+
+    def __init__(self, completed, unknown_call_id=None, *, rejected=None):
+        message = 'CoSens tool processing failed; inspect completed and unknown_call_id before retry'
+        super().__init__(rejected['message'] if rejected is not None else message)
         self.completed = completed
         self.unknown_call_id = unknown_call_id
+        self.rejected = rejected
+
+
+def _batch_failure(completed, active, cause):
+    # A quota refusal precedes the write. An upload may already have stored a file.
+    if not (active.get('name') == 'cosens_memory_write' and isinstance(cause, MemoryError)
+            and cause.status == 403 and cause.code == 'MEMORY_QUOTA_EXCEEDED'):
+        return ToolBatchError(completed, active.get('id'))
+
+    rejected = {'call_id': active['id'], 'status': cause.status, 'code': cause.code, 'retryable': False}
+    details = cause.details
+    counts = ''
+    if isinstance(details, dict) and details.get('kind') == 'graph_records':
+        used, limit = details.get('used'), details.get('limit')
+        # Only include counts that round-trip exactly through both SDKs.
+        if all(type(n) is int and 0 <= n < 2**53 for n in (used, limit)):
+            rejected['details'] = {'kind': 'graph_records', 'used': used, 'limit': limit}
+            counts = f' ({used}/{limit} graph records)'
+    rejected['message'] = f'Memory quota exceeded{counts}. Free up space or increase your quota before trying again.'
+    return ToolBatchError(completed, rejected=rejected)
 
 
 class ToolCancelled(asyncio.CancelledError):
@@ -59,22 +84,22 @@ def register_tools(request, definitions, chat):
 
 async def drive(request, create, dispatch, enabled, validate=None, *, include_ids=False):
     """Run pure batches; report all completed calls on failure or host handoff."""
-    completed, state = [], {'unknown_call_id': None}
+    completed, active = [], {}
     try:
-        return await _drive(request, create, dispatch, enabled, validate, completed, state, include_ids)
+        return await _drive(request, create, dispatch, enabled, validate, completed, active, include_ids)
     except ToolHandoff:
         raise
     except asyncio.CancelledError as exc:
-        if completed or state['unknown_call_id'] is not None:
-            raise ToolCancelled(completed, state['unknown_call_id']) from exc
+        if completed or active:
+            raise ToolCancelled(completed, active.get('id')) from exc
         raise
     except Exception as exc:
-        if completed or state['unknown_call_id'] is not None:
-            raise ToolBatchError(completed, state['unknown_call_id']) from exc
+        if completed or active:
+            raise _batch_failure(completed, active, exc) from exc
         raise
 
 
-async def _drive(request, create, dispatch, enabled, validate, completed, state, include_ids):
+async def _drive(request, create, dispatch, enabled, validate, completed, active, include_ids):
     current = dict(request)
     chat = 'messages' in current
     used_ids = set()
@@ -123,9 +148,9 @@ async def _drive(request, create, dispatch, enabled, validate, completed, state,
         for i, ((id, name, _), arg) in enumerate(zip(parsed, arguments)):
             result = rejected[i] if rejected else None
             if rejected is None:
-                state['unknown_call_id'] = id
+                active.update(id=id, name=name)
                 result = await dispatch(name, arg, _get(response, 'id'), id) if include_ids else await dispatch(name, arg)
-                state['unknown_call_id'] = None
+                active.clear()
             receipt = {'call_id': id, 'result': result}
             completed.append(receipt)
             encoded = json.dumps(result, ensure_ascii=False)
@@ -260,7 +285,7 @@ async def dispatch(name, args, scope, response_id=None, call_id=None):
         result = await document_upload(path=path, file_base_url=scope.file_base_url, virtual_user_id=scope.virtual_user_id, base_url=gateway + '/api/memory', api_key=key)
         return _document_result(result, key, path)
     if name in _AGENT_MEMORY_NAMES and scope.memory:
-        from .memory import MemoryError, agent_memory_recall, memory_get, timeline_get, recall_feedback
+        from .memory import agent_memory_recall, memory_get, timeline_get, recall_feedback
         validate(name, args)
         fn = {'cosens_memory_recall': agent_memory_recall, 'cosens_memory_get': memory_get, 'cosens_timeline_get': timeline_get, 'cosens_recall_feedback': recall_feedback}[name]
         try:

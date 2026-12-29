@@ -1,8 +1,24 @@
 import { apiKey, serviceFetch, serviceJson } from './credentials.js';
+import { MemoryError } from './memory-core.js';
+
 export type ToolReceipt = {call_id: string; output?: string; result?: unknown};
+/** A confirmed refusal that the host can serialize independently of the error. */
+export type ToolRejection = {
+  call_id: string;
+  status: 403;
+  code: 'MEMORY_QUOTA_EXCEEDED';
+  retryable: false;
+  message: string;
+  details?: {kind: 'graph_records'; used: number; limit: number};
+};
 export class ToolBatchError extends Error {
-  constructor(readonly completed: ToolReceipt[], readonly unknownCallId: string | undefined, cause: unknown) {
-    super('CoSens tool processing failed; inspect completed and unknownCallId before retry', {cause});
+  constructor(
+    readonly completed: ToolReceipt[],
+    readonly unknownCallId: string | undefined,
+    cause: unknown,
+    readonly rejected?: ToolRejection,
+  ) {
+    super(rejected?.message ?? 'CoSens tool processing failed; inspect completed and unknownCallId before retry', {cause});
   }
 }
 export class ToolCancelled extends Error {
@@ -16,6 +32,34 @@ export class ToolHandoff extends Error {
     super('CoSens tool processing requires host handoff');
   }
 }
+
+export type ActiveCall = {id: string; name: string};
+
+function isQuotaCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function batchFailure(completed: ToolReceipt[], active: ActiveCall | undefined, cause: unknown, aborted = false) {
+  if (cause instanceof ToolHandoff || (!active && !completed.length)) return cause;
+
+  // A confirmed pre-write refusal survives a concurrent abort. An upload may already have stored a file.
+  if (active?.name === 'cosens_memory_write' && cause instanceof MemoryError &&
+      cause.status === 403 && cause.code === 'MEMORY_QUOTA_EXCEEDED') {
+    const {kind, used, limit} = cause.details ?? {};
+    const details: ToolRejection['details'] = kind === 'graph_records' && isQuotaCount(used) && isQuotaCount(limit)
+      ? {kind, used, limit} : undefined;
+    const counts = details ? ` (${details.used}/${details.limit} graph records)` : '';
+    return new ToolBatchError(completed, undefined, cause, {
+      call_id: active.id, status: cause.status, code: cause.code, retryable: false,
+      message: `Memory quota exceeded${counts}. Free up space or increase your quota before trying again.`,
+      ...(details && {details}),
+    });
+  }
+  if (cause instanceof Error && (cause.name === 'AbortError' || aborted))
+    return new ToolCancelled(completed, active?.id, cause);
+  return new ToolBatchError(completed, active?.id, cause);
+}
+
 /** Native function calling helpers. Only explicitly enabled names may execute. */
 export function registerTools(request: any, definitions: any[], chat: boolean): any {
   const existing = request.tools ?? [];
@@ -26,16 +70,11 @@ export function registerTools(request: any, definitions: any[], chat: boolean): 
 }
 export async function drive(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate?: (name: string, args: any) => void, signal?: AbortSignal): Promise<any> {
   const completed: ToolReceipt[] = [];
-  const state: {unknownCallId?: string} = {};
+  const state: {active?: ActiveCall} = {};
   try { return await driveInner(request, create, dispatch, enabled, validate, completed, state, signal); }
-  catch (error) {
-    if (error instanceof ToolHandoff) throw error;
-    if ((completed.length || state.unknownCallId !== undefined) && error instanceof Error && error.name === 'AbortError') throw new ToolCancelled(completed, state.unknownCallId, error);
-    if (completed.length || state.unknownCallId !== undefined) throw new ToolBatchError(completed, state.unknownCallId, error);
-    throw error;
-  }
+  catch (error) { throw batchFailure(completed, state.active, error); }
 }
-async function driveInner(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: ((name: string, args: any) => void) | undefined, completed: ToolReceipt[], state: {unknownCallId?: string}, signal?: AbortSignal): Promise<any> {
+async function driveInner(request: any, create: (request: any) => PromiseLike<any>, dispatch: (name: string, args: any, responseId: string, callId: string) => PromiseLike<any>, enabled: Set<string>, validate: ((name: string, args: any) => void) | undefined, completed: ToolReceipt[], state: {active?: ActiveCall}, signal?: AbortSignal): Promise<any> {
   let current = {...request};
   const handoff = (response: any): any => { if (completed.length) throw new ToolHandoff(response, current, [...completed]); return response; };
   const chat = 'messages' in current;
@@ -74,10 +113,14 @@ async function driveInner(request: any, create: (request: any) => PromiseLike<an
     const results: string[] = [];
     for (let i = 0; i < parsed.length; i++) {
       checkAbort();
-      state.unknownCallId = parsed[i][0];
-      const result = rejected?.[i] ?? await dispatch(parsed[i][1], args[i], response.id, parsed[i][0]);
-      state.unknownCallId = undefined;
-      const receipt: ToolReceipt = {call_id:parsed[i][0], result};
+      const [id, name] = parsed[i];
+      let result: unknown = rejected?.[i];
+      if (!rejected) {
+        state.active = {id, name};
+        result = await dispatch(name, args[i], response.id, id);
+        state.active = undefined;
+      }
+      const receipt: ToolReceipt = {call_id:id, result};
       completed.push(receipt);
       const encoded = JSON.stringify(result);
       if (encoded === undefined) throw new Error('tool result is not JSON serializable');
