@@ -148,11 +148,17 @@ export class Engine {
         if (replaysCurrentCase || !authorized.has(file.locator))
           files.set(file.locator, file);
     }
+    const testFiles = this.evidence(execution, true);
     const allowedPaths = [
-      ...this.evidence(execution, true).map((file) => file.path),
+      ...testFiles.map((file) => file.path),
       ...(execution.policy.test_task?.checks ?? []).map((check) => check.path),
+      // The host declared these output names, so a rule may state them.
+      ...[...files.values()].flatMap((file) => file.verify_json_as ?? []),
     ];
-    return new LearningLiterals([...files.values()], allowedPaths);
+    const requests = testFiles
+      .filter((file) => basename(file.path) === TASK_INPUT_FILENAME)
+      .map(read_snapshot_text);
+    return new LearningLiterals([...files.values()], allowedPaths, requests);
   }
 
   private directory(revision: number) {

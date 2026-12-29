@@ -460,6 +460,44 @@ def test_host_json_verification_overrides_perfect_model(client, tmp_path, events
         assert test["status"] == "failed" and "answer.txt" in test["reason"]
 
 
+@pytest.mark.parametrize("filename,declared,request_text,completes", [
+    ("report.json", True, "Calculate the amount", True),
+    ("report.json", False, "Save report.json", True),
+    ("report.json", False, "Save old-report.json", False),
+    ("confirmed.json", True, "Save report.json", False),
+])
+def test_rules_may_name_only_declared_or_requested_files(
+    client, tmp_path, events, filename, declared, request_text, completes,
+):
+    reference = tmp_path / filename
+    reference.write_text('{"amount": 42}')
+    context = tmp_path / "context.txt"
+    context.write_text("Deliver the amount")
+    job = client.execution_create_with_evidence(
+        evidence={"context_path": str(context), "files": [
+            {"path": str(reference), "role": "artifact"} | ({"verify_json_as": "report.json"} if declared else {}),
+        ]}, input_text=request_text, confirmation_ref="named", idempotency_key="named", base=None,
+    )
+
+    class NamingRuntime(LearningRuntime):
+        def extract_feedback(self, files, trace_path):
+            return {"items": [{"kind": "requirement", "rule": f"Deliver {filename} as raw JSON",
+                               "evidence_refs": [{"material_id": files[0]["locator"].split("/")[0],
+                                                  "locator": files[0]["locator"]}]}]}
+
+        def execute(self, context, files, workspace, trace_path):
+            (workspace / "report.json").write_text(self.output)
+            return super().execute(context, files, workspace, trace_path)
+
+    client.run_pending(runtime=NamingRuntime(output='{"amount": 42}'))
+    result = client.execution_get(job["id"])
+    if completes:
+        assert result["status"] == "completed", result["error"]
+        assert result["result"]["published"] is True
+    else:
+        assert result["error"]["code"] == "invalid_model_output"
+
+
 def test_trial_budget_prioritizes_independent_failures_and_skips_unbeatable_base():
     from cosens.rsi.experience import trial_indices
     plan = dict(patterns=[dict(id=k, kind=kind+"_pattern") for k, kind in

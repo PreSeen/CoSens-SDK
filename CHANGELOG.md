@@ -5,6 +5,7 @@ Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned sep
 ## Python and TypeScript (unreleased)
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.
+- Local RSI no longer fails with `invalid_model_output` when a confirmed artifact is named after the deliverable the task asks for, such as `report.json`. Rules may state a file name that the user's `input_text` contains or that `verify_json_as` declares. Other learning file names are still rejected.
 
 ## TypeScript (unreleased)
 

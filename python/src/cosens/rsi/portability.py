@@ -12,12 +12,16 @@ _MATERIAL_LOCATOR = re.compile(r"\bmaterial_[a-f0-9]{32}(?:/\d+)?\b", re.IGNOREC
 
 
 class LearningLiterals:
-    def __init__(self, files, allowed_paths):
+    def __init__(self, files, allowed_paths, requests):
         allowed_names = {Path(path).name.lower() for path in allowed_paths}
         names = {Path(file["path"]).name.lower() for file in files}
         self.filenames = [
             re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", re.IGNORECASE)
             for name in sorted(names - allowed_names - {""})
+        ]
+        # The replay receives the user's request, so a name written there is not learning-only.
+        self.filenames = [
+            name for name in self.filenames if not any(name.search(text) for text in requests)
         ]
         self.ids = set()
         self.paths = set()
