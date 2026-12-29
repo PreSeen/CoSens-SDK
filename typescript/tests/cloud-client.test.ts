@@ -269,6 +269,7 @@ test('cloud reads map to routes and errors keep their codes', async () => {
         version_id: 'v1',
         archived: true,
       });
+      await client.recipe_set_archived('r1', { archived: true });
       assert.deepEqual(
         seen.map((s) => `${s.method} ${s.url}`),
         [
@@ -276,6 +277,7 @@ test('cloud reads map to routes and errors keep their codes', async () => {
           'GET /api/rsi/recipes/r1?version=active',
           'GET /api/rsi/recipes/r1/versions/v1/rubrics',
           'PUT /api/rsi/recipes/r1/versions/v1/archived',
+          'PUT /api/rsi/recipes/r1/archived',
         ],
       );
       assert.deepEqual(await client.recover(), { started: 0 });

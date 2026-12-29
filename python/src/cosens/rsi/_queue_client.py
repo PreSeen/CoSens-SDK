@@ -943,6 +943,15 @@ class RSIClient:
                 "archived": archived,
             }
 
+    def recipe_set_archived(self, recipe_id, *, archived):
+        """Archive a whole Recipe or restore it; its versions and executions are kept."""
+        with self.store.transaction() as conn:
+            recipe = self.store.get_in(conn, recipe_id, "recipe")
+            if bool(recipe["archived_at"]) != archived:
+                recipe["archived_at"] = time.time() if archived else None
+                self.store.save(conn, recipe)
+            return {"recipe_id": recipe["id"], "archived": archived}
+
     def _retry_runtime(self, execution):
         config = LocalConfig.model_validate(
             execution.get("recovery_config") or execution["runtime_config"]

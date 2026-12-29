@@ -377,6 +377,35 @@ def test_feedback_extraction_rejects_refs_outside_context_and_feedback(
     assert client.rubrics_list() == []
 
 
+def test_recipe_archive_hides_and_restore_returns_it(client, tmp_path):
+    from cosens.rsi import RSIClient as PublicClient
+
+    source = material(client, tmp_path)
+    execution = run(client, source["id"])
+    client.run_pending(runtime=FileRuntime())
+    result = client.execution_get(execution["id"])
+    recipe_id, version_id = result["recipe_id"], result["recipe_version_id"]
+    host = PublicClient(data_dir=client.data_dir, config=None)
+
+    assert host.recipe_set_archived(recipe_id, archived=True) == {
+        "recipe_id": recipe_id, "archived": True,
+    }
+    assert host.recipe_list() == []
+    assert host.recipe_get(recipe_id, version="active")["selected_version"] is None
+    with pytest.raises(InvalidState, match="archived"):
+        client.execution_create(
+            material_ids=[source["id"]], policy=policy(), base_recipe_version_id=version_id
+        )
+    assert host.recipe_set_archived(recipe_id, archived=True)["archived"] is True
+
+    host.recipe_set_archived(recipe_id, archived=False)
+    [row] = host.recipe_list()
+    assert row["recipe_id"] == recipe_id
+    assert row["active_version_id"] == version_id
+    with pytest.raises(NotFound):
+        host.recipe_set_archived("recipe_missing", archived=True)
+
+
 def test_version_availability_archive_and_restore(client, tmp_path):
     from cosens.rsi import RSIClient as PublicClient
 

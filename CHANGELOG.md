@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.18 and TypeScript 0.11.5
+
+- New `recipe_set_archived(recipe_id, archived=...)` (TypeScript `recipe_set_archived(id, { archived })`) archives a whole Recipe or restores it. An archived Recipe leaves `recipe_list` and can no longer be used as a base for learning or tests; its versions and executions are kept. Cloud mode calls `PUT /recipes/{recipe_id}/archived`.
+
 ## Python 0.11.17 and TypeScript 0.11.4
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.

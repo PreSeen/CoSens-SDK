@@ -205,6 +205,7 @@ def test_reads_and_queries_map_to_routes():
     assert client.rubrics_get("r1", recipe_version_id="v1") == rubric
     assert not hasattr(client, "rubrics_list")
     client.recipe_version_set_archived("r1", version_id="v1", archived=True)
+    client.recipe_set_archived("r1", archived=True)
     client.execution_clarification_answer("e1", question_id="q", question_revision=1, answer=["opt"])
     client.recipe_test(execution_id="e1", recipe_id="r1", version_id="v1", rubrics_version_id="b1")
     assert [(s["method"], s["path"]) for s in seen] == [
@@ -214,6 +215,7 @@ def test_reads_and_queries_map_to_routes():
         ("GET", "/api/rsi/recipes/r1"),
         ("GET", "/api/rsi/recipes/r1/versions/v1/rubrics"),
         ("PUT", "/api/rsi/recipes/r1/versions/v1/archived"),
+        ("PUT", "/api/rsi/recipes/r1/archived"),
         ("POST", "/api/rsi/executions/e1/clarifications"),
         ("POST", "/api/rsi/executions/e1/recipe-tests"),
     ]

@@ -396,6 +396,12 @@ class RSIClient:
             archived=_ARCHIVED.validate_python(archived),
         )
 
+    def recipe_set_archived(self, recipe_id, *, archived):
+        return self._queue.recipe_set_archived(
+            _TEXT.validate_python(recipe_id),
+            archived=_ARCHIVED.validate_python(archived),
+        )
+
     def recover(
         self,
         *,

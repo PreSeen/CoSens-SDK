@@ -487,6 +487,11 @@ class CloudRSIClient:
             json={"archived": archived},
         )
 
+    def recipe_set_archived(self, recipe_id, *, archived):
+        return self._request(
+            "PUT", f"/recipes/{_segment(recipe_id)}/archived", json={"archived": archived}
+        )
+
     def recover(
         self,
         *,

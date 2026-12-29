@@ -1000,6 +1000,24 @@ test('independent Node hooks enqueue work that persists and passes a file test a
           (await host.recipe_get(run.recipe_id!, 'active')).selected_version?.id,
           version_id,
         );
+        assert.deepEqual(
+          await host.recipe_set_archived(run.recipe_id!, { archived: true }),
+          { recipe_id: run.recipe_id, archived: true },
+        );
+        assert.equal(
+          (await host.recipe_list()).some((row) => row.recipe_id === run.recipe_id),
+          false,
+        );
+        assert.equal(
+          (await host.recipe_get(run.recipe_id!, 'active')).selected_version,
+          null,
+        );
+        await host.recipe_set_archived(run.recipe_id!, { archived: false });
+        assert.equal(
+          (await host.recipe_list()).find((row) => row.recipe_id === run.recipe_id)
+            ?.active_version_id,
+          version_id,
+        );
         assert.equal(
           (await host.recipe_get(
             available!.recipe_id!,

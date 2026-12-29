@@ -48,6 +48,7 @@ const versionArchive = z.strictObject({
   version_id: text,
   archived: z.boolean(),
 });
+const recipeArchive = z.strictObject({ archived: z.boolean() });
 const evidenceFile = z.strictObject({
   path: text,
   role: z.enum(['input', 'artifact', 'reference', 'feedback']),
@@ -445,6 +446,12 @@ export class RSIClient {
       version_id,
       archived,
     );
+  }
+
+  async recipe_set_archived(id: string, request: { archived: boolean }) {
+    if (this.#cloud) return this.#cloud.recipe_set_archived(id, request);
+    const { archived } = recipeArchive.parse(request);
+    return this.#queue.recipe_set_archived(text.parse(id), archived);
   }
 
   async recover(options?: RecoverOptions): Promise<RecoverResult> {
