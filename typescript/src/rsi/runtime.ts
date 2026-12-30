@@ -125,6 +125,11 @@ export function parseStructured(
   return { problem: `Fix these fields: ${issues.join('; ')}.` };
 }
 
+type ToolMessage = Extract<Message, { role: 'tool' }>;
+type ReadMetadata = Omit<ReturnType<typeof evidencePage>, 'text'> & { locator: string; sha256: string };
+type PageResult = { page: ReadMetadata; message: ToolMessage };
+const omittedPage = (page: ReadMetadata) => JSON.stringify({ ...page, text_omitted: true });
+
 // Track actual page coverage, so overlapping offsets and searches cannot
 // repeatedly return the same trace under slightly different arguments.
 function addCoverage(ranges: [number, number][], start: number, end: number) {
@@ -142,6 +147,54 @@ function addCoverage(ranges: [number, number][], start: number, end: number) {
   }
   ranges.splice(i, j - i, [start, end]);
   return true;
+}
+
+// A page hidden before its first delivery must remain unread.
+function recordEvidence(
+  pages: PageResult[],
+  coverage: Map<string, [number, number][]>,
+  longPages: Map<ToolMessage, string>,
+  analysisWindow?: Map<ReadMetadata, ToolMessage>,
+) {
+  if (analysisWindow) {
+    // A narrower read refreshes the visible page containing it. Historical
+    // coverage alone cannot replace a page that has left the window.
+    for (const { page, message } of pages) {
+      if (!longPages.has(message)) continue;
+      const key = [...analysisWindow.keys()].find((visible) =>
+        visible.locator === page.locator && visible.offset <= page.offset && page.end_offset <= visible.end_offset
+      ) ?? page;
+      const previous = analysisWindow.get(key);
+      if (previous) {
+        analysisWindow.delete(key);
+        message.content = omittedPage(page);
+      }
+      analysisWindow.set(key, previous ?? message);
+      if (analysisWindow.size > 2) analysisWindow.delete(analysisWindow.keys().next().value!);
+    }
+    const visible = new Set(analysisWindow.values());
+    pages = pages.filter(({ message }) => !longPages.has(message) || visible.has(message));
+  } else {
+    // The evaluator fills its two slots newest first, skipping covered ranges.
+    pages.reverse();
+  }
+
+  let newEvidence = false;
+  let visibleLongPages = 0;
+  for (const { page, message } of pages) {
+    const long = longPages.has(message);
+    if (long && visibleLongPages === 2) continue;
+    const ranges = coverage.get(page.locator) ?? [];
+    coverage.set(page.locator, ranges);
+    if (addCoverage(ranges, page.offset, page.end_offset)) {
+      if (long) visibleLongPages++;
+      newEvidence = true;
+    } else if (!analysisWindow || !long) {
+      longPages.delete(message);
+      message.content = omittedPage(page);
+    }
+  }
+  return newEvidence;
 }
 
 function executorResultKey(name: string, args: unknown, content: string) {
@@ -211,7 +264,6 @@ export class ChatRuntime implements Runtime {
         : inside(workspace, path);
     }
     const byLocator = new Map(files.map((file) => [file.locator, file]));
-    type ReadMetadata = Omit<ReturnType<typeof evidencePage>, 'text'> & { locator: string; sha256: string };
     const reads: ReadMetadata[] = [];
     const executionRecords = () => ({
       reads,
@@ -221,11 +273,14 @@ export class ChatRuntime implements Runtime {
     const executorResults = workspace ? new Set<string>() : undefined;
     let repeatedTurns = 0;
     const evaluating = stage === 'assessment';
-    const coverage = new Map<string, [number, number][]>();
+    const analyzing = stage === 'analysis' || stage === 'feedback';
+    const analysisWindow = analyzing ? new Map<ReadMetadata, ToolMessage>() : undefined;
+    const coverage = analyzing || evaluating ? new Map<string, [number, number][]>() : undefined;
     let staleTurns = 0;
     let lastFile: { locator: string; text: string } | undefined;
-    const longPageMessages = new Map<string, string>();
-    const recentLongPages = () => new Set([...longPageMessages.keys()].slice(-2));
+    // Providers can reuse call IDs across turns. Track the messages themselves.
+    const longPageMessages = new Map<ToolMessage, string>();
+    const recentLongPages = () => new Set(analysisWindow?.values() ?? [...longPageMessages.keys()].slice(-2));
     const read = defineTool(
       ({ locator, offset, limit, query }) => {
         this.checkAlive();
@@ -427,12 +482,14 @@ export class ChatRuntime implements Runtime {
           role: 'user',
           content: evaluating
             ? 'Submit Assessment alone now using the evidence already read. If evidence is insufficient, set verifiable=false and mark unsupported criteria unverified with score=null.'
-            : `The tool budget is exhausted. Using the evidence you have, submit the final result now by calling ${submit.name} alone.`,
+            : staleTurns >= 2
+              ? `No new evidence was found in two consecutive turns. Using only the available evidence, submit ${submit.name} alone now. Do not invent missing information.`
+              : `The tool budget is exhausted. Using the evidence you have, submit the final result now by calling ${submit.name} alone.`,
         });
         const recentPages = recentLongPages();
         const modelMessages = messages.map((message) => {
-          if (message.role !== 'tool' || recentPages.has(message.tool_call_id)) return message;
-          const compacted = longPageMessages.get(message.tool_call_id);
+          if (message.role !== 'tool' || recentPages.has(message)) return message;
+          const compacted = longPageMessages.get(message);
           return compacted ? { ...message, content: compacted } : message;
         });
         const reply = await requestCompletion(
@@ -475,10 +532,10 @@ export class ChatRuntime implements Runtime {
           if (finalTurn) break;
           correct();
           for (const call of calls)
-            messages.push({ role: 'tool', tool_call_id: call.id, content: 'Only Assessment is available.' });
+            messages.push({ role: 'tool', tool_call_id: call.id, content: `Only ${submit.name} is available.` });
         } else if (calls.length) {
-          const pages: { page: ReadMetadata; message: Extract<Message, { role: 'tool' }> }[] = [];
-          const resultKeys = new Map<string, string | undefined>();
+          const pages: PageResult[] = [];
+          const resultKeys = new Map<ToolMessage, string | undefined>();
           for (const call of calls) {
             this.checkAlive();
             const tool = byName.get(call.function.name);
@@ -502,47 +559,33 @@ export class ChatRuntime implements Runtime {
             };
             messages.push(message);
             if (executorResults)
-              resultKeys.set(call.id, executorResultKey(call.function.name, args, message.content));
+              resultKeys.set(message, executorResultKey(call.function.name, args, message.content));
             if (call.function.name === 'read_evidence' && output && typeof output === 'object' && 'total_chars' in output) {
               const { text, ...page } = output as ReadMetadata & { text: string };
               if (text && page.total_chars > EVIDENCE_PAGE_CHARS)
-                longPageMessages.set(call.id, JSON.stringify({ ...page, text_omitted: true }));
-              if (evaluating && text) pages.push({ page, message });
+                longPageMessages.set(message, omittedPage(page));
+              if (coverage && text) pages.push({ page, message });
             }
           }
-          if (evaluating) {
-            // Compaction keeps only the last two long pages. Never count a
-            // page hidden before its first delivery as evidence already read.
-            let visible = 0;
-            let newEvidence = false;
-            for (const { page, message } of pages.reverse()) {
-              const long = longPageMessages.has(message.tool_call_id);
-              if (long && visible === 2) continue;
-              const ranges = coverage.get(page.locator) ?? [];
-              coverage.set(page.locator, ranges);
-              if (addCoverage(ranges, page.offset, page.end_offset)) {
-                if (long) visible++;
-                newEvidence = true;
-              } else {
-                longPageMessages.delete(message.tool_call_id);
-                message.content = JSON.stringify({ ...page, text_omitted: true });
-              }
-            }
+          if (coverage) {
+            const newEvidence = recordEvidence(pages, coverage, longPageMessages, analysisWindow);
             staleTurns = newEvidence ? 0 : staleTurns + 1;
             if (staleTurns === 1) messages.push({
               role: 'user',
-              content: 'This turn returned no new evidence. Read an unseen range only if necessary, otherwise submit Assessment now.',
+              content: evaluating
+                ? 'This turn returned no new evidence. Read an unseen range only if necessary, otherwise submit Assessment now.'
+                : `No new evidence was found. Submit ${finalName} now, or read an unseen range if needed. Continue paging from end_offset or use next_offset for the next match. Check later sections for corrections.`,
             });
           } else if (executorResults) {
             // Only count results visible to the model on its next turn.
             const visible = recentLongPages();
             let executorProgress = false;
-            for (const [id, key] of resultKeys) {
+            for (const [message, key] of resultKeys) {
               if (key === undefined) {
                 // Scripts and other tools may change files outside the recorded writes.
                 executorResults.clear();
                 executorProgress = true;
-              } else if ((!longPageMessages.has(id) || visible.has(id)) && !executorResults.has(key)) {
+              } else if ((!longPageMessages.has(message) || visible.has(message)) && !executorResults.has(key)) {
                 executorResults.add(key);
                 executorProgress = true;
               }

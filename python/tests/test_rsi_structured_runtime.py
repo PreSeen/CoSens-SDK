@@ -1,4 +1,4 @@
-"""Model-facing schemas and bounded evidence reads in the independent evaluator."""
+"""Model-facing schemas and bounded evidence reads in the RSI tool loop."""
 
 import json
 from contextlib import nullcontext
@@ -15,7 +15,7 @@ from cosens.rsi.models import ModelConfig, ModelOutputError
 
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
-    def run(method, replies, *, text="write_output", context=None, limit=40, verified=False, role="trace"):
+    def run(method, replies, *, text="write_output", context=None, limit=40, verified=False, role="trace", alias=None):
         trace, path = tmp_path / "trace.json", tmp_path / "source.txt"
         path.write_text(text)
         files = [{
@@ -23,6 +23,8 @@ def chat(tmp_path, monkeypatch):
             "snapshot": str(path), "path": str(path), "size": len(text.encode()),
             "sha256": runtime.digest(text.encode()),
         }]
+        if alias:
+            files.append({**files[0], "locator": alias})
         if verified:
             files[0].update(role="artifact", verify_json_as="result.json")
         requests = []
@@ -34,7 +36,8 @@ def chat(tmp_path, monkeypatch):
                 "role": "assistant",
                 "tool_calls": [
                     {
-                        "id": f"call-{len(requests)}-{index}", "type": "function",
+                        # Some providers number calls from zero on each turn.
+                        "id": f"call-{index}", "type": "function",
                         "function": {"name": name, "arguments": json.dumps(args)},
                     }
                     for index, (name, args) in enumerate(calls)
@@ -66,8 +69,23 @@ def read(**kwargs):
     return "read_evidence", {"locator": "test/executor-trace.json", **kwargs}
 
 
+def tool_names(request):
+    return [t["function"]["name"] for t in request["tools"]]
+
+
+def read_pages(request):
+    return [json.loads(m["content"]) for m in request["messages"] if m["role"] == "tool"]
+
+
 def final(body):
     return [("Assessment", body)]
+
+
+ANALYSIS = {
+    "recipe_name": "Check", "sufficient_information": True,
+    "rubrics": {"criteria": [{"id": "c", "description": "Check the output.", "source": "task"}]},
+    "task_presentation": {"language": "en", "missing_task": "Missing.", "no_output": "Empty."},
+}
 
 
 UNVERIFIABLE = {
@@ -85,20 +103,15 @@ def schema_and_prompt(request):
 
 
 def test_analysis_exposes_inline_criterion_and_rejects_misnested_output(chat):
-    criterion = {"id": "c", "description": "Check the output.", "source": "task"}
-    analysis = {
-        "recipe_name": "Check", "sufficient_information": True,
-        "rubrics": {"criteria": [criterion]},
-        "task_presentation": {"language": "en", "missing_task": "Missing.", "no_output": "Empty."},
-    }
+    criterion = ANALYSIS["rubrics"]["criteria"][0]
     malformed = {
         "recipe_name": "Check", "sufficient_information": True,
         "rubrics": '{"criteria":[]},"task_presentation":{}',
     }
     requests, _ = chat("analyze", [
         [("Analysis", malformed)],
-        [("Analysis", {**analysis, "rubrics": {"criteria": [{**criterion, "evidence_refs": []}]}})],
-        [("Analysis", analysis)],
+        [("Analysis", {**ANALYSIS, "rubrics": {"criteria": [{**criterion, "evidence_refs": []}]}})],
+        [("Analysis", ANALYSIS)],
     ])
     fields, prompt = schema_and_prompt(requests[0])
     assert "task_presentation" in prompt and "attribution" in prompt
@@ -130,6 +143,98 @@ def test_feedback_and_recipe_expose_different_evidence_shapes(chat):
     assert "exact JSON field set" in requests[0]["messages"][0]["content"]
 
 
+@pytest.mark.parametrize("size", [128, 16385])
+@pytest.mark.parametrize("method,context,name,body", [
+    ("analyze", {}, "Analysis", ANALYSIS),
+    ("analyze", {"recipe_name": "Check"}, "Analysis", {**ANALYSIS, "recipe_name": None}),
+    ("extract_feedback", {}, "FeedbackExtraction", {"items": []}),
+])
+def test_analysis_stops_repeated_pages(chat, method, context, name, body, size):
+    requests, _ = chat(method, [[read()]] * 3 + [[(name, body)]], context=context, text="x" * size)
+    assert tool_names(requests[2]) == ["read_evidence", name]
+    warning = requests[2]["messages"][-1]["content"]
+    assert all(word in warning for word in ("No new evidence", "next_offset", name))
+    assert tool_names(requests[3]) == [name] and requests[3]["tool_choice"] == "auto"
+    prompt = requests[3]["messages"][-1]["content"]
+    assert "two consecutive turns" in prompt and name in prompt
+    first, second, third = read_pages(requests[3])
+    assert first["text"] == "x" * min(size, runtime.EVIDENCE_PAGE_CHARS)
+    assert all(p["text_omitted"] and "text" not in p for p in (second, third))
+
+
+def test_analysis_rejects_further_reads_and_mixed_submissions(chat, tmp_path):
+    replies = [[read()]] * 40
+    replies[4] = [read(), ("Analysis", ANALYSIS)]
+    with pytest.raises(ModelOutputError, match="failed verification"):
+        chat("analyze", replies)
+    trace = json.loads((tmp_path / "trace.json").read_text())
+    assert len(trace["reads"]) == 3 and trace["structured_output_attempts"] == 3
+    assert sum(m["role"] == "assistant" for m in trace["messages"]) == 6
+
+
+@pytest.mark.parametrize("limit", [4, 40])
+def test_analysis_reaches_tail_and_reserves_last_turn(chat, limit):
+    n = runtime.EVIDENCE_PAGE_CHARS
+    requests, _ = chat("analyze", [
+        [read()], [read(offset=n)], [read(offset=2 * n)], [("Analysis", ANALYSIS)],
+    ], text="x" * (2 * n) + "!", limit=limit)
+    assert read_pages(requests[-1])[-1]["text"] == "!"
+    assert tool_names(requests[-1]) == (["Analysis"] if limit == 4 else ["read_evidence", "Analysis"])
+
+
+def test_analysis_counts_new_ranges_once_per_turn_across_searches(chat):
+    requests, _ = chat("analyze", [
+        [read(limit=6)], [read(query="absent")], [read(limit=1), read(offset=4)],
+        [read(query="write_output")], [read(offset=2, limit=3)], [("Analysis", ANALYSIS)],
+    ])
+    assert requests[2]["messages"][-1]["role"] == "user"
+    assert requests[3]["messages"][-1]["role"] == "tool"
+    assert "read_evidence" in tool_names(requests[4])
+    assert tool_names(requests[5]) == ["Analysis"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("revisit", [{}, {"offset": 2, "limit": 50}, {"query": "a", "limit": 50}])
+def test_analysis_revisits_old_page_without_displacing_correction(chat, batch, revisit):
+    n = runtime.EVIDENCE_PAGE_CHARS
+    pages = [read(offset=i * n) for i in range(3)]
+    initial = [pages] if batch else [[page] for page in pages]
+    requests, _ = chat("analyze", [
+        *initial, [read()], [read(**revisit)], [("Analysis", ANALYSIS)],
+    ], text="a" * n + "b" * n + "CORRECTION")
+    # In a batch the first page was hidden before delivery, so only its last read is a repeat.
+    assert ("read_evidence" in tool_names(requests[-1])) is batch
+    results = read_pages(requests[-1])
+    assert [p["text"] for p in results if "text" in p] == ["CORRECTION", "a" * n]
+    assert results[-1]["text_omitted"]
+    assert results[-1]["end_offset"] == revisit.get("offset", 0) + revisit.get("limit", n)
+    if "query" in revisit:
+        assert results[-1]["match_offset"] == 0
+
+
+def test_analysis_refreshes_containing_page_in_batch_per_locator(chat):
+    other = "test/other.txt"
+    requests, _ = chat("analyze", [
+        [read(limit=8), read(locator=other, limit=8), read(offset=2, limit=3)],
+        [read(query="missing")],
+        [read(offset=6, limit=4)],
+        [read(locator=other, offset=1, limit=2)],
+        [read(locator=other, offset=1, limit=1)],
+        [("Analysis", ANALYSIS)],
+    ], text="0123456789" * 1000, alias=other)
+    first, second, subset = read_pages(requests[1])
+    assert first["text"] == second["text"] == "01234567"
+    assert subset["text_omitted"]
+    # The subset refreshed the first page. Partial overlap adds two characters and resets the warning.
+    pages = read_pages(requests[3])
+    assert pages[0]["text"] == "01234567" and pages[1]["text_omitted"]
+    assert pages[-1]["text"] == "6789" and requests[3]["messages"][-1]["role"] == "tool"
+    # The evicted file can be read again, but its previously seen characters don't count as progress.
+    assert read_pages(requests[4])[-1]["text"] == "12"
+    assert "read_evidence" in tool_names(requests[4])
+    assert tool_names(requests[5]) == ["Analysis"]
+
+
 def test_evaluator_stops_equivalent_searches_and_preserves_unverifiable(chat):
     requests, result = chat("assess", [
         [read(limit=6), read(offset=6)],
@@ -143,9 +248,9 @@ def test_evaluator_stops_equivalent_searches_and_preserves_unverifiable(chat):
     assert requests[2]["tool_choice"] == "auto"
     assert "Assessment" in requests[2]["messages"][-1]["content"]
     assert requests[3]["tool_choice"] == "required"
-    assert [t["function"]["name"] for t in requests[3]["tools"]] == ["Assessment"]
+    assert tool_names(requests[3]) == ["Assessment"]
     assert "verifiable=false" in requests[3]["messages"][-1]["content"]
-    pages = [json.loads(m["content"]) for m in requests[3]["messages"] if m["role"] == "tool"]
+    pages = read_pages(requests[3])
     assert pages[2]["match_offset"] == 0
     assert all(p["text_omitted"] and "text" not in p for p in pages[2:])
 
@@ -182,9 +287,7 @@ def test_mixed_long_batch_counts_only_delivered_evidence(chat):
         [read(offset=0)],
         final(UNVERIFIABLE),
     ], text="a" * n + "b" * n + "c" * n)
-    pages = [
-        json.loads(m["content"]) for m in requests[2]["messages"] if m["role"] == "tool"
-    ]
+    pages = read_pages(requests[2])
     assert pages[0]["text_omitted"] and pages[3]["text"] == "a" * n
     assert pages[5]["text_omitted"] and pages[6]["text_omitted"]
     assert requests[2]["messages"][-1]["role"] == "tool"

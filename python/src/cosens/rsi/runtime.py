@@ -184,8 +184,7 @@ def _replay_progress(results, seen, long_pages):
             seen.clear()
             progressed = True
             continue
-        call_id = message["tool_call_id"]
-        if call_id in long_pages and call_id not in visible:
+        if id(message) in long_pages and id(message) not in visible:
             continue
         key = (name, path, digest(message["content"].encode()))
         if key not in seen:
@@ -194,10 +193,12 @@ def _replay_progress(results, seen, long_pages):
     return progressed
 
 
-class _EvaluationReads:
-    """Track visible character ranges, independent of how the evaluator searched."""
+class _EvidenceReads:
+    """Track delivered ranges separately from the long pages still in view."""
 
-    def __init__(self):
+    def __init__(self, *, evaluating):
+        self.evaluating = evaluating
+        self.window = {}
         self.ranges = {}
         self.stalled = 0
 
@@ -217,24 +218,52 @@ class _EvaluationReads:
         self.ranges[page["locator"]] = merged
         return True
 
+    def _analysis_pages(self, pages, long_page_messages):
+        # A narrower read refreshes the visible page containing it. Historical
+        # coverage alone cannot replace a page that has left the window.
+        for page, message in pages:
+            if id(message) not in long_page_messages:
+                continue
+            locator, start, end = page["locator"], page["offset"], page["end_offset"]
+            key = next((
+                span for span in self.window
+                if span[0] == locator and span[1] <= start and end <= span[2]
+            ), (locator, start, end))
+            previous = self.window.pop(key, None)
+            if previous is not None:
+                message["content"] = long_page_messages[id(message)]
+            self.window[key] = previous or id(message)
+            if len(self.window) > 2:
+                self.window.pop(next(iter(self.window)))
+        for page, message in pages:
+            if id(message) not in long_page_messages or id(message) in self.window.values():
+                yield page, message
+
     def finish_turn(self, pages, long_page_messages):
-        # Only the last two nonempty long pages reach the model. A page hidden
-        # before its first delivery must remain available for a later read.
+        # The evaluator fills its two slots newest first, skipping covered
+        # ranges. Analysis can bring a previously delivered page back into view.
+        if self.evaluating:
+            pages.reverse()
+        else:
+            pages = self._analysis_pages(pages, long_page_messages)
+        delivered = []
         new_evidence = False
         visible_long_pages = 0
-        for page, message in reversed(pages):
-            call_id = message["tool_call_id"]
-            is_long = call_id in long_page_messages
+        for page, message in pages:
+            is_long = id(message) in long_page_messages
             if is_long and visible_long_pages == 2:
                 continue
             if self._record(page):
                 new_evidence = True
                 if is_long:
                     visible_long_pages += 1
-            else:
-                long_page_messages.pop(call_id, None)
+            elif self.evaluating or not is_long:
+                long_page_messages.pop(id(message), None)
                 message["content"] = _omitted_page(page)
+                continue
+            delivered.append(page)
         self.stalled = 0 if new_evidence else self.stalled + 1
+        return delivered
 
 
 def _omitted_page(page):
@@ -307,10 +336,14 @@ class ChatRuntime:
             "run_typescript": ("typescript_runs", []),
         }
         last_file = None
+        # Tool call IDs can repeat across turns. Identify each stored message
+        # locally and leave the provider's IDs intact on the wire.
         long_page_messages = {}
         observer = _feedback_observer.get() if observe_feedback_reads else None
-        pending_pages, delivered_pages = {}, []
-        evaluation = _EvaluationReads() if schema is Assessment else None
+        pending_pages, delivered_pages = [], []
+        evaluating = schema is Assessment
+        analyzing = schema in (Analysis, NamedAnalysis, FeedbackExtraction)
+        evidence = _EvidenceReads(evaluating=evaluating) if analyzing or evaluating else None
         seen_results = set()
         repeated_turns = 0
 
@@ -448,10 +481,10 @@ class ChatRuntime:
             }
             for f in files
         ]
-        if workspace is not None or evaluation is not None:
+        if workspace is not None or evaluating:
             context = dict(context)
             if context.pop("confirmation", False):
-                inline_replay_text(files, catalog, evaluating=evaluation is not None)
+                inline_replay_text(files, catalog, evaluating=evaluating)
                 instruction += (
                     " Read complete catalog text directly. Use read_evidence only for missing text or trace details. "
                     "Batch independent tool calls in one turn."
@@ -512,33 +545,40 @@ class ChatRuntime:
                 raise ModelOutputError("model output failed verification")
 
         def tool_message(call, content):
-            messages.append(
-                {"role": "tool", "tool_call_id": call.id, "content": content}
-            )
+            message = {"role": "tool", "tool_call_id": call.id, "content": content}
+            messages.append(message)
+            return message
 
         with self.model_slot():
             try:
                 limit = self.client.config.recursion_limit
                 for step in range(limit):
                     self.check_alive()
-                    finish = evaluation is not None and (evaluation.stalled >= 2 or step == limit - 1)
+                    finish = evidence is not None and (evidence.stalled >= 2 or step == limit - 1)
                     if finish and len(definitions) > 1:
                         definitions = definitions[-1:]
-                        messages.append({
-                            "role": "user",
-                            "content": "Stop reading and submit Assessment now using only the available evidence. "
-                            "For any applicable criterion with insufficient evidence, use status=unverified, "
-                            "score=null and verifiable=false. Never guess a score.",
-                        })
-                    recent_pages = set(list(long_page_messages)[-2:])
+                        if evaluating:
+                            reminder = (
+                                "Stop reading and submit Assessment now using only the available evidence. "
+                                "For any applicable criterion with insufficient evidence, use status=unverified, "
+                                "score=null and verifiable=false. Never guess a score."
+                            )
+                        else:
+                            reason = (
+                                "No new evidence was found in two consecutive turns."
+                                if evidence.stalled >= 2 else "The tool budget is exhausted."
+                            )
+                            reminder = (
+                                f"{reason} Using only the available evidence, submit {final_name} alone now. "
+                                "Do not invent missing information."
+                            )
+                        messages.append({"role": "user", "content": reminder})
+                    recent_pages = (
+                        evidence.window.values() if analyzing else set(list(long_page_messages)[-2:])
+                    )
                     model_messages = [
-                        {
-                            **message,
-                            "content": long_page_messages[message["tool_call_id"]],
-                        }
-                        if message["role"] == "tool"
-                        and message["tool_call_id"] in long_page_messages
-                        and message["tool_call_id"] not in recent_pages
+                        {**message, "content": long_page_messages[id(message)]}
+                        if id(message) in long_page_messages and id(message) not in recent_pages
                         else message
                         for message in messages
                     ]
@@ -547,10 +587,10 @@ class ChatRuntime:
                     )
                     if observer is not None:
                         # A tool result counts only after the model received its full page, not an omitted-page marker.
-                        delivered_pages.extend(
-                            receipt for call_id, receipt in pending_pages.items()
-                            if call_id not in long_page_messages or call_id in recent_pages
-                        )
+                        try:
+                            delivered_pages.extend(_page_receipt(page) for page in pending_pages)
+                        except Exception:
+                            observer = None  # Incomplete evidence is ineligible.
                         pending_pages.clear()
                     self.check_alive()
                     messages.append(reply.model_dump(mode="json", exclude_unset=True))
@@ -587,7 +627,7 @@ class ChatRuntime:
                                 + problem + (_ANALYSIS_SHAPE if final_name == "Analysis" else ""),
                             )
                     elif calls:
-                        evaluation_pages = []
+                        pages = []
                         replay_results = []
                         for call in calls:
                             self.check_alive()
@@ -627,41 +667,38 @@ class ChatRuntime:
                                     "args": script_args if isinstance(script_args, list) else [],
                                     **output,
                                 })
-                            if (
-                                observer is not None and call.function.name == "read_evidence"
-                                and isinstance(output, dict) and output.get("text")
-                            ):
-                                try:
-                                    pending_pages[call.id] = _page_receipt(output)
-                                except Exception:
-                                    observer = None  # Incomplete evidence is ineligible.
-                            if (
-                                call.function.name == "read_evidence"
-                                and isinstance(output, dict)
-                                and output["total_chars"] > EVIDENCE_PAGE_CHARS
-                                and output.get("text")
-                            ):
-                                long_page_messages[call.id] = _omitted_page(output)
-                            tool_message(
+                            message = tool_message(
                                 call,
                                 output
                                 if isinstance(output, str)
                                 else json.dumps(output, ensure_ascii=False),
                             )
+                            if (
+                                call.function.name == "read_evidence"
+                                and isinstance(output, dict) and output.get("text")
+                            ):
+                                if output["total_chars"] > EVIDENCE_PAGE_CHARS:
+                                    long_page_messages[id(message)] = _omitted_page(output)
+                                if evidence is not None:
+                                    pages.append((output, message))
                             if workspace is not None:
                                 path = args.get("path") if isinstance(args, dict) else None
                                 replay_results.append((
-                                    call.function.name, path if isinstance(path, str) else "", messages[-1],
+                                    call.function.name, path if isinstance(path, str) else "", message,
                                 ))
-                            if evaluation is not None and isinstance(output, dict) and output.get("text"):
-                                evaluation_pages.append((output, messages[-1]))
-                        if evaluation is not None:
-                            evaluation.finish_turn(evaluation_pages, long_page_messages)
-                            if evaluation.stalled == 1:
+                        if evidence is not None:
+                            pending_pages = evidence.finish_turn(pages, long_page_messages)
+                            if evidence.stalled == 1:
                                 messages.append({
                                     "role": "user",
-                                    "content": "No new evidence was found. Submit Assessment using what you have, "
-                                    "or read an unseen range only if essential to judge a criterion.",
+                                    "content": (
+                                        "No new evidence was found. Submit Assessment using what you have, "
+                                        "or read an unseen range only if essential to judge a criterion."
+                                        if evaluating else
+                                        f"No new evidence was found. Submit {final_name} now, or read an unseen "
+                                        "range if needed. Continue paging from end_offset or use next_offset for "
+                                        "the next match. Check later sections for corrections."
+                                    ),
                                 })
                         if workspace is not None:
                             progressed = _replay_progress(replay_results, seen_results, long_page_messages)
