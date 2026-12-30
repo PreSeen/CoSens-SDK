@@ -49,6 +49,7 @@ async def test_experience_calls_keep_oauth_and_virtual_user_out_of_body(monkeypa
 def test_memory_atoms_1026_contract(monkeypatch):
     requests = []
     prefix = "/api/memory"
+    source = {"source_id": "source-1", "revision": 1}
 
     def mock(request):
         assert request.url.host == "rsi.cosens.ai"
@@ -62,22 +63,27 @@ def test_memory_atoms_1026_contract(monkeypatch):
                 json.loads(request.content) if request.content else None,
             )
         )
-        return httpx.Response(200, json={"items": [{"id": "example"}]})
+        if request.url.path == prefix + "/ingest":
+            return httpx.Response(200, json={**source, "job_id": "job-2"})
+        if request.url.path == prefix + "/items":
+            return httpx.Response(200, json={"sources": [source]})
+        return httpx.Response(200, json={"items": [{"id": "episode-3"}]})
 
     monkeypatch.setenv("COSENS_API_KEY", "fixture-key")
     client = partial(httpx.AsyncClient, transport=httpx.MockTransport(mock))
     monkeypatch.setattr(httpx, "AsyncClient", client)
 
     async def run():
-        assert (await memory_recall(query="intent"))["items"] == [{"id": "example"}]
-        await memory_ingest(
+        assert (await memory_recall(query="intent"))["items"] == [{"id": "episode-3"}]
+        receipt = await memory_ingest(
             content="decision",
             request_key="request-1",
             durable=False,
             source_id="source-1",
             expected_revision=0,
         )
-        await get_memory_items()
+        assert receipt == {**source, "job_id": "job-2"}
+        assert (await get_memory_items())["sources"] == [source]
         await get_memory_job("job/1")
         await get_memory_experience("exp/1", revision=2)
         await get_memory()

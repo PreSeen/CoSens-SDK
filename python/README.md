@@ -132,6 +132,10 @@ The host must verify authorization for the file upload in the current request be
 
 Feedback, cancellation and clarification answers remain available through SDK methods outside the default Agent tools. The gateway SDK endpoints include: Python `agent_memory_recall`, `memory_get`, `timeline_get`, `recall_feedback`; TypeScript `agentMemoryRecall`, `memoryGet`, `timelineGet`, `recallFeedback`. The original `memory_recall` / `memoryRecall` remains the REST recall API. Feedback must use the actual `recall_id` and memory UUIDs from a recent agent recall response; never invent them. Calls accept the same regional endpoint, API key and Virtual User selection as other Memory functions.
 
+REST recall and automatic context use `items[].id` for the original episode. In `cosens_memory_recall`, `memories[].uuid` identifies the matched object. Resolve each key such as `s1` in that response’s `sources` table and use its `episode_uuid` to read the original. A key can refer to a different episode in the next response.
+
+For versioned sources, use the explicit `source_id` and `revision` from the ingest receipt or source list. If a result omits the requested source ID, say the result did not provide it. Keep audit record IDs, episode IDs and source IDs separate.
+
 The wrapped client reuses its successful profile response for up to five minutes per credential, region and virtual user. Memory recall and recipe lists are retrieved for each new user input. Memory write/delete performed through this client invalidate the profile cache, including when the write result is uncertain. Changes made through another client or standalone API become visible when the cache expires.
 
 ### Memory and learning reminders

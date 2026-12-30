@@ -21,7 +21,7 @@ from .turn_boundary import parse_turn
 from .context_retrieval import ContextEnricher, ContextScope
 from .memory import user_get, memory_recall
 from .rsi.cloud import _region_gateway
-from .tools import definitions, register_tools, drive, dispatch, validate, ToolHandoff
+from .tools import SOURCE_ID_GUIDANCE, definitions, register_tools, drive, dispatch, validate, ToolHandoff
 
 
 async def _dispatch(name, args, scope):
@@ -387,6 +387,8 @@ class Scope:
             context["catalogue_partial"] = True
         text = _CONTEXT_PREFIX + json.dumps(context, ensure_ascii=False)
         rule = _CONTEXT_RULE
+        if "recall" in context:
+            rule += f" In retrieved context, recall.items[].id is an episode ID. {SOURCE_ID_GUIDANCE}"
         if context.get("recipes"):
             rule += " When a listed Recipe matches the requested task and cosens_recipe_get is available, read it before drafting. Use its field definitions with the current input, check the values, and include the complete deliverable in your final response. Respect the user's explicit instructions."
         request = dict(args[0]) if args and isinstance(args[0], dict) else dict(kwargs)
