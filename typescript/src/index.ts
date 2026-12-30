@@ -45,4 +45,4 @@ export { cosens, COSENS_SCOPE } from "./wrapper.js";
 export type { CoSensOptions, Scope, WrappedClient, CoSensStreamError, CoSensStreamRunner } from "./wrapper.js";
 
 export { ToolBatchError, ToolCancelled, ToolHandoff } from './tools.js';
-export type { ToolReceipt } from './tools.js';
+export type { ToolReceipt, ToolRejection } from './tools.js';

@@ -4,8 +4,8 @@ from functools import partial
 from types import SimpleNamespace
 import httpx
 import pytest
-from cosens import agent_memory_recall, memory_get, timeline_get, recall_feedback
-from cosens.tools import dispatch, definitions, validate
+from cosens import MemoryError, ToolBatchError, agent_memory_recall, memory_get, timeline_get, recall_feedback
+from cosens.tools import dispatch, definitions, drive, validate
 
 @pytest.mark.asyncio
 async def test_agent_requests_and_feedback_loop(monkeypatch):
@@ -40,7 +40,6 @@ async def test_agent_requests_and_feedback_loop(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_feedback_failure_is_reported_without_aborting_agent(monkeypatch):
-    from cosens.memory import MemoryError
     def missing(req):
         return httpx.Response(404, json={'detail':'private server message'})
     monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(missing)))
@@ -56,8 +55,50 @@ async def test_feedback_failure_is_reported_without_aborting_agent(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_write_quota_rejection_stops_batch_and_preserves_safe_receipt(monkeypatch):
+    name = 'cosens_memory_write'
+    scope = SimpleNamespace(region='US', virtual_user_id=None, memory=True, _tool_api_key='test-key')
+    details = {'kind': 'graph_records', 'used': 5000, 'limit': 5000}
+    sent = []
+
+    def respond(request):
+        assert request.url.path == '/api/memory/write'
+        sent.append(json.loads(request.content)['data'])
+        if len(sent) == 1:
+            return httpx.Response(200, json={'ok': True})
+        return httpx.Response(403, json={'ok': False, 'error': {
+            'code': 'MEMORY_QUOTA_EXCEEDED', 'message': 'private server message',
+            'details': {**details, 'incoming': None, 'computed_at': None, 'extra': 'private'},
+        }})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+
+    async def create(request):
+        assert request['input'] == 'hi'
+        return dict(status='completed', output=[
+            dict(type='function_call', name=name, call_id=cid, arguments=json.dumps({'data': cid}))
+            for cid in ('a', 'b', 'c')
+        ])
+
+    with pytest.raises(ToolBatchError) as caught:
+        await drive({'input': 'hi'}, create, partial(dispatch, scope=scope), {name}, validate)
+
+    error = caught.value
+    assert sent == ['a', 'b']
+    assert error.completed == [{'call_id': 'a', 'output': '{"ok": true}'}]
+    assert error.unknown_call_id is None
+    assert isinstance(error.__cause__, MemoryError)
+    assert error.__cause__.details['extra'] == 'private'
+    message = 'Memory quota exceeded (5000/5000 graph records). Free up space or increase your quota before trying again.'
+    assert str(error) == message
+    assert json.loads(json.dumps(error.rejected)) == {
+        'call_id': 'b', 'status': 403, 'code': 'MEMORY_QUOTA_EXCEEDED',
+        'retryable': False, 'message': message, 'details': details,
+    }
+
+
+@pytest.mark.asyncio
 async def test_invalid_memory_call_continues_without_replay_or_partial_dispatch():
-    from cosens.tools import drive
     seen = []
 
     async def send(name, args):

@@ -3,9 +3,10 @@ import { strict as assert } from 'node:assert';
 import OpenAI from 'openai';
 import { zodResponseFormat, zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
-import { cosens } from '../src/wrapper.js';
+import { cosens, type CoSensStreamRunner } from '../src/wrapper.js';
+import { MemoryError } from '../src/memory-core.js';
 import { wrapStream } from '../src/stream.js';
-import { ToolCancelled, validate } from '../src/tools.js';
+import { ToolBatchError, ToolCancelled, validate } from '../src/tools.js';
 
 const sse = (events: any[]) => new Response(events.map(x => `data: ${JSON.stringify(x)}\n\n`).join('') + 'data: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
 for (const chat of [false,true]) test(`OpenAI ${chat ? 'Chat' : 'Responses'} stream combines split tool calls and continues`, async () => {
@@ -60,6 +61,72 @@ test('a streamed Agent learning call submits once without a host callback', asyn
   assert.equal(send.mock.callCount(),1);
   assert.equal(requests.length,2);
   assert.equal(JSON.parse(requests[1].messages.at(-1).content).status,'queued');
+});
+
+function writeBatch(chat: boolean, ...ids: unknown[]) {
+  const name = 'cosens_memory_write', args = '{"data":"hi"}';
+  return {async *[Symbol.asyncIterator]() {
+    if (chat) {
+      const tool_calls = ids.map((id,index) => ({index,id,type:'function',function:{name,arguments:args}}));
+      yield {id:'r',choices:[{index:0,delta:{tool_calls},finish_reason:'tool_calls'}]};
+      return;
+    }
+    const output = ids.map((call_id,i) => ({type:'function_call',id:`item-${i}`,call_id,name,arguments:args}));
+    for (const [output_index,item] of output.entries()) {
+      yield {type:'response.output_item.added',output_index,item:{...item,arguments:''}};
+      yield {type:'response.function_call_arguments.delta',output_index,item_id:item.id,delta:args};
+      yield {type:'response.output_item.done',output_index,item};
+    }
+    yield {type:'response.completed',response:{id:'r',status:'completed',output}};
+  }};
+}
+
+for (const chat of [true,false]) for (const prior of [false,true]) {
+  test(`${chat ? 'Chat' : 'Responses'} checks all write IDs before dispatch (prior receipt: ${prior})`, async () => {
+    const writes: string[] = [];
+    const invalid = writeBatch(chat, 'valid', 19);
+    const stream = wrapStream(prior ? writeBatch(chat, 'saved') : invalid, chat ? {messages:[]} : {input:[]},
+      async () => invalid, async (_name, _args, _response, id) => {
+        writes.push(id);
+        return {ok:true};
+      }, new Set(['cosens_memory_write']), validate, () => {});
+    await assert.rejects(Array.fromAsync(stream), error => {
+      if (prior) {
+        assert.ok(error instanceof ToolBatchError);
+        assert.deepEqual(error.completed.map(x => x.call_id), ['saved']);
+        assert.equal(error.unknownCallId, undefined);
+        assert.equal(error.rejected, undefined);
+        error = error.cause;
+      }
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'invalid or duplicate tool call ID');
+      return true;
+    });
+    assert.deepEqual(writes, prior ? ['saved'] : []);
+  });
+}
+
+test('a confirmed write quota rejection survives a concurrent stream abort', async () => {
+  const abort = new AbortController();
+  const cause = new MemoryError('private', 403, 'MEMORY_QUOTA_EXCEEDED');
+  const writes: string[] = [];
+  const stream = wrapStream(writeBatch(true, 'saved', 'full', 'later'), {messages:[]},
+    async () => assert.fail('unexpected continuation'), async (_name, _args, _response, id) => {
+      writes.push(id);
+      if (id === 'saved') return {ok:true};
+      abort.abort();
+      throw cause;
+    }, new Set(['cosens_memory_write']), validate, () => {}, abort.signal);
+  await assert.rejects(Array.fromAsync(stream), error => {
+    assert.ok(error instanceof ToolBatchError);
+    assert.equal(error.cause, cause);
+    assert.deepEqual(error.completed.map(x => x.call_id), ['saved']);
+    assert.equal(error.unknownCallId, undefined);
+    assert.equal(error.rejected?.call_id, 'full');
+    assert.equal(error.rejected?.retryable, false);
+    return true;
+  });
+  assert.deepEqual(writes, ['saved', 'full']);
 });
 
 test('aborting during dispatch reports unknown call receipt', async () => {
@@ -295,6 +362,37 @@ for (const chat of [true,false]) test(`native ${chat?'Chat':'Responses'} helper 
     if(chat) {const runner=wrapped.chat.completions.stream({model:'m',messages:[{role:'user',content:'hi'}],response_format:zodResponseFormat(format,'result')});assert.deepEqual((await runner.finalChatCompletion()).choices[0].message.parsed,{answer:'hello'});}
     else {const runner=wrapped.responses.stream({model:'m',input:'hi',text:{format:zodTextFormat(format,'result')}});assert.deepEqual((await runner.finalResponse()).output_parsed,{answer:'hello'});}
   } finally {globalThis.fetch=oldFetch;if(oldKey===undefined) delete process.env.COSENS_API_KEY;else process.env.COSENS_API_KEY=oldKey;}
+});
+
+test('native Chat runner exposes the first write quota rejection without retry', async t => {
+  const oldKey = process.env.COSENS_API_KEY;
+  process.env.COSENS_API_KEY = 'test-key';
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.COSENS_API_KEY;
+    else process.env.COSENS_API_KEY = oldKey;
+  });
+  const details = {kind:'graph_records', used:5010, limit:5000};
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!String(url).endsWith('/api/memory/write')) return Response.json({});
+    writes++;
+    return Response.json({ok:false, error:{code:'MEMORY_QUOTA_EXCEEDED', message:'private', details}}, {status:403});
+  });
+  const call = {index:0, id:'one', type:'function', function:{name:'cosens_memory_write', arguments:'{"data":"hi"}'}};
+  const model = t.mock.fn(async () => sse([{id:'r', object:'chat.completion.chunk', created:1, model:'m',
+    choices:[{index:0, delta:{role:'assistant', tool_calls:[call]}, finish_reason:'tool_calls'}]}]));
+  const client = cosens(new OpenAI({apiKey:'model', fetch:model}), {region:'US', recipes:false, learning:false});
+  const runner = client.chat.completions.stream({model:'m', messages:[{role:'user', content:'hi'}]});
+  await assert.rejects(runner.finalChatCompletion());
+  const error = (runner as typeof runner & CoSensStreamRunner).cosens?.error;
+  assert.ok(error instanceof ToolBatchError);
+  assert.deepEqual(error.completed, []);
+  assert.equal(error.unknownCallId, undefined);
+  assert.equal(error.rejected?.call_id, 'one');
+  assert.equal(error.rejected?.code, 'MEMORY_QUOTA_EXCEEDED');
+  assert.deepEqual(error.rejected?.details, details);
+  assert.equal(writes, 1);
+  assert.equal(model.mock.callCount(), 1);
 });
 
 test('native helper retains CoSens cancellation receipt while emitting abort', async () => {

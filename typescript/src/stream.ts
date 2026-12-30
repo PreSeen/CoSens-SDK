@@ -1,4 +1,4 @@
-import { validateBatch, ToolBatchError, ToolCancelled, ToolHandoff, type ToolReceipt } from './tools.js';
+import { batchFailure, validateBatch, ToolBatchError, ToolCancelled, ToolHandoff, type ActiveCall, type ToolReceipt } from './tools.js';
 
 type Call = {id?: string; itemId?: string; name: string; arguments: string; type?: string};
 type NativeStream = AsyncIterable<any> & {controller?: AbortController};
@@ -62,7 +62,7 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
     const completed: ToolReceipt[] = [];
     const used = new Set<string>();
     const handoff = registerHandoff ? new HandoffObserver(chat, registerHandoff, used) : undefined;
-    let unknownCallId: string | undefined;
+    let active: ActiveCall | undefined;
     try {
       for (let turn = 0; turn <= 4; turn++) {
         const events: any[] = [];
@@ -193,7 +193,8 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         }
         if (turn === 4) throw new Error('CoSens tool limit exceeded: 4 turns');
         const ids = ordered.map(([,c]) => c.id!);
-        if (new Set(ids).size !== ids.length || ids.some(id => used.has(id))) throw new Error('invalid or duplicate tool call ID');
+        if (ids.some(id => typeof id !== 'string' || !id || used.has(id)) || new Set(ids).size !== ids.length)
+          throw new Error('invalid or duplicate tool call ID');
         const args = ordered.map(([,c]) => JSON.parse(c.arguments));
         if (args.some(a => !a || typeof a !== 'object' || Array.isArray(a))) throw new Error('tool arguments must be JSON objects');
         const rejected = validateBatch(validate, ordered.map(([,c]) => c.name), args);
@@ -202,10 +203,14 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         const outputs: string[] = [];
         for (let i = 0; i < ordered.length; i++) {
           if (signal?.aborted) throw new DOMException('CoSens request aborted', 'AbortError');
-          const c = ordered[i][1]; unknownCallId = c.id;
-          const result = rejected?.[i] ?? await dispatch(c.name,args[i],responseId!,c.id!);
-          unknownCallId = undefined;
-          const receipt: ToolReceipt = {call_id:c.id!, result}; completed.push(receipt);
+          const {name} = ordered[i][1], id = ids[i];
+          let result: unknown = rejected?.[i];
+          if (!rejected) {
+            active = {id, name};
+            result = await dispatch(name, args[i], responseId!, id);
+            active = undefined;
+          }
+          const receipt: ToolReceipt = {call_id:id, result}; completed.push(receipt);
           const encoded = JSON.stringify(result);
           if (encoded === undefined) throw new Error('tool result is not JSON serializable');
           delete receipt.result; receipt.output = encoded; outputs.push(encoded);
@@ -220,12 +225,12 @@ export function wrapStream(first: NativeStream, request: any, create: (request: 
         currentStream = await create(current);
       }
     } catch (error) {
-      const reported = error instanceof ToolHandoff ? error : (completed.length || unknownCallId !== undefined) && error instanceof Error && (error.name === 'AbortError' || signal?.aborted) ? new ToolCancelled([...completed],unknownCallId,error) : (completed.length || unknownCallId !== undefined) ? new ToolBatchError([...completed],unknownCallId,error) : error;
+      const reported = batchFailure([...completed], active, error, signal?.aborted);
       if (reported instanceof ToolHandoff || reported instanceof ToolBatchError || reported instanceof ToolCancelled) { reportedError = true; onError?.(reported); }
       throw reported;
     } finally {
       if (!transferred && !finished) {
-        if (!reportedError && completed.length) onError?.(new ToolBatchError([...completed], unknownCallId, new Error('stream consumer stopped before completion')));
+        if (!reportedError && completed.length) onError?.(new ToolBatchError([...completed], active?.id, new Error('stream consumer stopped before completion')));
         currentStream.controller?.abort();
       }
     }

@@ -893,6 +893,101 @@ def test_chat_stream_agent_submits_learning_and_resumes_with_receipt(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_write_quota_rejection_in_sync_and_async_streams():
+    from cosens import MemoryError, ToolBatchError
+    from cosens.stream import AsyncStream, Stream
+    from cosens.tools import validate
+
+    name = 'cosens_memory_write'
+    call = dict(index=0, id='full', type='function', function=dict(name=name, arguments='{"data":"hi"}'))
+    first = [chat_chunk({'tool_calls': [call]}), chat_chunk({}, 'tool_calls')]
+    cause = MemoryError('private', status=403, code='MEMORY_QUOTA_EXCEEDED')
+
+    async def fail(*args):
+        raise cause
+
+    async def events():
+        for event in first:
+            yield event
+
+    options = ({'messages': []}, lambda _: pytest.fail('unexpected continuation'), fail, {name}, validate, lambda _: None)
+    with pytest.raises(ToolBatchError) as sync:
+        list(Stream(iter(first), *options))
+    with pytest.raises(ToolBatchError) as asynchronous:
+        [event async for event in AsyncStream(events(), *options)]
+    for error in (sync.value, asynchronous.value):
+        assert error.__cause__ is cause
+        assert error.unknown_call_id is None and error.completed == []
+        assert error.rejected['call_id'] == 'full'
+        assert error.rejected['code'] == 'MEMORY_QUOTA_EXCEEDED'
+
+
+class _AsyncEvents:
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['chat', 'responses'])
+@pytest.mark.parametrize('asynchronous', [False, True])
+@pytest.mark.parametrize('prior', [False, True])
+async def test_stream_checks_all_write_ids_before_dispatch(mode, asynchronous, prior):
+    from cosens import ToolBatchError
+    from cosens.stream import AsyncStream, Stream
+    from cosens.tools import validate
+
+    name = 'cosens_memory_write'
+    arguments = '{"data":"hi"}'
+    writes = []
+
+    def batch(*ids):
+        if mode == 'chat':
+            calls = [dict(index=i, id=cid, type='function', function=dict(name=name, arguments=arguments))
+                     for i, cid in enumerate(ids)]
+            yield chat_chunk({'tool_calls': calls}, 'tool_calls')
+            return
+        items = [dict(type='function_call', id=f'item-{i}', call_id=cid, name=name, arguments=arguments)
+                 for i, cid in enumerate(ids)]
+        for i, item in enumerate(items):
+            yield dict(type='response.output_item.added', output_index=i, item={**item, 'arguments': ''})
+            yield dict(type='response.function_call_arguments.delta', output_index=i, item_id=item['id'], delta=arguments)
+            yield dict(type='response.output_item.done', output_index=i, item=item)
+        yield dict(type='response.completed', response=dict(id='r', status='completed', output=items))
+
+    async def dispatch(name, args, response_id, call_id):
+        writes.append(call_id)
+        return {'ok': True}
+
+    rounds = iter(([batch('saved')] if prior else []) + [batch('valid', 19)])
+    request = {'messages': []} if mode == 'chat' else {'input': []}
+    options = (dispatch, {name}, validate, lambda _: None)
+
+    async def create_async(_):
+        return _AsyncEvents(next(rounds))
+
+    with pytest.raises(ToolBatchError if prior else ValueError) as caught:
+        if asynchronous:
+            stream = AsyncStream(_AsyncEvents(next(rounds)), request, create_async, *options)
+            [event async for event in stream]
+        else:
+            list(Stream(next(rounds), request, lambda _: next(rounds), *options))
+    assert writes == (['saved'] if prior else [])
+    error = caught.value
+    if prior:
+        assert [receipt['call_id'] for receipt in error.completed] == ['saved']
+        assert error.unknown_call_id is None and error.rejected is None
+        error = error.__cause__
+    assert isinstance(error, ValueError) and str(error) == 'invalid or duplicate tool call ID'
+
+
+@pytest.mark.asyncio
 async def test_memory_validation_result_in_sync_and_async_streams():
     from cosens.stream import AsyncStream, Stream
     from cosens.tools import validate
@@ -907,24 +1002,13 @@ async def test_memory_validation_result_in_sync_and_async_streams():
             'error': 'invalid_tool_arguments', 'tool': name, 'path': '$.uuid', 'received': 'missing'}
         return (event for event in final)
 
-    class Events:
-        def __init__(self, chunks):
-            self.chunks = chunks
-
-        async def __aiter__(self):
-            for chunk in self.chunks:
-                yield chunk
-
-        async def close(self):
-            pass
-
     async def create_async(request):
-        return Events(create(request))
+        return _AsyncEvents(create(request))
 
     async def unexpected(*args):
         pytest.fail('invalid call dispatched')
 
     options = (unexpected, {name}, validate, lambda _: None)
     assert list(Stream((event for event in first), {'messages': []}, create, *options)) == final
-    stream = AsyncStream(Events(first), {'messages': []}, create_async, *options)
+    stream = AsyncStream(_AsyncEvents(first), {'messages': []}, create_async, *options)
     assert [chunk async for chunk in stream] == final

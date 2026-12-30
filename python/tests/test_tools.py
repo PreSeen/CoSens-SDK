@@ -1,6 +1,7 @@
 import copy
 from types import SimpleNamespace as NS
 import pytest
+from cosens import MemoryError, ToolBatchError
 from cosens.tools import drive, register_tools
 
 
@@ -141,7 +142,6 @@ def test_wrapper_binds_credentials_for_tool_round(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_partial_batch_failure_exposes_completed_receipts():
-    from cosens.tools import ToolBatchError
     async def create(req): return reply(('1', 'cosens_memory_write'), ('2', 'cosens_memory_delete'))
     async def dispatch(name, args):
         if name == 'cosens_memory_delete': raise RuntimeError('failed')
@@ -149,6 +149,54 @@ async def test_partial_batch_failure_exposes_completed_receipts():
     with pytest.raises(ToolBatchError) as error:
         await drive({'input':'hi'}, create, dispatch, {'cosens_memory_write','cosens_memory_delete'})
     assert error.value.completed == [{'call_id':'1','output':'{"episode_id": "saved"}'}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('details', [
+    None, ['private'], {'kind': 'file_bytes', 'used': 1, 'limit': 1},
+    {'kind': 'graph_records', 'used': True, 'limit': 1},
+    {'kind': 'graph_records', 'used': 5, 'limit': -1},
+    {'kind': 'graph_records', 'used': 2**53, 'limit': 5},
+])
+async def test_write_quota_rejection_without_valid_counts(details):
+    name = 'cosens_memory_write'
+
+    async def create(request):
+        return reply(('first', name))
+
+    async def fail(*args):
+        raise MemoryError('private', status=403, code='MEMORY_QUOTA_EXCEEDED', details=details)
+
+    with pytest.raises(ToolBatchError) as caught:
+        await drive({'input': 'hi'}, create, fail, {name})
+    error = caught.value
+    assert error.completed == [] and error.unknown_call_id is None
+    assert error.rejected == {
+        'call_id': 'first', 'status': 403, 'code': 'MEMORY_QUOTA_EXCEEDED', 'retryable': False,
+        'message': 'Memory quota exceeded. Free up space or increase your quota before trying again.',
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name,cause', [
+    ('cosens_memory_write', MemoryError('denied', status=403, code='PERMISSION_DENIED')),
+    ('cosens_memory_write', MemoryError('timeout', code='timeout')),
+    ('cosens_memory_write', MemoryError('failed', status=503, code='MEMORY_QUOTA_EXCEEDED')),
+    ('cosens_document_upload', MemoryError('full', status=403, code='MEMORY_QUOTA_EXCEEDED')),
+    ('cosens_memory_write', RuntimeError('403 MEMORY_QUOTA_EXCEEDED')),
+])
+async def test_only_explicit_write_quota_rejection_clears_unknown_call(name, cause):
+    async def create(request):
+        return reply(('first', name))
+
+    async def fail(*args):
+        raise cause
+
+    with pytest.raises(ToolBatchError) as caught:
+        await drive({'input': 'hi'}, create, fail, {name})
+    assert caught.value.unknown_call_id == 'first'
+    assert caught.value.rejected is None
+    assert caught.value.__cause__ is cause
 
 
 @pytest.mark.asyncio
@@ -169,7 +217,6 @@ async def test_async_wrapper_executes_tool_round(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_all_later_failures_keep_receipts_and_timeout_is_unknown():
-    from cosens.tools import ToolBatchError
     for mode in ('create', 'duplicate', 'limit', 'serialize'):
         count = 0
         async def create(req):
@@ -286,7 +333,6 @@ def test_document_tool_host_authorization(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_mixed_handoff_rejects_id_already_executed():
-    from cosens.tools import ToolBatchError
     count = 0
     async def create(_):
         nonlocal count

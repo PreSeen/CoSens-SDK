@@ -85,6 +85,22 @@ client = cosens(OpenAI(), region="US")
 response = client.responses.create(model="your-model", input="Hello")
 ```
 
+If Memory refuses an automatic `cosens_memory_write` with HTTP 403 and `MEMORY_QUOTA_EXCEEDED`, the wrapper stops the batch and raises `ToolBatchError`. Earlier calls stay in `completed`. The refused write appears in `rejected` with `retryable=False` and `unknown_call_id` is `None`. Wait until space is available before submitting that write again. For a timeout, check the outcome of `unknown_call_id` before resubmitting. Direct `memory_write` calls still raise `MemoryError`.
+
+The host can display `exc.rejected["message"]` or localize it using `code` and the optional `details` (`kind`, `used`, `limit`). To send the refusal to another process, serialize just the receipt. The exception chain and completed outputs can contain private data.
+
+```python
+import json
+from cosens import ToolBatchError
+
+try:
+    response = client.responses.create(model="your-model", input="Remember my preference")
+except ToolBatchError as exc:
+    if exc.rejected is None:
+        raise
+    send_to_host(json.dumps(exc.rejected))
+```
+
 On Python 3.10, awaiting a cancelled task may wrap `ToolCancelled` in `asyncio.CancelledError`. Check `exc.__context__` for the original `ToolCancelled` and inspect `completed` and `unknown_call_id` before retrying.
 
 The Agent can delete a known memory directly. It should verify the intended target and ask if uncertain. Deletion can be irreversible. Disable Memory if your application cannot allow this.
