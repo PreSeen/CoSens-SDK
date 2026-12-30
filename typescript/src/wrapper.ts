@@ -4,7 +4,7 @@ import { remind } from './reminder.js';
 import { parseTurn, type Turn } from './turn-boundary.js';
 import { ContextEnricher, ContextScope } from './context-retrieval.js';
 import { regionBaseUrl } from './rsi/cloud.js';
-import { definitions, registerTools, drive, dispatch, validate, ToolHandoff, ToolBatchError, ToolCancelled } from './tools.js';
+import { SOURCE_ID_GUIDANCE, definitions, registerTools, drive, dispatch, validate, ToolHandoff, ToolBatchError, ToolCancelled } from './tools.js';
 import { wrapStream } from './stream.js';
 
 export type Region = 'CN' | 'CN-dev' | 'US' | 'US-dev';
@@ -52,9 +52,13 @@ function inject(request: any, context: Record<string, unknown>): any | undefined
   if (!Array.isArray(items)) return;
   if (name === 'input' && request.instructions != null && typeof request.instructions !== 'string') return;
   const id = 'cosens_ctx_' + randomUUID().replaceAll('-', '');
-  const rule = Array.isArray(context.recipes) && context.recipes.length
-    ? contextRule + " When a listed Recipe matches the requested task and cosens_recipe_get is available, read it before drafting. Use its field definitions with the current input, check the values, and include the complete deliverable in your final response. Respect the user's explicit instructions."
-    : contextRule;
+  let rule = contextRule;
+  if (Object.hasOwn(context, 'recall')) {
+    rule += ' In retrieved context, recall.items[].id is an episode ID. ' + SOURCE_ID_GUIDANCE;
+  }
+  if (Array.isArray(context.recipes) && context.recipes.length) {
+    rule += " When a listed Recipe matches the requested task and cosens_recipe_get is available, read it before drafting. Use its field definitions with the current input, check the values, and include the complete deliverable in your final response. Respect the user's explicit instructions.";
+  }
   const text = prefix + JSON.stringify(context);
   const pair = name === 'messages' ? [
     { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'cosens_retrieved_context', arguments: '{}' } }] },

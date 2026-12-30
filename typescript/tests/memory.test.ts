@@ -32,6 +32,7 @@ const unsupportedVirtualUserRoute = (error: unknown) =>
 
 test('Memory atoms send the six 10-26 requests', async (t) => {
   const requests: Array<[string, string, unknown]> = [];
+  const source = { source_id: 'source-1', revision: 1 };
   useFixtureKey(t);
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const headers = new Headers(init?.headers);
@@ -46,20 +47,23 @@ test('Memory atoms send the six 10-26 requests', async (t) => {
       parsed.pathname + parsed.search,
       init?.body ? JSON.parse(String(init.body)) : null,
     ]);
-    return Response.json({ items: [{ id: 'example' }] });
+    if (parsed.pathname.endsWith('/ingest')) return Response.json({ ...source, job_id: 'job-2' });
+    if (parsed.pathname.endsWith('/items')) return Response.json({ sources: [source] });
+    return Response.json({ items: [{ id: 'episode-3' }] });
   });
 
   assert.deepEqual((await memoryRecall({ query: 'intent' })).items, [
-    { id: 'example' },
+    { id: 'episode-3' },
   ]);
-  await memoryIngest({
+  const receipt = await memoryIngest({
     content: 'decision',
     requestKey: 'request-1',
     durable: false,
     sourceId: 'source-1',
     expectedRevision: 0,
   });
-  await getMemoryItems();
+  assert.deepEqual(receipt, { ...source, job_id: 'job-2' });
+  assert.deepEqual((await getMemoryItems()).sources, [source]);
   await getMemoryJob('job/1');
   await getMemoryExperience('exp/1', { revision: 2 });
   await getMemory();

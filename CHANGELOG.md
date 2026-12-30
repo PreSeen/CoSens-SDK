@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Unreleased
+
+- Both SDKs explain episode IDs and response-local references to the model. When asked for a source ID, the model is instructed to report only a value explicitly provided for that item or say the result omitted it. Memory responses are unchanged.
+
 ## Python 0.11.17 and TypeScript 0.11.4
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.

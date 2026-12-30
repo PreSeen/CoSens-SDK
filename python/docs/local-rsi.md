@@ -83,11 +83,11 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 
 SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合当前学习材料提取最多 6 条有证据的模式，并生成最多 4 条条件规则。执行器只接收编译后的 Recipe、评分要求和获准回放的输入。经验 ID、证据引用和历史评价留在学习侧。
 
-如果宿主已确认当前交付使用了哪些 Memory 片段，可在创建时提交 `evidence.episode_uuids`。SDK 将这些引用随任务保存，在澄清续跑和重启时保留。提交相同幂等键时，来源列表必须一致。经验写回会附带实际评测的 `recipe_id`、`recipe_version_id` 和宿主提交的来源列表。移除规则后取得改进时，被移除规则的反馈关联包含该规则的候选版本。Memory 校验片段归属。
+如果宿主已确认当前交付使用了哪些 Memory 片段，可在创建时提交 `evidence.episode_uuids`。SDK 将这些引用随任务保存，在澄清续跑和重启时保留。提交相同幂等键时，原文 UUID 列表必须一致。经验写回会附带实际评测的 `recipe_id`、`recipe_version_id` 和宿主提交的原文 UUID 列表。移除规则后取得改进时，被移除规则的反馈关联包含该规则的候选版本。Memory 校验片段归属。
 
 经验模式的 `history` 按修订倒序提供至多八条先前带规则的归因。当前一次没有结论时，生成器仍可核对之前的正负反馈。未发布只表明该候选未被采用。历史只供学习参考，不能充当本轮证据。若模型为同一模式另起标签，只有类型、场景、根因和动作全部相同且唯一命中本次召回时才沿用原修订。多个同名候选需要明确指定经验 ID。
 
-检索结果的可选 `context` 包含关联的记忆片段、实体和其他经验 ID。生成器将它们作为历史参考，当前规则仍须引用本次学习材料。SDK 不会从这些检索结果、文件定位符或模型输出推断本次交付的来源 ID。
+检索结果的可选 `context` 包含关联的记忆片段、实体和其他经验 ID。生成器将它们作为历史参考，当前规则仍须引用本次学习材料。SDK 不会从这些检索结果、文件定位符或模型输出推断本次交付所用的原文 UUID。
 
 每条新规则必须说明适用条件 `when`、不同的排除条件 `do_not_apply_when` 和动作 `instruction`。三者一起进入 Recipe 和逐条归因。任意一处变化都视为规则变更。历史经验里的环境限制仅供参考，当前任务、宿主能力和工具实际结果优先。只记录 `scripts_disabled`、`package_read_only` 和 `strict_json` 等已知限制，不把工具报错写入经验。
 
@@ -119,7 +119,7 @@ SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合
 | `evidence.context_path` | 必填。 | 上下文文件路径。 |
 | `evidence.files` | 本地模式和 TS 云端模式必填。Python 云端模式可省略，默认 `[]`。 | 文件项数组，无附加文件时传 `[]`。本地模式下，附加文件与参考 Recipe、`input_text` 生成的文件合计最多 1000 个。 |
 | `evidence.created_at` | 云端模式选填，也用于 `execution_append_evidence()`。 | 材料的原始创建时间，使用带 `Z` 或 UTC 偏移的 ISO 8601 日期时间。原始时间未知时省略。 |
-| `evidence.episode_uuids` | 选填，仅用于 `execution_create()`。 | 当前账号下已知的来源片段 UUID 数组，最多 16 个，不能重复，每个 1 至 256 字符。未知时省略。 |
+| `evidence.episode_uuids` | 选填，仅用于 `execution_create()`。 | 当前账号下已知的原文 Episode UUID 数组，最多 16 个，不能重复，每个 1 至 256 字符。未知时省略。 |
 | `evidence.input_text` | 选填，仅用于 `execution_create()`。 | 用于回放的用户原文。须含非空白字符且不能含 NUL。SDK 将原文保存为 UTF-8 的 `task-input.txt`，角色为 `input`。 |
 | `evidence.files[].path` | 每个文件项必填。 | 本地文件路径。 |
 | `evidence.files[].role` | 每个文件项必填。 | 取值 `input`、`artifact`、`reference` 或 `feedback`。 |
@@ -179,7 +179,7 @@ run = client.execution_create(
 
 本地创建任务和追加材料时，`input` 和 `artifact` 每个文件最多 20 MiB（20,971,520 字节），无需配置。其他附件、单独输入的 `input_text` 和脚本输出仍各限 4 MiB。每批附件合计最多 32 MiB、1,000 项，context 另计。
 
-预检可沿用创建请求的 `episode_uuids` 和 `verify_json_as`，来源 ID 不计入附件大小。同一批不能重复声明同一输出路径。预检只读取文件元数据，提交时才在流式复制后的快照上解析参考 JSON。
+预检可沿用创建请求的 `episode_uuids` 和 `verify_json_as`，原文 UUID 不计入附件大小。同一批不能重复声明同一输出路径。预检只读取文件元数据，提交时才在流式复制后的快照上解析参考 JSON。
 
 调用 `client.preflight_materials({"context_path": context_path, "files": files})` 可在提交前获取 `attachment_count`、`attachment_bytes`、`context_bytes` 和 `issues`。预检只读取文件元数据。更新 Recipe 时把已解析的基础版本以 `recipe` 角色放入预检清单一次。单独的 `input_text` 作为同名字段传入，按 UTF-8 字节计量。
 
@@ -406,7 +406,7 @@ execution = client.execution_get(retry["execution_id"])
 | `getMemoryExperience` | `get_memory_experience` | `experienceId` / `experience_id`（经验 ID） | `revision`（版本号） | `GET /memory/experiences/{experience_id}` |
 | `getMemory` | `get_memory` | 无 | 无 | `GET /memory` |
 
-`memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 保留原始记忆。有匹配且剩余预算足够时，`experiences` 单独返回已验证的经验模式，可含来源、实体和 Recipe 版本引用。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码、请求 ID 和结构化的 `details`。
+`memoryRecall` / `memory_recall` 返回服务响应，其中 `items` 保留原始记忆，`items[].id` 是原文 UUID。版本化写入的来源 ID 和修订号见写入回执或来源列表中的 `source_id` 和 `revision`。有匹配且剩余预算足够时，`experiences` 单独返回已验证的经验模式，可含来源、实体和 Recipe 版本引用。写入重试使用相同的 `requestKey` / `request_key`。HTTP 错误通过 `MemoryError` 暴露状态码，以及服务返回的错误码、请求 ID 和结构化的 `details`。
 
 文档上传分两步。先用 `uploadFile` / `upload_file` 把文件存入 CoSens 文件服务（单个文件上限 100 MiB），再把返回的 `file_id` 交给 `documentUpload` / `document_upload`。上传 zip 时传 `unpack`，返回 `files`（每个解包文件一个 `file_id`）和 `skipped`；未解包的 zip 不能作为文档。两步使用同一个 API Key 和 Virtual User。文件服务默认地址是 `https://api.cosens.ai`；在 `uploadFile` / `upload_file` 上，`baseUrl` / `base_url` 指文件服务地址。`documentUpload` / `document_upload` 返回 `batch_id`、逐文件的 `files` 和被拒的 `rejected`。全部文件被拒时抛出 `MemoryError`，`details.rejected` / `details["rejected"]` 列出每个文件的 `error`（`code`、`message`、`retryable`）。
 
