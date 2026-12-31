@@ -1,6 +1,6 @@
 /** Embedded RSI contracts. Secrets and model instances are never persisted. */
 import { z } from 'zod';
-import type { UpstreamModelError } from './model-error.js';
+import type { ModelOutputReason, UpstreamModelError } from './model-error.js';
 
 export interface MaterialIssue {
   reason: 'file_too_large' | 'bundle_too_large' | 'too_many_files' | 'file_changed'
@@ -248,7 +248,16 @@ export const AnalysisSchema = z
 export const NamedAnalysisSchema = AnalysisSchema.safeExtend({
   recipe_name: recipeName,
 });
+export function priorTurnsSchema(turns: { index: number }[]) {
+  const eligible = new Set(turns.slice(0, -1).map((turn) => turn.index));
+  return z.array(z.number().int().nonnegative()).refine(
+    (ids) => new Set(ids).size === ids.length && ids.every((id) => eligible.has(id)),
+    'Use only distinct earlier replay_turns indices. Omit the current turn.',
+  );
+}
+
 export type Analysis = z.output<typeof AnalysisSchema> & {
+  replay_prior_turns?: number[];
   feedback?: z.output<typeof FeedbackExtractionSchema>['items'];
 };
 const recipeText = z.string().trim().min(1);
@@ -431,6 +440,8 @@ export interface Execution extends ObjectMetadata {
     code: string;
     type: string;
     stage: string;
+    subreason?: ModelOutputReason;
+    finish_reason?: string;
     upstream_status?: number;
     upstream_error?: UpstreamModelError;
   } | null;

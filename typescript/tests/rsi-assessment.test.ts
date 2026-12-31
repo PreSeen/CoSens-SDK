@@ -52,7 +52,7 @@ function setup(t: TestContext, responses = false, recursion_limit = 40, text = '
     },
     read: (args: object = {}): [string, object] => ['read_evidence', { locator: files[0].locator, ...args }],
     assess: (context = {}) => runtime.assess(context, files, trace, () => true),
-    analyze: () => runtime.analyze({}, files, trace),
+    analyze: (context = {}) => runtime.analyze(context, files, trace),
     generate: (verified: boolean, recipe = false) => runtime.generate({}, recipe
       ? [{ ...files[0], role: 'recipe' }]
       : verified
@@ -270,4 +270,123 @@ test('generation corrects a recipe citation before accepting a pattern', async (
   const message = requests[1].messages.at(-1).content;
   assert.match(message, /patterns\.0\.evidence_locators/);
   assert.ok(!message.includes(locator));
+});
+
+const analysis = { recipe_name: 'Release review', sufficient_information: true,
+  rubrics: { criteria: [{ id: 'gate', description: 'Check blockers', source: 'agent_inference' }] } };
+
+test('analysis keeps a three-page conversation visible and bounds rereads with changed offsets', async (t) => {
+  const text = 'a'.repeat(8192) + 'b'.repeat(8192) + 'c'.repeat(1383);
+  const { model, requests, analyze, read, trace } = setup(t, false, 40, text);
+  // The first five reads of a 26-read incident, including a switch to half pages.
+  const ranges = [[0, 8192], [8192, 8192], [16384, 8192], [0, 4096], [4096, 4096]];
+  model((turn, names) => {
+    if (names.length === 1) return [['Analysis', analysis]];
+    const [offset, limit] = ranges[turn - 1] ?? [0, 8192];
+    return [read({ offset, limit })];
+  });
+  await analyze();
+  assert.equal(requests.length, 6);
+  assert.equal(trace().reads.length, 5);
+  assert.match(requests[4].messages.at(-1).content, /no new evidence/);
+  const last = requests.at(-1);
+  assert.equal(last.tool_choice, 'required');
+  assert.deepEqual(last.tools.map((tool: any) => tool.function.name), ['Analysis']);
+  const texts = last.messages.filter((m: any) => m.role === 'tool').map((m: any) => JSON.parse(m.content).text);
+  assert.equal(texts.join(''), text);
+});
+
+test('analysis counts new ranges even after repeated reads and hidden pages', async (t) => {
+  const { model, requests, analyze, read } = setup(t, false, 12, 'x'.repeat(50000));
+  model((turn) => {
+    if (turn === 1) return Array.from({ length: 5 }, (_, i) => read({ offset: i * 8192 }));
+    if (turn === 2 || turn === 4) return [read({ offset: 8192 })];
+    if (turn === 3) return [read()];
+    return [['Analysis', analysis]];
+  });
+  await analyze();
+  assert.equal(requests.length, 5);
+  assert.equal(requests.at(-1).tool_choice, 'auto');
+  assert.equal(JSON.parse(requests[1].messages.filter((m: any) => m.role === 'tool')[0].content).text_omitted, true);
+});
+
+test('executor retries one rejected initial response without repeating a tool', async (t) => {
+  const { execute, trace } = setup(t);
+  let count = 0;
+  const action = { id: 'sensitive-id', type: 'function', function: { name: 'write_output',
+    arguments: JSON.stringify({ path: 'answer.txt', content: 'once' }) } };
+  t.mock.method(globalThis, 'fetch', async () => {
+    count++;
+    return Response.json({ choices: [{ finish_reason: count === 1 ? 'tool_calls' : 'stop',
+      message: count === 1 ? { role: 'assistant', tool_calls: [action, action] }
+        : { role: 'assistant', content: 'Done' } }] });
+  });
+  await execute();
+  assert.equal(count, 2);
+  const record = trace();
+  assert.equal(record.initial_request_retry.subreason, 'duplicate_tool_call_id');
+  assert.equal(record.initial_request_retry.finish_reason, 'tool_calls');
+  assert.ok(!JSON.stringify(record).includes('sensitive-id'));
+  assert.ok(!record.messages.some((m: any) => m.role === 'tool'));
+});
+
+test('a malformed response after a tool ran is never retried', async (t) => {
+  const { execute, trace } = setup(t);
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async () => ++count === 1 ? Response.json({ choices: [{ message: {
+    role: 'assistant', tool_calls: [{ id: 'call', type: 'function',
+      function: { name: 'write_output', arguments: JSON.stringify({ path: 'answer.txt', content: 'once' }) } }],
+  } }] }) : new Response('{'));
+  await assert.rejects(execute(), { subreason: 'unreadable_json' });
+  assert.equal(count, 2);
+  assert.equal(trace().messages.filter((m: any) => m.role === 'tool').length, 1);
+});
+
+for (const [finish, reason, attempts] of [
+  ['length', 'output_truncated', 1],
+  ['content_filter', 'content_filtered', 1],
+  ['stop', 'empty_response', 2],
+] as const) {
+  test(`initial executor response ${finish} uses at most ${attempts} attempt(s)`, async (t) => {
+    const { execute, trace } = setup(t);
+    let count = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      count++;
+      return Response.json({ choices: [{ finish_reason: finish, message: { role: 'assistant', content: null } }] });
+    });
+    await assert.rejects(execute(), { code: 'invalid_model_output', subreason: reason, finish_reason: finish });
+    assert.equal(count, attempts);
+    assert.equal(trace().messages.length, 2);
+  });
+}
+
+test('analysis budgets retained text by volume across different chunk sizes', async (t) => {
+  const text = 'x'.repeat(100000);
+  const { model, requests, analyze, read } = setup(t, false, 40, text);
+  const sizes = [512, 300, 4000, 512, 8000, 7200, 100, 6450, 2900, 7000, 6400];
+  let offset = 0;
+  model((turn) => {
+    const limit = sizes[turn - 1];
+    if (!limit) return [['Analysis', analysis]];
+    const call = read({ offset, limit });
+    offset += limit;
+    return [call];
+  });
+  await analyze();
+  for (const [turn, request] of requests.entries()) {
+    const pages = request.messages.filter((m: any) => m.role === 'tool').map((m: any) => JSON.parse(m.content));
+    const visible = pages.filter((p: any) => p.text);
+    const retained = visible.reduce((n: number, p: any) => n + p.text.length, 0);
+    assert.ok(retained <= 32 * 1024);
+    if (turn === 8) assert.equal(visible.length, 8);
+    if (turn && retained < offset) assert.equal(visible.at(-1).end_offset, sizes.slice(0, turn).reduce((a, b) => a + b));
+  }
+});
+
+test('analysis corrects duplicate and unauthorized replay selections before accepting a grounded selection', async (t) => {
+  const { model, analyze, requests } = setup(t);
+  model((turn) => [['Analysis', { ...analysis, replay_prior_turns: [[2, 2], [1], [2]][turn - 1] }]]);
+  const result = await analyze({ replay_turns: [{ index: 2, preview: 'Task' }, { index: 7, preview: 'Change' }] });
+  assert.equal(requests.length, 3);
+  assert.deepEqual((result as { replay_prior_turns: number[] }).replay_prior_turns, [2]);
 });

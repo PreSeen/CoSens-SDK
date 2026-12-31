@@ -39,57 +39,70 @@ function creationOnly(text: string, marked: boolean) {
   return /^(?:生成|创建|制作|保存|整理|提炼|总结|做|转)(?:一下|成|为)?(?:一?个|一份)?(?:recipe|配方)(?:吧|一下|好吗|可以吗)?[。.!！?？]*$/iu.test(action);
 }
 
-/** Read the user turn paired with the final completed reply in a sealed host transcript. */
-export function replayUserRequest(context: string, host: string): string | undefined {
+// Identify eligible source turns structurally. Never let the model supply
+// replacement text or reference a reply, tool result or unfinished turn.
+export function replayTurns(context: string, host: string): { index: number; text: string }[] {
   let decoded: unknown;
   try {
     decoded = JSON.parse(context);
   } catch {
-    return undefined;
+    return [];
   }
   const parsed = ReplayContextSchema.safeParse(decoded);
-  if (!parsed.success) return undefined;
-
+  if (!parsed.success) return [];
   const { messages } = parsed.data;
-  if (!completed(messages.at(-1))) return undefined;
+  if (!completed(messages.at(-1))) return [];
 
-  let user: Message | undefined;
-  let lastUser: Message | undefined;
+  const turns: { index: number; text: string }[] = [];
+  let current: number | undefined;
+  let lastUser: number | undefined;
   let reply: Message | undefined;
-  let previous: string | undefined;
-  const intent = `${host}.intent`;
-  const request = (): string | undefined => {
-    if (!user || !completed(reply) || user.metadata?.[`${host}.client`] !== 'desktop') return undefined;
-    const marked = user.metadata[intent] === 'recipe-authoring';
+  const seal = () => {
+    if (current === undefined) return;
+    const user = messages[current];
     const input = TaskInputTextSchema.safeParse(user.text);
-    if (!input.success) return undefined;
+    if (!completed(reply) || user.metadata?.[`${host}.client`] !== 'desktop' || !input.success) {
+      turns.length = 0;
+      lastUser = undefined;
+      return;
+    }
     const text = input.data.replace(/^\s*\/rsi\s+(?=\S)/iu, '');
-    return creationOnly(text, marked) ? previous : text;
+    const marked = user.metadata[`${host}.intent`] === 'recipe-authoring';
+    if (turns.at(-1)?.index !== current && !creationOnly(text, marked)) turns.push({ index: current, text });
   };
-
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     if (message.type === 'user' || message.type === 'idle') {
-      // Seal on idle or the next user turn. Only a pure creation command
-      // inherits the preceding task. A failed or unknown turn breaks the chain.
-      if (user) previous = request();
+      seal();
       if (message.type === 'idle' && message.outcome != null && message.outcome !== 'succeeded') {
-        previous = undefined;
+        turns.length = 0;
         lastUser = undefined;
       }
-      user = message.type === 'user' ? message : undefined;
-      if (user) lastUser = user;
+      current = message.type === 'user' ? index : undefined;
+      if (current !== undefined) lastUser = current;
       reply = undefined;
     } else if (message.type === 'assistant') {
       reply = message;
     } else if (message.type === 'synthetic') {
       const source = message.metadata?.source;
-      user = source === 'subagent' || source === 'experimental_image_generate' ? lastUser : undefined;
-      if (!user) {
-        previous = undefined;
+      current = source === 'subagent' || source === 'experimental_image_generate' ? lastUser : undefined;
+      if (current === undefined) {
+        turns.length = 0;
         lastUser = undefined;
       }
       reply = undefined;
     }
   }
-  return request();
+  if (current === undefined) return [];
+  seal();
+  return turns;
+}
+
+export function replayUserRequest(context: string, host: string, prior: number[] = []): string | undefined {
+  const turns = replayTurns(context, host);
+  const current = turns.pop();
+  if (!current) return undefined;
+  const selected = new Set(prior);
+  const earlier = turns.filter(({ index }) => selected.has(index));
+  if (earlier.length !== prior.length) return undefined;
+  return [...earlier, current].map(({ text }) => text).join('\n\n');
 }

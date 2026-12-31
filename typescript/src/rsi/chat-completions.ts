@@ -1,6 +1,6 @@
 import { USER_AGENT } from '../user-agent.js';
 import { z } from 'zod';
-import { ModelStatusError, readModelError } from './model-error.js';
+import { ModelOutputError, ModelStatusError, readModelError } from './model-error.js';
 import { fail, RSIError, type LocalConfig } from './models.js';
 import { parseResponses, responsesRequest, usesResponses } from './responses.js';
 
@@ -69,6 +69,7 @@ export async function requestCompletion(
   messages: Message[],
   tools: FunctionDefinition[],
   requireTool = false,
+  expectAction = false,
 ): Promise<Assistant> {
   const base = (config.base_url ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
   const responses = usesResponses(config.model) || base.endsWith('/responses');
@@ -106,23 +107,24 @@ export async function requestCompletion(
   }
   const raw = await response.json().catch(() => {
     if (signal.aborted) fail('timeout', 'Model response timed out');
-    return fail('invalid_model_output', 'Model returned unreadable JSON');
+    throw new ModelOutputError('unreadable_json', 'Model returned unreadable JSON');
   });
   if (responses) return parseResponses(raw);
+  // A truncated tool call may not even match the message schema.
+  const finish = raw?.choices?.[0]?.finish_reason;
+  if (finish === 'length' || finish === 'content_filter')
+    throw new ModelOutputError(finish === 'length' ? 'output_truncated' : 'content_filtered',
+      'Model response ended before completion', finish);
+  if (raw?.choices?.[0]?.message?.refusal)
+    throw new ModelOutputError('refusal', 'Model refused the request', finish);
   const parsed = responseSchema.safeParse(raw);
   if (!parsed.success)
-    return fail('invalid_model_output', 'Invalid model response envelope');
-  const { message, finish_reason } = parsed.data.choices[0];
-  if (finish_reason === 'length' || finish_reason === 'content_filter')
-    return fail(
-      'invalid_model_output',
-      'Model response ended before completion',
-    );
+    throw new ModelOutputError('invalid_envelope', 'Invalid model response envelope', finish);
+  const { message } = parsed.data.choices[0];
   const ids = message.tool_calls?.map((call) => call.id) ?? [];
   if (new Set(ids).size !== ids.length)
-    return fail(
-      'invalid_model_output',
-      'Model repeated tool call IDs in one response',
-    );
+    throw new ModelOutputError('duplicate_tool_call_id', 'Model repeated tool call IDs in one response', finish);
+  if (!message.content?.trim() && !ids.length && expectAction)
+    throw new ModelOutputError('empty_response', 'Model returned no initial executor action', finish);
   return message;
 }

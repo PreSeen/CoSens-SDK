@@ -639,7 +639,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
           : { name: 'read_evidence', args: { locator: evidence.locator } };
       } else if (tools.has('Analysis')) {
         if (longAnalysis) {
-          assert.equal(analysisPages[0].text_omitted, true);
+          assert.equal(analysisPages[0].text.length, 512);
           assert.equal(analysisPages[1].offset, analysisPages[0].next_offset);
           assert.ok(analysisPages[2].match_offset > 4 * 1024 * 1024);
           assert.match(analysisPages[2].text, /TAIL_FINAL_RULE/);

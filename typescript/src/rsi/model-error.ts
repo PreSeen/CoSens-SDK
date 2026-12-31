@@ -1,9 +1,26 @@
 import { MemoryError } from '../memory.js';
 import { RSIError } from './models.js';
 
-export class ModelToolLimitError extends RSIError {
+export type ModelOutputReason =
+  | 'unreadable_json' | 'invalid_envelope' | 'output_truncated' | 'content_filtered'
+  | 'duplicate_tool_call_id' | 'empty_response' | 'invalid_structured_output'
+  | 'incomplete_response' | 'refusal' | 'tool_limit';
+
+const FINISH_REASONS = new Set(['stop', 'length', 'content_filter', 'tool_calls', 'function_call', 'error', 'insufficient_system_resource']);
+
+export class ModelOutputError extends RSIError {
+  readonly finish_reason?: string;
+
+  constructor(readonly subreason: ModelOutputReason, message: string, finish?: unknown) {
+    super('invalid_model_output', message);
+    // Only provider enum values are safe. Never copy a raw message, body or tool ID.
+    if (typeof finish === 'string' && FINISH_REASONS.has(finish)) this.finish_reason = finish;
+  }
+}
+
+export class ModelToolLimitError extends ModelOutputError {
   constructor() {
-    super('invalid_model_output', 'model tool loop reached its step limit');
+    super('tool_limit', 'model tool loop reached its step limit');
   }
 }
 
@@ -29,6 +46,10 @@ export function failureDetails(error: unknown, stage: string) {
       ? error.status
       : undefined;
   const info = { stage, type: error instanceof Error ? error.name : 'Error' };
+  if (error instanceof ModelOutputError) {
+    return { ...info, code: error.code, subreason: error.subreason,
+      ...(error.finish_reason && { finish_reason: error.finish_reason }) };
+  }
   if (error instanceof MemoryError) {
     const id = error.requestId;
     return {

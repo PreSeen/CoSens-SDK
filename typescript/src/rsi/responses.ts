@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Assistant, FunctionDefinition, Message } from './chat-completions.js';
-import { fail, type LocalConfig } from './models.js';
+import type { LocalConfig } from './models.js';
+import { ModelOutputError } from './model-error.js';
 
 const outputItem = z.discriminatedUnion('type', [
   z.looseObject({ type: z.literal('reasoning') }),
@@ -72,10 +73,10 @@ export function responsesRequest(
 
 export function parseResponses(raw: unknown): Assistant {
   const parsed = responseSchema.safeParse(raw);
-  if (!parsed.success) return fail('invalid_model_output', 'Invalid model response envelope');
+  if (!parsed.success) throw new ModelOutputError('invalid_envelope', 'Invalid model response envelope');
   const { status, output } = parsed.data;
   if (status != null && status !== 'completed')
-    return fail('invalid_model_output', 'Model response ended before completion');
+    throw new ModelOutputError('incomplete_response', 'Model response ended before completion');
 
   const texts: string[] = [];
   const calls: NonNullable<Assistant['tool_calls']> = [];
@@ -88,17 +89,17 @@ export function parseResponses(raw: unknown): Assistant {
       });
     } else if (item.type === 'message') {
       for (const part of item.content) {
-        if (part.type === 'refusal') return fail('invalid_model_output', 'Model refused the request');
+        if (part.type === 'refusal') throw new ModelOutputError('refusal', 'Model refused the request');
         texts.push(part.text);
       }
     }
   }
   if (new Set(calls.map((call) => call.id)).size !== calls.length)
-    return fail('invalid_model_output', 'Model repeated tool call IDs in one response');
+    throw new ModelOutputError('duplicate_tool_call_id', 'Model repeated tool call IDs in one response');
 
   const content = texts.join('');
   if (!content && !calls.length)
-    return fail('invalid_model_output', 'Model response contained no text or tool calls');
+    throw new ModelOutputError('empty_response', 'Model response contained no text or tool calls');
   const reply: Assistant = { role: 'assistant', content: content || null, tool_calls: calls.length ? calls : undefined };
   nativeOutputs.set(reply, output);
   return reply;

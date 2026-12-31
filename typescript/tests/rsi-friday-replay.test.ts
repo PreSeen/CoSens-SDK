@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { RSIClient as WorkerClient } from '../src/rsi/client.js';
 import { RSIClient } from '../src/rsi/index.js';
 import { bindModelHeaders } from '../src/rsi/model-headers.js';
-import { replayUserRequest } from '../src/rsi/replay-context.js';
+import { replayTurns, replayUserRequest } from '../src/rsi/replay-context.js';
 import type { Execution, Runtime } from '../src/rsi/models.js';
 
 const original = '保持顺序并保存到 todo.md：\n确认销售额\n核对退款金额';
@@ -37,11 +37,11 @@ function fridayContext(current: ReturnType<typeof user>) {
   });
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, model_id = 'fixture') {
   const directory = mkdtempSync(join(tmpdir(), 'rsi-friday-replay-'));
   const client = new RSIClient({
     data_dir: directory,
-    model_id: 'fixture',
+    model_id,
     base_url: 'http://127.0.0.1:1/v1',
     api_key: 'fixture',
     config: { auto_start: false },
@@ -300,3 +300,133 @@ test('a command without a source task reports how to supply one and cannot publi
   assert.equal((await client.recipe_get(result.recipe_id!)).active_version_id, null);
   assert.deepEqual(replays, []);
 });
+
+const report = '用 Python 生成 2026 年 11 月销售报告，包含销售额、退款率和环比，保存为「11月销售报告.md」。';
+const update = '这份recipe需要更新下，还需要输出英文版本的';
+
+test('replay uses selected completed user turns in source order across languages and topic changes', () => {
+  const reply = assistant('ok', 'Never copy this historical reply.');
+  const idle = { type: 'idle', outcome: 'succeeded' };
+  const transcript = (...messages: unknown[]) => JSON.stringify({ version: 1, feedback: '', messages });
+  for (const [task, change, next] of [
+    [report, update, '再加一张图'],
+    ['Calculate tax for the attached invoices', 'Include exemptions too', 'Exclude refunds'],
+    ['集計期間は先月です', '部署別にもお願いします', '小計も必要です'],
+  ]) {
+    const previous = [user(prior), reply, idle, user(task), reply, idle, user(command, marked), reply, idle];
+    const turns = [...previous, user(change), reply, idle, user(next, marked), reply];
+    const source = transcript(...turns);
+    assert.deepEqual(replayTurns(source, 'friday').map((t) => t.index), [0, 3, 9, 12]);
+    assert.equal(replayUserRequest(source, 'friday', [9, 3]), [task, change, next].join('\n\n'));
+    for (const invalid of [[3, 3], [6], [4], [12], [100]]) {
+      assert.equal(replayUserRequest(source, 'friday', invalid), undefined);
+    }
+    assert.equal(replayUserRequest(transcript(...turns, idle, user('Independent task'), reply), 'friday', []),
+      'Independent task');
+    assert.equal(replayUserRequest(transcript(...turns, idle,
+      { type: 'synthetic', metadata: { source: 'subagent' } }, reply), 'friday', [9, 3]),
+      [task, change, next].join('\n\n'));
+    assert.equal(replayUserRequest(transcript(...turns, { type: 'idle', outcome: 'failed' },
+      user('New'), reply), 'friday', [3]), undefined);
+  }
+});
+
+for (const editing of [false, true]) {
+  test(`deepseek-flash replay from a three-page transcript publishes a Recipe (${editing ? 'update' : 'new'})`, async (t) => {
+    const { client, worker, evidence: { context_path } } = fixture(t, 'deepseek-flash');
+    const binding = bindModelHeaders('http://127.0.0.1:1/v1', 'deepseek-flash', { Authorization: 'Bearer fixture' });
+    const old = process.env[binding.name];
+    process.env[binding.name] = binding.value;
+    t.after(() => {
+      if (old === undefined) delete process.env[binding.name];
+      else process.env[binding.name] = old;
+    });
+    const idle = { type: 'idle', outcome: 'succeeded' };
+    const request = editing ? report : '评审 Friday 正式发版准入条件，核对发布阻塞项，结论写入 review.md。';
+    const turns = [user(request), assistant('draft', 'Historical draft'), idle, user(command, marked), assistant('saved', 'Saved')];
+    if (editing) turns.push(idle, user(update), assistant('updated', 'Historical bilingual draft'));
+    const transcript = (feedback: string) => JSON.stringify({ version: 1, messages: turns, feedback });
+    writeFileSync(context_path, transcript('x'.repeat(17767 - transcript('').length)));
+    const name = editing ? 'Sales review' : 'Release review';
+    const path = join(context_path, '..', 'RECIPE.md');
+    const previous = { name, description: 'Write the report', instructions: 'Produce the initial report.' };
+    const markdown = `---\nname: ${name}\ndescription: ${previous.description}\n---\n${previous.instructions}`;
+    writeFileSync(path, markdown);
+    const base = editing ? worker.recipe_insert(previous, markdown) : undefined;
+    const calls: string[] = [];
+    let reads = 0;
+    let forced = false;
+    let rejected = false;
+    const instructions = new Set<string>();
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      const memory = memoryResponse(url, options);
+      if (memory) return memory;
+      const { model, messages, tools, tool_choice } = JSON.parse(String(options.body));
+      assert.equal(model, 'deepseek-flash');
+      const { context, evidence_catalog } = JSON.parse(messages[1].content);
+      const names = new Set(tools.map((tool: any) => tool.function.name));
+      let call: [string, object] | undefined;
+      if (names.has('FeedbackExtraction')) call = ['FeedbackExtraction', { items: [] }];
+      else if (names.has('Analysis') && names.has('read_evidence')) {
+        const offsets = [0, 8192, 16384, 0, 4096];
+        call = ['read_evidence', { locator: evidence_catalog.find((f: any) => f.role === 'context').locator,
+          offset: offsets[reads] ?? 0, limit: ++reads <= 3 ? 8192 : 4096 }];
+      } else if (names.has('Analysis')) {
+        forced = tool_choice === 'required';
+        if (editing) {
+          assert.deepEqual(context.replay_turns, [{ index: 0, preview: request }, { index: 6, preview: update }]);
+          assert.ok(tools[0].function.parameters.required.includes('replay_prior_turns'));
+        }
+        call = ['Analysis', { recipe_name: name, sufficient_information: true,
+          ...(editing && { replay_prior_turns: [0] }), rubrics: {
+          criteria: [{ id: 'report', description: 'Deliver requested report', source: 'agent_inference' }],
+        } }];
+      } else if (names.has('RecipeContent')) {
+        call = ['RecipeContent', { ...proposalFields(evidence_catalog), name, description: 'Check output',
+          instructions: 'Write the report in all requested languages.' }];
+      } else if (names.has('Assessment')) {
+        instructions.add(context.test_task.instruction);
+        const incumbent = context.recipe.instructions.includes(previous.instructions);
+        call = ['Assessment', { verifiable: true, reason: 'Checked the file', scores: [
+          { criterion_id: 'report', score: incumbent ? 0.5 : 1, evidence: 'Report' },
+        ] }];
+      } else if (names.has('write_output')) {
+        instructions.add(context.test_task.instruction);
+        if (!rejected) {
+          rejected = true;
+          return Response.json({ choices: [{ message: {}, finish_reason: 'stop' }] });
+        }
+        if (messages.length === 2) {
+          const bilingual = context.test_task.instruction.includes(update) && !context.recipe.instructions.includes(previous.instructions);
+          call = ['write_output', { path: editing ? '11月销售报告.md' : 'review.md', content: bilingual ? '销售报告 / Sales report' : 'Review' }];
+        }
+      } else assert.fail('Unexpected stage');
+      calls.push(call?.[0] ?? 'done');
+      return Response.json({ choices: [{ finish_reason: call ? 'tool_calls' : 'stop',
+        message: { role: 'assistant', content: call ? null : 'Done',
+          tool_calls: call ? [{ id: 'call', type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] : [] },
+      }] });
+    });
+    const job = await client.execution_create({
+      evidence: { context_path, files: [] }, idempotency_key: 'friday-authoring:three-pages',
+      ...(base && { recipe_reference: { path, recipe_id: base.id } }),
+    });
+    await worker.run_pending();
+    const result = await client.execution_get(job.id);
+    assert.equal(result.status, 'completed', JSON.stringify({ error: result.error, calls }));
+    assert.equal(reads, 5);
+    assert.ok(forced);
+    const [test] = result.test_results;
+    assert.equal(test.status, 'passed', JSON.stringify(test.error));
+    const trace = JSON.parse(readFileSync(test.trace_path!, 'utf8'));
+    assert.equal(trace.initial_request_retry.subreason, 'invalid_envelope');
+    assert.deepEqual(JSON.parse(trace.messages[1].content).evidence_catalog, []);
+    const frozen = JSON.parse(readFileSync(join(test.trace_path!, '..', 'test-input.json'), 'utf8')).test_task.instruction;
+    assert.deepEqual([...instructions], [frozen]);
+    assert.equal(frozen.split('Original user request:\n')[1], request + (editing ? '\n\n' + update : ''));
+    assert.equal(readFileSync(test.artifacts[0].path, 'utf8'), editing ? '销售报告 / Sales report' : 'Review');
+    assert.equal(result.result?.published, true);
+    if (base) assert.equal(result.recipe_id, base.id);
+    assert.equal((await client.recipe_get(result.recipe_id!)).active_version_id, result.recipe_version_id);
+  });
+}

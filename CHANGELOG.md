@@ -2,6 +2,12 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## TypeScript 0.11.9
+
+- Recipe analysis retains pages within a shared text budget, tracks delivered character ranges and requests a final Analysis after consecutive reads without new evidence.
+- Desktop replay uses the existing analysis step to select relevant earlier user turns and restores their exact text alongside the current request. Explicit input text still takes precedence.
+- Model response failures expose a bounded subreason and recognized finish reason. The executor can retry one malformed initial response within the same timeout before running any tool.
+
 ## Python 0.11.21 and TypeScript 0.11.8
 
 - New `recipe_set_archived(recipe_id, archived=...)` (TypeScript `recipe_set_archived(id, { archived })`) archives a whole Recipe or restores it. An archived Recipe leaves `recipe_list` and can no longer be used as a base for learning or tests; its versions and executions are kept. Cloud mode calls `PUT /recipes/{recipe_id}/archived`.

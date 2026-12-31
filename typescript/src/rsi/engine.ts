@@ -12,6 +12,7 @@ import type { RSIClient } from './client.js';
 import {
   atomic_json,
   authorizedTestFiles,
+  EVIDENCE_PAGE_CHARS,
   jsonChecks,
   currentFiles,
   digest,
@@ -20,7 +21,7 @@ import {
   read_snapshot_text,
   workspace_files,
 } from './materials.js';
-import { replayUserRequest } from './replay-context.js';
+import { replayTurns, replayUserRequest } from './replay-context.js';
 import { failureDetails, ModelStatusError } from './model-error.js';
 import { LearningLiterals, rubricRuleText } from './portability.js';
 import { uid } from './store.js';
@@ -34,6 +35,7 @@ import {
 import { freezeTaskArtifact } from './task.js';
 import {
   AnalysisSchema,
+  priorTurnsSchema,
   FeedbackExtractionSchema,
   AssessmentSchema,
   TASK_INPUT_FILENAME,
@@ -127,6 +129,19 @@ export class Engine {
     if (task?.replay_current_case) return files;
     const heldOut = new Set(task?.input_locators);
     return files.filter((file) => !heldOut.has(file.locator));
+  }
+
+  private replaySource(execution: Execution, inputs: EvidenceFile[]) {
+    const task = execution.policy.test_task;
+    const host = task?.replay_current_case
+      ? /^([a-z][a-z\d-]*)-authoring:[^:]+$/u.exec(execution.policy.confirmation_ref)?.[1]
+      : undefined;
+    if (!host || inputs.some((f) => f.path === f.snapshot && basename(f.path) === TASK_INPUT_FILENAME))
+      return undefined;
+    // Always bind the selection to the original submission, including retries.
+    const file = execution.material_ids.flatMap((id) => this.client.material_get(id).files)
+      .find((f) => f.role === 'context');
+    return { host, file };
   }
 
   private learningLiterals(
@@ -247,9 +262,23 @@ export class Engine {
       fixed_rubrics: fixedRubrics,
       user_feedback: feedback,
     };
+    const source = execution.policy.test_task?.replay_current_case
+      ? this.replaySource(execution, authorizedTestFiles(files, execution.policy.test_task))
+      : undefined;
+    const turns = source?.file ? replayTurns(read_snapshot_text(source.file), source.host) : [];
+    const selection = turns.length > 1;
+    if (selection) {
+      // A bounded preview identifies each original user turn without copying the full transcript.
+      const size = Math.max(1, Math.floor(EVIDENCE_PAGE_CHARS / turns.length));
+      context.replay_turns = turns.map(({ index, text }) => ({ index, preview: text.slice(0, size) }));
+    }
+    // Older custom runtimes can still return their original Analysis shape.
+    const schema = selection
+      ? AnalysisSchema.safeExtend({ replay_prior_turns: priorTurnsSchema(turns).optional() })
+      : AnalysisSchema;
     let analysis: Analysis;
     for (let attempt = 0; ; attempt++) {
-      analysis = AnalysisSchema.parse(
+      analysis = schema.parse(
         await this.runtime.analyze(
           context,
           files,
@@ -389,7 +418,7 @@ export class Engine {
       execution,
       base?.provenance.execution_id,
     );
-    const { task_presentation: _presentation, ...analysis } = state.analysis ?? {};
+    const { task_presentation: _presentation, replay_prior_turns: _turns, ...analysis } = state.analysis ?? {};
     const context: Record<string, unknown> = {
       ...this.context(execution),
       recipe_name: this.store.executionRecipeName(execution),
@@ -650,17 +679,11 @@ export class Engine {
     };
     const inputs = this.evidence(execution, true);
     let testTask = task;
-    const host = task.replay_current_case
-      ? /^([a-z][a-z\d-]*)-authoring:[^:]+$/u.exec(execution.policy.confirmation_ref)?.[1]
-      : undefined;
-    if (host &&
-        !inputs.some((file) => file.path === file.snapshot && basename(file.path) === TASK_INPUT_FILENAME)) {
-      // Explicit input_text takes precedence over the request in the host's sealed transcript.
-      // The first context holds the request frozen at creation; a later context does not replace it.
-      const context = execution.material_ids
-        .flatMap((id) => this.client.material_get(id).files)
-        .find((file) => file.role === 'context');
-      const request = context && replayUserRequest(read_snapshot_text(context), host);
+    const source = this.replaySource(execution, inputs);
+    if (source) {
+      const request = source.file && replayUserRequest(
+        read_snapshot_text(source.file), source.host, state.analysis?.replay_prior_turns,
+      );
       if (request !== undefined) {
         testTask = { ...task, instruction: `${task.instruction}\n\nOriginal user request:\n${request}` };
       } else if (inputs.length === 0) {

@@ -9,7 +9,7 @@ import { RSIClient } from '../src/rsi/index.js';
 import { bindModelHeaders } from '../src/rsi/model-headers.js';
 import { requestCompletion } from '../src/rsi/chat-completions.js';
 import { ModelConfigSchema } from '../src/rsi/models.js';
-import { readModelError } from '../src/rsi/model-error.js';
+import { failureDetails, readModelError } from '../src/rsi/model-error.js';
 
 type ResponsesInput = {
   role?: string;
@@ -185,4 +185,26 @@ test('model error details reject credentials and oversized bodies', async () => 
     status: 400, headers: { 'x-request-id': 'req_large' },
   });
   assert.deepEqual(await readModelError(oversized, headers), { request_id: 'req_large' });
+});
+
+test('invalid model replies expose only machine reasons and known finish values', async (t) => {
+  const secret = 'sk-sensitive-example';
+  const config = ModelConfigSchema.parse({ model: 'deepseek-flash' });
+  const respond = (finish_reason: string) => Response.json({ choices: [{ finish_reason, message: secret }] });
+  const cases = [
+    [respond('length'), 'output_truncated', 'length'],
+    [respond('content_filter'), 'content_filtered', 'content_filter'],
+    [respond('stop'), 'invalid_envelope', 'stop'],
+    [respond(secret), 'invalid_envelope', undefined],
+    [new Response('{' + secret), 'unreadable_json', undefined],
+  ] as const;
+  let i = 0;
+  t.mock.method(globalThis, 'fetch', async () => cases[i++][0]);
+  for (const [, subreason, finish_reason] of cases) {
+    await assert.rejects(requestCompletion(config, {}, [], []), (error) => {
+      assert.deepEqual(failureDetails(error, 'test'), { code: 'invalid_model_output', stage: 'test',
+        type: 'RSIError', subreason, ...(finish_reason && { finish_reason }) });
+      return true;
+    });
+  }
 });
