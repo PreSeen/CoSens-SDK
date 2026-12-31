@@ -650,8 +650,10 @@ export class Engine {
     };
     const inputs = this.evidence(execution, true);
     let testTask = task;
+    // On a model change the host appends the prior execution ID to the request key.
+    // Keep the complete key for deduplication and only use the prefix to identify the host.
     const host = task.replay_current_case
-      ? /^([a-z][a-z\d-]*)-authoring:[^:]+$/u.exec(execution.policy.confirmation_ref)?.[1]
+      ? /^([a-z][a-z\d-]*)-authoring:[^:]+(?::execution_[\w-]+)?$/u.exec(execution.policy.confirmation_ref)?.[1]
       : undefined;
     if (host &&
         !inputs.some((file) => file.path === file.snapshot && basename(file.path) === TASK_INPUT_FILENAME)) {
@@ -663,6 +665,9 @@ export class Engine {
       const request = context && replayUserRequest(read_snapshot_text(context), host);
       if (request !== undefined) {
         testTask = { ...task, instruction: `${task.instruction}\n\nOriginal user request:\n${request}` };
+      } else if (inputs.length === 0) {
+        result.reason = 'Replay has no input files and no eligible original user request in the sealed context.';
+        return;
       }
     }
     const attempt = join(this.directory(state.revision), uid('test-attempt'));

@@ -143,14 +143,15 @@ test('Friday replay respects the original entry point, authoring commands, and e
   // The context shape alone does not authorize use of the supplied message.
   const unrelated = await client.execution_create({ evidence, idempotency_key: 'other:friday-authoring:fixture' });
   const withText = await client.execution_create({
-    evidence: { ...evidence, input_text: explicit }, idempotency_key: 'friday-authoring:explicit',
+    evidence: { ...evidence, input_text: explicit }, idempotency_key: 'friday-authoring:explicit:execution_previous',
   });
   const commandMetadata = { 'friday.client': 'desktop', 'friday.intent': 'recipe-authoring' };
   writeFileSync(evidence.context_path, fridayContext(user(`/rsi ${original}`, commandMetadata)));
   const command = await client.execution_create({ evidence, idempotency_key: 'friday-authoring:command' });
   assert.deepEqual(await run(), { processed: 3 });
 
-  assert.equal(replays.length, 4);
+  assert.equal(replays.length, 3);
+  assert.match((await client.execution_get(command.id)).test_results[0].reason ?? '', /no eligible original user request/);
   for (const { instruction } of replays) {
     assert.ok(!instruction.includes(original));
     assert.ok(!instruction.includes(prior));
@@ -162,4 +163,26 @@ test('Friday replay respects the original entry point, authoring commands, and e
   const [replayed] = (await client.execution_get(withText.id)).test_results;
   assert.equal(replayed.status, 'passed');
   assert.deepEqual(replayed.artifacts.map(({ locator }) => locator), ['test/explicit.md']);
+});
+
+test('switching models replays the frozen user request even without any attachments', async (t) => {
+  const { client, evidence, replays, run } = fixture(t);
+  writeFileSync(evidence.context_path, fridayContext(user(original)));
+  const submission = {
+    evidence: { context_path: evidence.context_path, files: [] },
+    idempotency_key: 'friday-authoring:request-1:execution_0123456789abcdef0123456789abcdef',
+  };
+  const execution = await client.execution_create(submission);
+  assert.equal((await client.execution_create(submission)).id, execution.id);
+  writeFileSync(evidence.context_path, fridayContext(user(changed)));
+  assert.deepEqual(await run(), { processed: 1 });
+  assert.ok(replays.length);
+  for (const { instruction, roles } of replays) {
+    assert.deepEqual(roles, []);
+    assert.ok(instruction.endsWith('Original user request:\n' + original));
+    for (const excluded of [prior, changed, 'Historical assistant answer.', 'Historical feedback.']) {
+      assert.ok(!instruction.includes(excluded));
+    }
+  }
+  assert.equal((await client.execution_get(execution.id)).test_results[0].status, 'passed');
 });
