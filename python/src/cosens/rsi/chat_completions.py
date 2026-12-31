@@ -10,9 +10,11 @@ from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from .._user_agent import USER_AGENT
+from . import responses
+from .api_mode import model_route, protocol_rejected
 from .models import ModelOutputError, RSIError
 
 
@@ -47,6 +49,8 @@ class ToolCall(BaseModel):
 
 
 class Assistant(BaseModel):
+    _native_output: list[dict] | None = PrivateAttr(default=None)
+    _selected_protocol: str | None = PrivateAttr(default=None)
     role: Literal["assistant"]
     content: str | None = None
     tool_calls: list[ToolCall] | None = None
@@ -161,39 +165,65 @@ def read_stream(lines):
 
 
 def request_completion(config, headers, messages, tools):
-    base = config.base_url or "https://api.openai.com/v1"
+    base, protocol, negotiate = model_route(config.base_url, config.api_mode)
+    try:
+        message = _send(config, headers, messages, tools, base, protocol, negotiate)
+    except _UnsupportedProtocol:
+        protocol = "chat_completions" if protocol == "responses" else "responses"
+        message = _send(config, headers, messages, tools, base, protocol, False)
+    if negotiate:
+        message._selected_protocol = protocol
+    return message
+
+
+class _UnsupportedProtocol(Exception):
+    pass
+
+
+def _send(config, headers, messages, tools, base, protocol, negotiate):
+    use_responses = protocol == "responses"
+    suffix = "/responses" if use_responses else "/chat/completions"
+    body = responses.request_body(messages, tools, config.max_tokens) if use_responses else {
+        "messages": messages,
+        "tools": tools,
+        **({"max_tokens": config.max_tokens} if config.max_tokens is not None else {}),
+    }
+    body.update(
+        model=config.model,
+        tool_choice="auto",
+        stream=True,  # Long generations outlast proxy idle timeouts.
+    )
     request = Request(
-        base.rstrip("/") + "/chat/completions",
+        base if base.endswith(suffix) else base + suffix,
         headers={
             "content-type": "application/json",
             "user-agent": USER_AGENT,
             **{name.lower(): value for name, value in headers.items()},
         },
         method="POST",
-        data=json.dumps(
-            {
-                "model": config.model,
-                **(
-                    {"max_tokens": config.max_tokens}
-                    if config.max_tokens is not None
-                    else {}
-                ),
-                "messages": messages,
-                "tools": tools,
-                "tool_choice": "auto",
-                # Long generations outlast proxy idle timeouts unless bytes keep coming.
-                "stream": True,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8"),
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
     )
     try:
         with build_opener(NoRedirect()).open(
             request, timeout=config.timeout
         ) as response:
-            message = read_stream(response)
+            if use_responses:
+                raw, output = responses.read_output(response)
+                message = Assistant.model_validate(raw)
+                message._native_output = output
+            else:
+                message = read_stream(response)
     except HTTPError as error:
-        error.close()
+        with error:
+            if (negotiate and error.code in (400, 404, 405, 422)
+                    and not any(m["role"] in ("tool", "assistant") for m in messages)):
+                try:
+                    raw = error.read(8193)
+                    data = json.loads(raw) if len(raw) <= 8192 else None
+                except (OSError, HTTPException, ValueError, RecursionError):
+                    data = None
+                if isinstance(data, dict) and protocol_rejected(error.code, data.get("error")):
+                    raise _UnsupportedProtocol from None
         raise ModelStatusError(error.code) from None
     except TimeoutError:
         raise ModelTimeout("Model request timed out") from None
@@ -203,7 +233,7 @@ def request_completion(config, headers, messages, tools):
         raise ModelUnavailable("Model request could not be completed") from None
     except (OSError, HTTPException):
         raise ModelUnavailable("Model request could not be completed") from None
-    except ValidationError:
+    except (ValidationError, ValueError, RecursionError):
         raise ModelOutputError("Invalid model response envelope") from None
     ids = [call.id for call in message.tool_calls or []]
     if len(set(ids)) != len(ids):
