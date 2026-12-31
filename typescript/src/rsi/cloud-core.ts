@@ -334,4 +334,10 @@ export class CloudClientBase {
       { body: { archived: request.archived } },
     );
   }
+
+  recipe_set_archived(id: string, request: { archived: boolean }) {
+    return this.request('PUT', `/recipes/${segment(id)}/archived`, {
+      body: { archived: request.archived },
+    });
+  }
 }

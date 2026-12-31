@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.21 and TypeScript 0.11.8
+
+- New `recipe_set_archived(recipe_id, archived=...)` (TypeScript `recipe_set_archived(id, { archived })`) archives a whole Recipe or restores it. An archived Recipe leaves `recipe_list` and can no longer be used as a base for learning or tests; its versions and executions are kept. Cloud mode calls `PUT /recipes/{recipe_id}/archived`.
+
 ## TypeScript 0.11.7 and Python 0.11.20
 
 - Recipe tests now distinguish inactive conditional criteria from missing evidence. Required branches with evidence of non-applicability no longer block promotion. Missing required scores without an explicit exemption still block it. Test reasons identify criteria that prevented verification or overruled a passing average.

@@ -74,6 +74,7 @@ TS 的创建和测试参数放在一个对象内，Python 的字段用关键字�
 | `recipe_get` | `recipe_id`（字符串） | `version`（`"active"`、`"latest"` 或版本 ID，默认 `"active"`） | 返回 Recipe 和 `selected_version`。 |
 | `recipe_test` | `execution_id`、`recipe_id`、`version_id`、`rubrics_version_id`（均为字符串） | 无 | 在活动 Execution 内安排指定版本测试。 |
 | `recipe_version_set_archived` | `recipe_id`、`version_id`（字符串）、`archived`（布尔值） | 无 | `true` 归档版本，`false` 恢复最近发布的版本。返回两个 ID 和归档状态。 |
+| `recipe_set_archived` | `recipe_id`（字符串）、`archived`（布尔值；TS 传 `{ archived }`） | 无 | `true` 归档整个 Recipe：它从 `recipe_list` 中消失，不能再作为基础版本学习或测试。`false` 恢复。版本和执行记录都保留。返回 `recipe_id` 和归档状态。 |
 
 ### 经验学习
 

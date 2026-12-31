@@ -894,6 +894,14 @@ export class RSIClient {
       return { recipe_id: recipe.id, version_id: version.id, archived };
     });
   }
+  recipe_set_archived(id: string, archived: boolean) {
+    return this.store.tx(() => {
+      const recipe = this.store.get<Recipe>(id, 'recipe');
+      if ((recipe.archived_at != null) !== archived)
+        this.store.save({ ...recipe, archived_at: archived ? now() : null });
+      return { recipe_id: recipe.id, archived };
+    });
+  }
   private async retryExecution(recipeId: string, retryKey: string): Promise<RecoverResult> {
     this.check_runtime();
     const { model: current } = this.config;
