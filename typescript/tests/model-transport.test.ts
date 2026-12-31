@@ -7,6 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { RSIClient as QueueClient } from '../src/rsi/client.js';
 import { RSIClient } from '../src/rsi/index.js';
 import { bindModelHeaders } from '../src/rsi/model-headers.js';
+import { requestCompletion } from '../src/rsi/chat-completions.js';
+import { ModelConfigSchema } from '../src/rsi/models.js';
 import { readModelError } from '../src/rsi/model-error.js';
 
 type ResponsesInput = {
@@ -53,6 +55,31 @@ function fixture(t: TestContext) {
 function toolCall(name: string, args: object, call_id: string) {
   return { type: 'function_call', name, arguments: JSON.stringify(args), id: `fc_${call_id}`, call_id };
 }
+
+test('GPT-6.3 selects Responses directly and keeps existing model routes', async (t) => {
+  const base_url = 'https://models.example/v1';
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(String(url));
+    return Response.json({ error: { code: 'unsupported_parameter' } }, { status: 400 });
+  });
+  for (const [model, path] of [
+    ['gpt-6.3', 'responses'],
+    ['gpt-6.3-astra', 'responses'],
+    ['gpt-6.3-sol', 'responses'],
+    ['openai/GPT-6.3-Astra-2026-12-31', 'responses'],
+    ['gpt-6.3-2026-12-31', 'responses'],
+    ['gpt-6.2-sol', 'responses'],
+    ['gpt-6.2-astra', 'responses'],
+    ['gpt-6.2', 'chat/completions'],
+    ['gpt-6.30', 'chat/completions'],
+    ['deepseek-flash', 'chat/completions'],
+  ]) {
+    const config = ModelConfigSchema.parse({ model, base_url });
+    await assert.rejects(requestCompletion(config, {}, [], []));
+    assert.deepEqual(requests.splice(0), [base_url + '/' + path], model);
+  }
+});
 
 test('GPT-6.2 Sol Recipe analysis and generation use Responses function calling', async (t) => {
   const { client, worker, context_path } = fixture(t);

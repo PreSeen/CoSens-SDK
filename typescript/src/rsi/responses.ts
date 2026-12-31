@@ -28,7 +28,7 @@ const responseSchema = z.object({
 const nativeOutputs = new WeakMap<Assistant, z.infer<typeof outputItem>[]>();
 
 export function usesResponses(model: string): boolean {
-  return /^(?:[a-z0-9][a-z0-9_.-]*[/:])*gpt-6\.2-(?:sol|astra)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model);
+  return /^(?:[a-z0-9][a-z0-9_.-]*[/:])*gpt-6\.(?:[23]-(?:sol|astra)|3)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model);
 }
 
 function responsesInput(messages: Message[]): Record<string, unknown>[] {

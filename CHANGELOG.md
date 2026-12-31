@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## TypeScript 0.11.5
+
+- Local RSI now routes GPT-6.3, GPT-6.3 Sol and GPT-6.3 Astra tool calls directly to Responses, including provider prefixes and dated variants.
+
 ## Python 0.11.17 and TypeScript 0.11.4
 
 - Create, list and retrieve virtual users through `/api/v1/virtual-users`. Custom service URLs may include the `/api/v1` suffix.
