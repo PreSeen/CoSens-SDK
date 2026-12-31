@@ -49,7 +49,7 @@ class LocalOptions(Contract):
     rsi_base_url: NonBlankText | None = None
     credential_scope: Text | None = None
     auto_start: StrictBool = True
-    api_mode: ApiMode = "auto"
+    api_mode: ApiMode | None = None
     max_tokens: Positive | None = None
     timeout: Annotated[float, Field(gt=0, le=3600)] | None = None
 
