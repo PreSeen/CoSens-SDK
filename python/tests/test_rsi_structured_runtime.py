@@ -30,6 +30,8 @@ def chat(tmp_path, monkeypatch):
         def respond(self, request, timeout):
             requests.append(json.loads(request.data))
             calls = replies[len(requests) - 1]
+            if isinstance(calls, bytes):
+                return BytesIO(calls)
             return BytesIO(stream_body({
                 "role": "assistant",
                 "tool_calls": [
@@ -256,7 +258,8 @@ def test_compiler_sees_current_constraints_and_scope(chat):
     assert "do_not_apply_when" in prompt and "read-only" in prompt and "cannot run scripts" in prompt
 
 def test_strict_json_keeps_extra_analysis_in_separate_files(chat):
-    requests, _ = chat("execute", [[]], context={"environment_constraints": ["strict_json"]})
+    requests, _ = chat("execute", [stream_body({"content": "Done."})],
+                       context={"environment_constraints": ["strict_json"]})
     prompt = requests[0]["messages"][0]["content"]
     assert "separate file" in prompt and "additional fields" in prompt
 
@@ -311,3 +314,121 @@ def test_generation_corrects_invalid_pattern_locator_before_acceptance(chat, rol
     feedback = requests[1]["messages"][-1]["content"]
     assert "patterns.0.evidence_locators" in feedback and locator not in feedback
     assert accepted["patterns"] == []
+
+
+def analysis_result(**extra):
+    return [("Analysis", {
+        "recipe_name": "Check", "sufficient_information": True,
+        "rubrics": {"criteria": [{"id": "c", "description": "Check", "source": "agent_inference"}]},
+        "task_presentation": {"language": "en", "missing_task": "Missing.", "no_output": "Empty."},
+        **extra,
+    })]
+
+
+def test_analysis_keeps_three_pages_then_converges_on_overlapping_reads(chat):
+    n = runtime.EVIDENCE_PAGE_CHARS
+    text = "甲" * n + "b" * n + "尾" * 1383
+    requests, _ = chat("analyze", [
+        [read()], [read(offset=n)], [read(offset=2 * n)],
+        [read(limit=4096)], [read(offset=4096, limit=4096)], analysis_result(),
+    ], text=text)
+    pages = [json.loads(m["content"]) for m in requests[3]["messages"] if m["role"] == "tool"]
+    assert "".join(page["text"] for page in pages) == text
+    assert "read in full" in requests[4]["messages"][-1]["content"]
+    assert requests[-1]["tool_choice"] == "required"
+    assert [t["function"]["name"] for t in requests[-1]["tools"]] == ["Analysis"]
+
+
+def test_analysis_only_counts_delivered_pages_and_points_to_first_gap(chat):
+    n = runtime.EVIDENCE_PAGE_CHARS
+    requests, _ = chat("analyze", [
+        [read(offset=i * n) for i in range(5)], [read(offset=n)], [read()],
+        [read(offset=4 * n)], analysis_result(),
+    ], text="a" * (5 * n))
+    pages = [json.loads(m["content"]) for m in requests[1]["messages"] if m["role"] == "tool"]
+    assert pages[0]["text_omitted"]
+    assert sum(len(p.get("text", "")) for p in pages) == 32768
+    assert "unread offset in the last file is 0" in requests[2]["messages"][-1]["content"]
+    assert requests[3]["messages"][-1]["role"] == "tool"
+    assert requests[-1]["tool_choice"] == "auto"
+
+
+@pytest.mark.parametrize("invalid", [{}, {"replay_prior_turns": [2, 2]}, {"replay_prior_turns": [7]}])
+def test_analysis_requires_valid_prior_turns_and_corrects_invalid_indices(chat, invalid):
+    turns = [{"index": 2, "preview": "Task"}, {"index": 7, "preview": "Change"}]
+    requests, result = chat("analyze", [
+        analysis_result(**invalid), analysis_result(replay_prior_turns=[2]),
+    ], context={"replay_turns": turns})
+    assert len(requests) == 2
+    assert result["replay_prior_turns"] == [2]
+
+
+def test_executor_retries_empty_first_response_only_once(chat, tmp_path):
+    write = ("write_output", {"path": "out.txt", "content": "ok"})
+    requests, _ = chat("execute", [[], [write], []])
+    assert requests[0] == requests[1] and len(requests) == 3
+    trace = json.loads((tmp_path / "trace.json").read_text())
+    assert trace["initial_request_retry"]["subreason"] == "empty_response"
+    assert trace["initial_request_retry"]["finish_reason"] == "stop"
+    with pytest.raises(ModelOutputError) as error:
+        chat("execute", [[], []])
+    assert error.value.subreason == "empty_response"
+
+
+@pytest.mark.parametrize("finish,reason", [("length", "output_truncated"), ("content_filter", "content_filtered")])
+def test_executor_does_not_retry_terminal_finish(chat, finish, reason):
+    from cosens.rsi.worker import failure_details
+
+    with pytest.raises(ModelOutputError) as error:
+        chat("execute", [stream_body({"content": "private"}, finish)])
+    details = failure_details(error.value, "test")
+    assert details["subreason"] == reason and details["finish_reason"] == finish
+    assert "private" not in str(details)
+
+
+def test_executor_rejects_duplicate_ids_before_action_and_never_retries_after_tool(chat, tmp_path):
+    call = {"id": "private", "type": "function", "function": {"name": "write_output", "arguments": "{}"}}
+    duplicate = stream_body({"tool_calls": [call, call]}, "tool_calls")
+    chat("execute", [duplicate, stream_body({"content": "Done."})])
+    retry = json.loads((tmp_path / "trace.json").read_text())["initial_request_retry"]
+    assert retry["subreason"] == "duplicate_tool_call_id" and "private" not in str(retry)
+    write = ("write_output", {"path": "out.txt", "content": "ok"})
+    with pytest.raises(ModelOutputError) as error:
+        chat("execute", [[write], b"data: {\n\n"])
+    assert error.value.subreason == "unreadable_json"
+
+
+def test_failed_structured_corrections_keep_finish_and_drop_sensitive_values(chat):
+    from cosens.rsi.worker import failure_details
+
+    with pytest.raises(ModelOutputError) as error:
+        chat("analyze", [[("Analysis", {"private": "secret"})]] * 3)
+    details = failure_details(error.value, "analyze")
+    assert details["subreason"] == "invalid_structured_output" and details["finish_reason"] == "stop"
+    assert "secret" not in str(details)
+    unknown = failure_details(ModelOutputError("secret", subreason="secret", finish_reason="secret"), "test")
+    assert "subreason" not in unknown and "finish_reason" not in unknown
+
+
+def test_executor_refusal_is_terminal(chat):
+    with pytest.raises(ModelOutputError) as error:
+        chat("execute", [stream_body({"refusal": "declined"})])
+    assert error.value.subreason == "refusal"
+
+
+@pytest.mark.parametrize("elapsed", [0.25, 1.5])
+def test_first_action_shares_remaining_timeout(monkeypatch, elapsed):
+    settings = ModelConfig(model="fixture", timeout=1)
+    clock = iter([0, elapsed])
+    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    timeouts = []
+
+    def request(config, *_):
+        timeouts.append(config.timeout)
+        raise ModelOutputError("Malformed", subreason="invalid_envelope")
+
+    monkeypatch.setattr(runtime, "request_completion", request)
+    client = runtime.ChatRuntime(None, "owner", lambda: None)
+    with pytest.raises(ModelOutputError):
+        client._first_action(settings, {}, [], [])
+    assert timeouts == ([1, 0.75] if elapsed < 1 else [1])

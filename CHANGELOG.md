@@ -2,6 +2,12 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.22
+
+- Desktop Recipe replay restores the exact text of related earlier requests and the latest change in chronological order. Explicit task input keeps priority.
+- Analysis keeps up to 32,768 characters of evidence pages, identifies overlapping reads and requests a final decision after two turns without new evidence.
+- Model failures include a safe subreason and recognized finish reason when available. The executor may retry a malformed first reply once within the remaining timeout, before executing tools.
+
 ## TypeScript 0.11.9
 
 - Recipe analysis retains pages within a shared text budget, tracks delivered character ranges and requests a final Analysis after consecutive reads without new evidence.

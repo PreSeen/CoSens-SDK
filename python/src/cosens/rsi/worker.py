@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 
-from .models import LeaseLost, LocalConfig, RSIError
+from .models import LeaseLost, LocalConfig, ModelOutputError, RSIError
 from .store import uid
 
 
@@ -21,6 +21,11 @@ def failure_details(exc, stage):
         "type": type(exc).__name__,
         "stage": stage,
     }
+    if isinstance(exc, ModelOutputError):
+        if exc.subreason:
+            details["subreason"] = exc.subreason
+        if exc.finish_reason:
+            details["finish_reason"] = exc.finish_reason
     if isinstance(exc, MemoryRequestError):
         details["code"] = "memory_conflict" if exc.status == 409 else "memory_request_failed"
         if exc.status is not None:

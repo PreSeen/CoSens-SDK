@@ -153,7 +153,7 @@ def gateway(monkeypatch):
                     name, arguments = "FeedbackExtraction", {"items": feedback}
                 elif "Analysis" in tools:
                     if long_analysis:
-                        assert pages[0]["text_omitted"] is True
+                        assert len(pages[0]["text"]) == 512
                         assert pages[1]["offset"] == pages[0]["next_offset"]
                         assert pages[2]["match_offset"] > 4 * 1024 * 1024
                         assert "TAIL_FINAL_RULE" in pages[2]["text"]

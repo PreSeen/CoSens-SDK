@@ -192,3 +192,37 @@ def test_only_a_staged_cloud_task_input_takes_priority_over_the_transcript(tmp_p
     ordinary = {**staged, "path": str(tmp_path / upload.name)}
     assert replay_host(key, [ordinary], tmp_path) == "friday"
     assert replay_host("other:friday-authoring:renewal", [], tmp_path) is None
+
+
+def test_prior_turns_use_original_order_and_exclude_unselected_turns():
+    context = transcript(user("Unrelated"), REPLY, IDLE, user("原始数据"), REPLY, IDLE,
+                         user(COMMAND, True), REPLY, IDLE, user("Agrega gráficos"), REPLY, IDLE,
+                         user("Also export CSV"), REPLY)
+    assert replay_user_request(context, "friday", [9, 3]) == "原始数据\n\nAgrega gráficos\n\nAlso export CSV"
+    assert replay_user_request(context, "friday", []) == "Also export CSV"
+    for invalid in ([3, 3], [False], [6], [12], [99], ["3"]):
+        assert replay_user_request(context, "friday", invalid) is None
+
+
+def test_update_replays_selected_original_task_and_current_change_through_publication(replay, monkeypatch):
+    change = "Keep the original row ordering."
+
+    def select_prior(settings, headers, messages, definitions):
+        result = model(settings, headers, messages, definitions)
+        if any(d["function"]["name"] == "Analysis" for d in definitions):
+            turns = json.loads(messages[1]["content"])["context"]["replay_turns"]
+            assert [t["index"] for t in turns] == [0, 3, 9]
+            function = result.tool_calls[0].function
+            return tool("Analysis", {**json.loads(function.arguments), "replay_prior_turns": [3]})
+        return result
+
+    monkeypatch.setattr(runtime, "request_completion", select_prior)
+    result, recipe = replay(transcript(user("Other task"), REPLY, IDLE, user(RENEWAL), REPLY, IDLE,
+                                       user(COMMAND, True), REPLY, IDLE, user(change), REPLY))
+    test = result["test_results"][0]
+    for trace in (test["trace_path"], test["evaluator_trace_path"]):
+        instruction = payload(trace)["context"]["test_task"]["instruction"]
+        assert instruction.partition("Original user request:\n")[2] == RENEWAL + "\n\n" + change
+    assert Path(test["artifacts"][0]["path"]).read_text() == EXPECTED
+    assert test["status"] == "passed" and result["result"]["published"]
+    assert recipe["active_version_id"] == result["recipe_version_id"]

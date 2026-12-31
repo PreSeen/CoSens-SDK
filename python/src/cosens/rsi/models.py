@@ -49,6 +49,24 @@ class InputChanged(RSIError):
 
 class ModelOutputError(RSIError):
     code = "invalid_model_output"
+    _reasons = frozenset({
+        "unreadable_json", "invalid_envelope", "output_truncated", "content_filtered",
+        "duplicate_tool_call_id", "empty_response", "invalid_structured_output",
+        "incomplete_response", "refusal", "tool_limit",
+    })
+    _finishes = frozenset({
+        "stop", "length", "content_filter", "tool_calls", "function_call", "error",
+        "insufficient_system_resource",
+    })
+
+    def __init__(self, *args, subreason=None, finish_reason=None):
+        super().__init__(*args)
+        self.subreason = subreason if isinstance(subreason, str) and subreason in self._reasons else None
+        self.finish_reason = self.safe_finish(finish_reason)
+
+    @classmethod
+    def safe_finish(cls, value):
+        return value if isinstance(value, str) and value in cls._finishes else None
 
 
 class Contract(BaseModel):

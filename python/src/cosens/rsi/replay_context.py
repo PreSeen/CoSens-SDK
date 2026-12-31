@@ -56,59 +56,83 @@ def _completed(reply):
     return type(end) in (int, float) and end > 0
 
 
-def replay_user_request(context: str, host: str) -> str | None:
-    """Match TypeScript's desktop replay boundaries, including subagent continuations."""
+def replay_turns(context: str, host: str) -> list[dict]:
+    """Only completed desktop requests within the current uninterrupted chain are eligible."""
     try:
         data = json.loads(context)
     except (ValueError, RecursionError):
-        return None
+        return []
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
             or not isinstance(data.get("feedback"), str)):
-        return None
+        return []
     messages = data.get("messages")
     if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict) or not _completed(messages[-1]):
-        return None
+        return []
 
-    user = last_user = reply = previous = None
+    turns = []
+    current = last_user = reply = None
 
-    def request():
-        if not user or not _completed(reply):
-            return None
+    def seal():
+        nonlocal last_user
+        if current is None:
+            return
+        user = messages[current]
         metadata = user.get("metadata") or {}
-        if metadata.get(f"{host}.client") != "desktop":
-            return None
         try:
             text = validate_task_input_text(user.get("text"))
         except ValueError:
-            return None
+            text = None
+        if not text or not _completed(reply) or metadata.get(f"{host}.client") != "desktop":
+            turns.clear()
+            last_user = None
+            return
         text = re.sub(r"^\s*/rsi\s+(?=\S)", "", text, flags=re.I)
         marked = metadata.get(f"{host}.intent") == "recipe-authoring"
-        return previous if _creation_only(text, marked) else text
+        if (not turns or turns[-1]["index"] != current) and not _creation_only(text, marked):
+            turns.append({"index": current, "text": text})
 
-    for message in messages:
+    for index, message in enumerate(messages):
         if not isinstance(message, dict) or not isinstance(message.get("type"), str):
-            return None
+            return []
         metadata = message.get("metadata")
         if metadata is not None and not isinstance(metadata, dict):
-            return None
+            return []
         kind = message["type"]
         if kind in ("user", "idle"):
-            # Close the turn before resetting its user. An incomplete turn
-            # breaks the chain instead of exposing an older unrelated request.
-            if user:
-                previous = request()
+            seal()
             if kind == "idle" and message.get("outcome") not in (None, "succeeded"):
-                previous = last_user = None
-            user = message if kind == "user" else None
-            if user:
-                last_user = user
+                turns.clear()
+                last_user = None
+            current = index if kind == "user" else None
+            if current is not None:
+                last_user = current
             reply = None
         elif kind == "assistant":
             reply = message
         elif kind == "synthetic":
             source = (metadata or {}).get("source")
-            user = last_user if source in ("subagent", "experimental_image_generate") else None
-            if not user:
-                previous = last_user = None
+            current = last_user if source in ("subagent", "experimental_image_generate") else None
+            if current is None:
+                turns.clear()
+                last_user = None
             reply = None
-    return request()
+    if current is None:
+        return []
+    seal()
+    return turns
+
+
+def valid_prior_turns(turns, prior):
+    eligible = {turn["index"] for turn in turns[:-1]}
+    return (isinstance(prior, list) and all(type(i) is int and i in eligible for i in prior)
+            and len(set(prior)) == len(prior))
+
+
+def replay_user_request(context: str, host: str, prior=None) -> str | None:
+    """Resolve selected indices against the original snapshot, never model-authored text."""
+    turns = replay_turns(context, host)
+    if not turns or (prior is not None and not valid_prior_turns(turns, prior)):
+        return None
+    selected = set(prior or ())
+    selected.add(turns[-1]["index"])
+    return "\n\n".join(turn["text"] for turn in turns if turn["index"] in selected)

@@ -144,7 +144,7 @@ SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合
 
 纯文本 UTF-8 上下文同样可用。需要回放的当前任务指令通过 `evidence.input_text` 单独传入。
 
-桌面端通过 `<host>-authoring:<id>` 提交的当前任务优先使用 `evidence.input_text`。未提供时，回放从首次提交的对话快照中提取已完成的用户请求。单独要求创建 Recipe 时沿用上一轮业务任务，创建消息自带数据时使用本轮输入。原文直接进入执行器和评测器的任务说明，纯文本场景的文件目录可以为空。无法确定业务请求且没有可用输入文件时，评测结果为 `unverifiable`，原因记录在 `test_results[].reason` 中。
+桌面端通过 `<host>-authoring:<id>` 提交的当前任务优先使用 `evidence.input_text`。未提供时，回放从首次提交的对话快照中提取已完成的用户请求。单独要求创建 Recipe 时沿用上一轮业务任务，创建消息自带数据时保留本轮输入。有多轮业务请求时，分析阶段按语义选择同一任务所需的历史轮次，SDK 校验轮次编号，再从原始快照按时间顺序拼接这些请求和本轮要求。原文直接进入执行器和评测器的任务说明，纯文本场景的文件目录可以为空。无法确定业务请求且没有可用输入文件时，评测结果为 `unverifiable`，原因记录在 `test_results[].reason` 中。
 
 `recipe_reference` 在创建时提供。普通本地参考文件的正文用于首轮生成，本地 Execution 的 `evidence` 用 `role="recipe"` 标识对应的快照。普通历史材料使用 `role="reference"`。
 
@@ -176,7 +176,7 @@ run = client.execution_create(
 
 `execution_append_evidence()` 的 `evidence` 使用相同的 `files`、`path` 和 `role` 规则，角色限于 `input`、`artifact`、`reference`、`feedback`。追加时 `context_path` 选填：上下文有变化时传入改写后的完整上下文；未变化时省略。传入的上下文与该 Execution 最近一次保存的上下文逐字节相同时，SDK 不再重复保存。`context_path` 和 `files` 至少提供一项。`task_restart()` 的 `evidence` 遵循同样规则。分析只读取最近一次保存的上下文。
 
-本地完整文本上下文随 `context_path` 创建快照，无固定单文件或批次大小上限。Agent 通过 `read_evidence(locator, offset?, limit?, query?)` 读取，每页最多 8192 字符。按 `next_offset` 继续读取，或用 `query` 从指定位置查找下一处精确匹配。在较长的工具调用历史中，旧页的正文会从发给模型的请求中移除，原始快照和读取轨迹可供追查。普通附件以及云端上传仍适用各自的大小限制。
+本地完整文本上下文随 `context_path` 创建快照，无固定单文件或批次大小上限。Agent 通过 `read_evidence(locator, offset?, limit?, query?)` 读取，每页最多 8192 字符。按 `next_offset` 继续读取，或用 `query` 从指定位置查找下一处精确匹配。分析阶段共享 32,768 字符的页面正文预算，按实际送达模型的文本范围判断进度。连续两轮未读到新内容时，只允许提交分析结果，材料不足时可提出澄清问题。在较长的工具调用历史中，旧页的正文会从发给模型的请求中移除，原始快照和读取轨迹可供追查。普通附件以及云端上传仍适用各自的大小限制。
 
 ### 本地材料预检
 

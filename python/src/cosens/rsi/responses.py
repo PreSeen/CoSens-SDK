@@ -64,17 +64,19 @@ def read_output(response):
                 break
             event = json.loads(data)
             if not isinstance(event, dict):
-                raise ModelOutputError("Invalid Responses event")
+                raise ModelOutputError("Invalid Responses event", subreason="invalid_envelope")
             if event.get("type") == "response.completed":
                 result = event.get("response")
                 break
             if event.get("type") in ("response.failed", "response.incomplete", "error"):
-                raise ModelOutputError("Model response ended before completion")
+                raise ModelOutputError("Model response ended before completion", subreason="incomplete_response")
         else:
-            raise ModelOutputError("Model response stream ended early")
+            raise ModelOutputError("Model response stream ended early", subreason="incomplete_response")
+    if isinstance(result, dict) and result.get("status") in ("incomplete", "failed"):
+        raise ModelOutputError("Model response ended before completion", subreason="incomplete_response")
     if (not isinstance(result, dict) or result.get("status") != "completed"
             or not isinstance(result.get("output"), list)):
-        raise ModelOutputError("Invalid Responses envelope")
+        raise ModelOutputError("Invalid Responses envelope", subreason="invalid_envelope")
     text, calls = [], []
     for item in result["output"]:
         kind = item.get("type") if isinstance(item, dict) else None
@@ -85,13 +87,15 @@ def read_output(response):
                           "function": {"name": item.get("name"), "arguments": item.get("arguments")}})
         elif kind == "message" and item.get("role") == "assistant" and isinstance(item.get("content"), list):
             for part in item["content"]:
+                if isinstance(part, dict) and part.get("type") == "refusal":
+                    raise ModelOutputError("Model refused the request", subreason="refusal")
                 if (not isinstance(part, dict) or part.get("type") != "output_text"
                         or not isinstance(part.get("text"), str)):
-                    raise ModelOutputError("Model refused the request or returned invalid content")
+                    raise ModelOutputError("Model refused the request or returned invalid content", subreason="invalid_envelope")
                 text.append(part["text"])
         else:
-            raise ModelOutputError("Invalid Responses item")
+            raise ModelOutputError("Invalid Responses item", subreason="invalid_envelope")
     content = "".join(text)
     if not content and not calls:
-        raise ModelOutputError("Model response contained no text or tool calls")
+        raise ModelOutputError("Model response contained no text or tool calls", subreason="empty_response")
     return {"role": "assistant", "content": content or None, "tool_calls": calls or None}, result["output"]

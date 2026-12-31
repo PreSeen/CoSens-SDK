@@ -48,6 +48,7 @@ class ToolCall(BaseModel):
 
 
 class Assistant(BaseModel):
+    _finish_reason: str | None = PrivateAttr(default=None)
     _native_output: list[dict] | None = PrivateAttr(default=None)
     role: Literal["assistant"]
     content: str | None = None
@@ -68,6 +69,7 @@ class ToolCallDelta(BaseModel):
 
 
 class Delta(BaseModel):
+    refusal: str | None = None
     content: str | None = None
     reasoning_content: str | None = None
     tool_calls: list[ToolCallDelta] | None = None
@@ -141,14 +143,32 @@ def read_stream(lines):
         data = line[len(b"data:") :].strip()
         if data == b"[DONE]":
             break
-        chunk = Chunk.model_validate_json(data)
+        try:
+            raw = json.loads(data)
+        except (ValueError, RecursionError):
+            raise ModelOutputError("Unreadable model event", subreason="unreadable_json", finish_reason=finish) from None
+        # A truncated delta can fail validation before its finish marker is seen.
+        choices = raw.get("choices") if isinstance(raw, dict) else None
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            marker = choices[0].get("finish_reason")
+            if marker in ("length", "content_filter"):
+                reason = "output_truncated" if marker == "length" else "content_filtered"
+                raise ModelOutputError("Model response ended before completion", subreason=reason, finish_reason=marker)
+            finish = marker or finish
+        try:
+            chunk = Chunk.model_validate(raw)
+        except (ValueError, RecursionError):
+            raise ModelOutputError("Invalid model response envelope", subreason="invalid_envelope",
+                                   finish_reason=finish) from None
         if chunk.error is not None:
             raise ModelUnavailable("Model request could not be completed")
         for choice in chunk.choices:
             if choice.index != 0:
-                raise ModelOutputError("Invalid model response envelope")
-            finish = choice.finish_reason or finish
+                raise ModelOutputError("Invalid model response envelope", subreason="invalid_envelope",
+                                       finish_reason=finish)
             delta = choice.delta
+            if delta.refusal:
+                raise ModelOutputError("Model refused the request", subreason="refusal", finish_reason=finish)
             if delta.content is not None:
                 content.append(delta.content)
             if delta.reasoning_content is not None:
@@ -164,8 +184,6 @@ def read_stream(lines):
     # A connection closed early looks like a clean end of body.
     if finish is None:
         raise ModelUnavailable("Model response stream ended early")
-    if finish in {"length", "content_filter"}:
-        raise ModelOutputError("Model response ended before completion")
     message = {"role": "assistant", "content": "".join(content) if content else None}
     if reasoning:
         message["reasoning_content"] = "".join(reasoning)
@@ -181,7 +199,13 @@ def read_stream(lines):
             }
             for _, call in sorted(calls.items())
         ]
-    return Assistant.model_validate(message)
+    try:
+        reply = Assistant.model_validate(message)
+    except ValueError:
+        raise ModelOutputError("Invalid model response envelope", subreason="invalid_envelope",
+                               finish_reason=finish) from None
+    reply._finish_reason = ModelOutputError.safe_finish(finish)
+    return reply
 
 
 def request_completion(config, headers, messages, tools):
@@ -197,7 +221,7 @@ def request_completion(config, headers, messages, tools):
     }
     body.update(
         model=config.model,
-        tool_choice="required" if len(tools) == 1 and tools[0]["function"]["name"] == "Assessment" else "auto",
+        tool_choice="required" if len(tools) == 1 and tools[0]["function"]["name"] in ("Assessment", "Analysis") else "auto",
         stream=True,  # Long generations outlast proxy idle timeouts.
     )
     request = Request(
@@ -231,9 +255,12 @@ def request_completion(config, headers, messages, tools):
         raise ModelUnavailable("Model request could not be completed") from None
     except (OSError, HTTPException):
         raise ModelUnavailable("Model request could not be completed") from None
+    except json.JSONDecodeError:
+        raise ModelOutputError("Unreadable model response", subreason="unreadable_json") from None
     except (ValueError, RecursionError):
-        raise ModelOutputError("Invalid model response envelope") from None
+        raise ModelOutputError("Invalid model response envelope", subreason="invalid_envelope") from None
     ids = [call.id for call in message.tool_calls or []]
     if len(set(ids)) != len(ids):
-        raise ModelOutputError("Model repeated tool call IDs in one response")
+        raise ModelOutputError("Model repeated tool call IDs in one response", subreason="duplicate_tool_call_id",
+                               finish_reason=message._finish_reason)
     return message

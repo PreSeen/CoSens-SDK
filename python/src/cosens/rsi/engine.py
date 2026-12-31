@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from . import experience
 from .chat_completions import ModelStatusError, ModelTimeout, ModelUnavailable
 from .materials import (
+    EVIDENCE_PAGE_CHARS,
     atomic_json,
     authorized_test_files,
     current_files,
@@ -41,7 +42,7 @@ from .recipe_package import (
     read_recipe_version_resources,
     stage_recipe_package_files,
 )
-from .replay_context import replay_host, replay_user_request
+from .replay_context import replay_host, replay_turns, replay_user_request, valid_prior_turns
 from .store import check_learning_incumbent, feedback_for_active_version, uid
 
 
@@ -179,6 +180,17 @@ class Engine:
             },
         }
 
+    def _replay_source(self, execution, inputs):
+        host = replay_host(execution["policy"]["confirmation_ref"], inputs, self.client.data_dir)
+        if not host:
+            return None, None
+        # Appending context or restarting cannot replace the original user input.
+        source = next((
+            file for material_id in execution["material_ids"]
+            for file in self.client.material_get(material_id)["files"] if file["role"] == "context"
+        ), None)
+        return host, read_snapshot_text(source) if source else None
+
     def analyze(self, state):
         execution = self.begin(state, "analyze")
         if execution.get("analyzed_input_revision") == state["input_revision"]:
@@ -232,12 +244,29 @@ class Engine:
         feedback_locators = {
             ref["locator"] for item in (feedback or []) for ref in item["evidence_refs"]
         }
+        turns = []
+        task = execution["policy"].get("test_task") or {}
+        if task.get("replay_current_case"):
+            host, snapshot = self._replay_source(execution, authorized_test_files(files, task))
+            if snapshot:
+                turns = replay_turns(snapshot, host)
+            if len(turns) > 1:
+                size = max(1, EVIDENCE_PAGE_CHARS // len(turns))
+                context["replay_turns"] = [
+                    {"index": turn["index"], "preview": turn["text"][:size]} for turn in turns
+                ]
         for attempt in range(3):
-            analysis = Analysis.model_validate(
-                self.runtime.analyze(
-                    context, files, self.directory(state) / "analysis.json"
-                )
-            ).model_dump()
+            raw = self.runtime.analyze(context, files, self.directory(state) / "analysis.json")
+            # Keep custom runtimes that implement the original Analysis contract working.
+            prior = None
+            if isinstance(raw, dict) and "replay_prior_turns" in raw:
+                raw = raw.copy()
+                prior = raw.pop("replay_prior_turns")
+                if len(turns) < 2 or not valid_prior_turns(turns, prior):
+                    raise ModelOutputError("Invalid replay turn selection", subreason="invalid_structured_output")
+            analysis = Analysis.model_validate(raw).model_dump()
+            if prior is not None:
+                analysis["replay_prior_turns"] = prior
             ungrounded_feedback = feedback is not None and any(
                 criterion["source"] == "user_feedback"
                 and not any(
@@ -317,7 +346,7 @@ class Engine:
             "analysis": {
                 **{
                     key: value for key, value in state["analysis"].items()
-                    if key != "task_presentation"
+                    if key not in ("task_presentation", "replay_prior_turns")
                 },
                 "rubrics": parse_stored_rubrics(state["analysis"]["rubrics"]),
             },
@@ -478,14 +507,10 @@ class Engine:
         else:
             test_files = self.files(execution, test=True)
             if task.get("replay_current_case"):
-                host = replay_host(execution["policy"]["confirmation_ref"], test_files, self.client.data_dir)
+                host, snapshot = self._replay_source(execution, test_files)
                 if host:
-                    # A retry or appended context must not replace the original submission.
-                    context = next((
-                        file for material_id in execution["material_ids"]
-                        for file in self.client.material_get(material_id)["files"] if file["role"] == "context"
-                    ), None)
-                    request = replay_user_request(read_snapshot_text(context), host) if context else None
+                    prior = (state.get("analysis") or {}).get("replay_prior_turns")
+                    request = replay_user_request(snapshot, host, prior) if snapshot else None
                     if request is not None:
                         task = {**task, "instruction": f"{task['instruction']}\n\nOriginal user request:\n{request}"}
                     elif not test_files:

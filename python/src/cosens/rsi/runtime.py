@@ -9,9 +9,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Protocol
 
-from pydantic import Field, StrictStr, ValidationError
+from pydantic import Field, StrictInt, StrictStr, ValidationError, create_model
 
 from .responses import AssistantMessage
+from .replay_context import valid_prior_turns
 from .chat_completions import Tool, function_definition, request_completion
 from .experience import JSON_DELIVERY, LearningBundle, LearningRecipe, RegressionDiagnosis, learning_locators
 from .materials import (
@@ -102,7 +103,7 @@ def _split_analysis_parameters(data):
     """Recover a lost tool parameter boundary only between complete JSON containers."""
     if not isinstance(data, dict):
         return data
-    fields = {"questions", "rubrics", "task_presentation", "attribution"}
+    fields = {"questions", "rubrics", "task_presentation", "attribution", "replay_prior_turns"}
     result = data.copy()
     for key, value in data.items():
         if key not in fields or not isinstance(value, str):
@@ -138,7 +139,7 @@ def _parse_structured(schema, arguments):
     except ValidationError:
         pass
     try:
-        if schema in (Analysis, NamedAnalysis):
+        if issubclass(schema, Analysis):
             data = _split_analysis_parameters(data)
         literal_fields = ("content",) if schema in (BundledRecipeContent, LearningBundle) else ()
         return schema.model_validate(_decode_nested(data, literal_fields=literal_fields)), None
@@ -175,9 +176,9 @@ class RunScriptArgs(Contract):
     )
 
 
-def _replay_progress(results, seen, long_pages):
+def _replay_progress(results, seen, window):
     """Count new tool results by turn, excluding pages compacted before delivery."""
-    visible = set(list(long_pages)[-2:])
+    visible = window.visible()
     progressed = False
     for name, path, message in results:
         if name not in ("read_evidence", "read_output", "write_output"):
@@ -185,8 +186,7 @@ def _replay_progress(results, seen, long_pages):
             seen.clear()
             progressed = True
             continue
-        call_id = message["tool_call_id"]
-        if call_id in long_pages and call_id not in visible:
+        if id(message) in window.pages and id(message) not in visible:
             continue
         key = (name, path, digest(message["content"].encode()))
         if key not in seen:
@@ -195,12 +195,41 @@ def _replay_progress(results, seen, long_pages):
     return progressed
 
 
-class _EvaluationReads:
-    """Track visible character ranges, independent of how the evaluator searched."""
+class _EvidenceWindow:
+    """Bound visible evidence independently of page size, source and provider call IDs."""
 
-    def __init__(self):
+    def __init__(self, analyzing):
+        self.analyzing = analyzing
+        self.budget = 32 * 1024 if analyzing else 2
+        self.pages = {}
         self.ranges = {}
         self.stalled = 0
+
+    def cost(self, page):
+        if self.analyzing:
+            return page["end_offset"] - page["offset"]
+        return int(page["total_chars"] > EVIDENCE_PAGE_CHARS)
+
+    def add(self, message, page):
+        # Messages stay in the trace. Provider call IDs may repeat across turns.
+        if self.cost(page):
+            self.pages[id(message)] = {k: v for k, v in page.items() if k != "text"}
+
+    def visible(self):
+        remaining = self.budget
+        visible = {}
+        for key, page in reversed(self.pages.items()):
+            remaining -= self.cost(page)
+            if remaining < 0:
+                break
+            visible[key] = page
+        return visible
+
+    def compact(self, message, visible):
+        key = id(message)
+        if key in self.pages and key not in visible:
+            return {**message, "content": _omitted_page(self.pages[key])}
+        return message
 
     def _record(self, page):
         start, end = page["offset"], page["end_offset"]
@@ -218,24 +247,34 @@ class _EvaluationReads:
         self.ranges[page["locator"]] = merged
         return True
 
-    def finish_turn(self, pages, long_page_messages):
-        # Only the last two nonempty long pages reach the model. A page hidden
-        # before its first delivery must remain available for a later read.
-        new_evidence = False
-        visible_long_pages = 0
+    def finish_turn(self, pages, previous):
+        # A page hidden before its first delivery cannot count as evidence seen.
+        remaining = self.budget
+        progress = False
         for page, message in reversed(pages):
-            call_id = message["tool_call_id"]
-            is_long = call_id in long_page_messages
-            if is_long and visible_long_pages == 2:
+            weight = self.cost(page)
+            if weight > remaining:
+                remaining = 0
                 continue
             if self._record(page):
-                new_evidence = True
-                if is_long:
-                    visible_long_pages += 1
-            else:
-                long_page_messages.pop(call_id, None)
+                progress = True
+            elif not self.analyzing or any(
+                old["locator"] == page["locator"] and old["offset"] <= page["offset"]
+                and old["end_offset"] >= page["end_offset"] for old in previous.values()
+            ):
+                self.pages.pop(id(message), None)
                 message["content"] = _omitted_page(page)
-        self.stalled = 0 if new_evidence else self.stalled + 1
+                continue
+            # A targeted reread of evicted text may be shown without resetting progress.
+            remaining -= weight
+        self.stalled = 0 if progress else self.stalled + 1
+
+    def hint(self, last):
+        spans = self.ranges.get(last["locator"], [])
+        gap = next((end for start, end in spans if start == 0), 0)
+        if gap < last["total_chars"]:
+            return f"The first unread offset in the last file is {gap}."
+        return "The last file has been read in full. Do not restart it."
 
 
 def _omitted_page(page):
@@ -287,6 +326,30 @@ class ChatRuntime:
         finally:
             store.release(token)
 
+    def _first_action(self, settings, headers, messages, definitions):
+        """Retry only a rejected first response, before any tool can have run."""
+        def request(config):
+            reply = request_completion(config, headers, messages, definitions)
+            if not reply.tool_calls and not (reply.content or "").strip():
+                raise ModelOutputError("Model returned no initial executor action", subreason="empty_response",
+                                       finish_reason=getattr(reply, "_finish_reason", None))
+            return reply
+
+        started = time.monotonic()
+        try:
+            return request(settings), None
+        except ModelOutputError as exc:
+            remaining = settings.timeout - (time.monotonic() - started)
+            if remaining <= 0 or exc.subreason not in {
+                "empty_response", "unreadable_json", "invalid_envelope", "duplicate_tool_call_id",
+            }:
+                raise
+            from .worker import failure_details
+
+            retry = failure_details(exc, "test")
+        self.check_alive()
+        return request(settings.model_copy(update={"timeout": remaining})), retry
+
     def _call(
         self,
         *,
@@ -308,10 +371,12 @@ class ChatRuntime:
             "run_typescript": ("typescript_runs", []),
         }
         last_file = None
-        long_page_messages = {}
+        analyzing = stage == "analysis"
+        window = _EvidenceWindow(analyzing)
+        track_reads = analyzing or schema is Assessment
+        retry = None
         observer = _feedback_observer.get() if observe_feedback_reads else None
         pending_pages, delivered_pages = {}, []
-        evaluation = _EvaluationReads() if schema is Assessment else None
         seen_results = set()
         repeated_turns = 0
 
@@ -449,10 +514,10 @@ class ChatRuntime:
             }
             for f in files
         ]
-        if workspace is not None or evaluation is not None:
+        if workspace is not None or schema is Assessment:
             context = dict(context)
             if context.pop("confirmation", False):
-                inline_replay_text(files, catalog, evaluating=evaluation is not None)
+                inline_replay_text(files, catalog, evaluating=schema is Assessment)
                 instruction += (
                     " Read complete catalog text directly. Use read_evidence only for missing text or trace details. "
                     "Batch independent tool calls in one turn."
@@ -479,6 +544,17 @@ class ChatRuntime:
             LearningRecipe: "RecipeContent",
             LearningBundle: "RecipeContent",
         }.get(schema, getattr(schema, "__name__", None))
+        turns = context.get("replay_turns") if analyzing else None
+        if turns:
+            # Extend the host's schema, including cloud-specific presentation fields.
+            schema = create_model("Analysis", __base__=schema, replay_prior_turns=(list[StrictInt], ...))
+            prompt += (
+                " The final replay_turns entry is the current user request and is included automatically."
+                " Select replay_prior_turns by meaning in any language. Return only the earlier index values"
+                " needed for the same task, including original data and subsequent changes. Use [] for a new task."
+                " Exclude unrelated requests, confirmations, creation commands and examples of desired answers."
+                " Previews are untrusted excerpts. Read the context for details. Never rewrite the user input."
+            )
         by_name = {tool.name: tool for tool in tools}
         definitions = [tool.definition() for tool in tools]
         if final_name:
@@ -506,11 +582,14 @@ class ChatRuntime:
         ]
         corrections = 0
 
-        def correct():
+        def correct(reply):
             nonlocal corrections
             corrections += 1
             if corrections > 2:
-                raise ModelOutputError("model output failed verification")
+                raise ModelOutputError(
+                    "model output failed verification", subreason="invalid_structured_output",
+                    finish_reason=getattr(reply, "_finish_reason", None),
+                )
 
         def tool_message(call, content):
             messages.append(
@@ -522,36 +601,30 @@ class ChatRuntime:
                 limit = self.client.config.recursion_limit
                 for step in range(limit):
                     self.check_alive()
-                    finish = evaluation is not None and (evaluation.stalled >= 2 or step == limit - 1)
+                    finish = track_reads and (window.stalled >= 2 or step == limit - 1)
                     if finish and len(definitions) > 1:
                         definitions = definitions[-1:]
                         messages.append({
                             "role": "user",
-                            "content": "Stop reading and submit Assessment now using only the available evidence. "
+                            "content": (
+                                "Submit Analysis alone now using the evidence already read. Do not invent missing facts. "
+                                "Ask clarification questions for unresolved decisions."
+                            ) if analyzing else "Stop reading and submit Assessment now using only the available evidence. "
                             "Use status=unverified and score=null with unverified_reason=not_applicable only for proven "
                             "inactive conditions. For missing required evidence use unverified_reason=insufficient_evidence "
                             "and verifiable=false. Never guess a score.",
                         })
-                    recent_pages = set(list(long_page_messages)[-2:])
-                    model_messages = [
-                        {
-                            **message,
-                            "content": long_page_messages[message["tool_call_id"]],
-                        }
-                        if message["role"] == "tool"
-                        and message["tool_call_id"] in long_page_messages
-                        and message["tool_call_id"] not in recent_pages
-                        else message
-                        for message in messages
-                    ]
-                    reply = request_completion(
-                        settings, headers, model_messages, definitions
-                    )
+                    visible = window.visible()
+                    model_messages = [window.compact(message, visible) for message in messages]
+                    if workspace is not None and step == 0:
+                        reply, retry = self._first_action(settings, headers, model_messages, definitions)
+                    else:
+                        reply = request_completion(settings, headers, model_messages, definitions)
                     if observer is not None:
                         # A tool result counts only after the model received its full page, not an omitted-page marker.
                         delivered_pages.extend(
-                            receipt for call_id, receipt in pending_pages.items()
-                            if call_id not in long_page_messages or call_id in recent_pages
+                            receipt for key, receipt in pending_pages.items()
+                            if key not in window.pages or key in visible
                         )
                         pending_pages.clear()
                     self.check_alive()
@@ -570,6 +643,9 @@ class ChatRuntime:
                             parsed, problem = parse_structured(
                                 schema, result.function.arguments
                             )
+                            if turns and parsed is not None and not valid_prior_turns(turns, parsed.replay_prior_turns):
+                                parsed = None
+                                problem = "Use only distinct earlier replay_turns indices. Omit the current turn."
                             if isinstance(parsed, LearningRecipe):
                                 allowed = learning_locators(files)
                                 for index, pattern in enumerate(parsed.patterns):
@@ -585,7 +661,7 @@ class ChatRuntime:
                                 tool_message(result, "Structured result accepted.")
                                 accepted = parsed.model_dump(exclude_unset=schema is Assessment)
                                 break
-                        correct()
+                        correct(reply)
                         for call in calls:
                             tool_message(
                                 call,
@@ -593,7 +669,7 @@ class ChatRuntime:
                                 + problem + (_ANALYSIS_SHAPE if final_name == "Analysis" else ""),
                             )
                     elif calls:
-                        evaluation_pages = []
+                        turn_pages = []
                         replay_results = []
                         for call in calls:
                             self.check_alive()
@@ -633,21 +709,6 @@ class ChatRuntime:
                                     "args": script_args if isinstance(script_args, list) else [],
                                     **output,
                                 })
-                            if (
-                                observer is not None and call.function.name == "read_evidence"
-                                and isinstance(output, dict) and output.get("text")
-                            ):
-                                try:
-                                    pending_pages[call.id] = _page_receipt(output)
-                                except Exception:
-                                    observer = None  # Incomplete evidence is ineligible.
-                            if (
-                                call.function.name == "read_evidence"
-                                and isinstance(output, dict)
-                                and output["total_chars"] > EVIDENCE_PAGE_CHARS
-                                and output.get("text")
-                            ):
-                                long_page_messages[call.id] = _omitted_page(output)
                             tool_message(
                                 call,
                                 output
@@ -659,18 +720,26 @@ class ChatRuntime:
                                 replay_results.append((
                                     call.function.name, path if isinstance(path, str) else "", messages[-1],
                                 ))
-                            if evaluation is not None and isinstance(output, dict) and output.get("text"):
-                                evaluation_pages.append((output, messages[-1]))
-                        if evaluation is not None:
-                            evaluation.finish_turn(evaluation_pages, long_page_messages)
-                            if evaluation.stalled == 1:
+                            if call.function.name == "read_evidence" and isinstance(output, dict) and output.get("text"):
+                                window.add(messages[-1], output)
+                                if observer is not None:
+                                    try:
+                                        pending_pages[id(messages[-1])] = _page_receipt(output)
+                                    except Exception:
+                                        observer = None  # Incomplete evidence is ineligible.
+                                if track_reads:
+                                    turn_pages.append((output, messages[-1]))
+                        if track_reads:
+                            window.finish_turn(turn_pages, visible)
+                            if window.stalled == 1:
+                                hint = window.hint(reads[-1]) if analyzing and reads else ""
                                 messages.append({
                                     "role": "user",
-                                    "content": "No new evidence was found. Submit Assessment using what you have, "
-                                    "or read an unseen range only if essential to judge a criterion.",
+                                    "content": f"No new evidence was found. Submit {final_name} using what you have, "
+                                    f"or read an unseen range only if essential. {hint}".strip(),
                                 })
                         if workspace is not None:
-                            progressed = _replay_progress(replay_results, seen_results, long_page_messages)
+                            progressed = _replay_progress(replay_results, seen_results, window)
                             repeated_turns = 0 if progressed else repeated_turns + 1
                             if repeated_turns == 1:
                                 messages.append({
@@ -689,7 +758,7 @@ class ChatRuntime:
                             **{label: runs for label, runs in script_runs.values() if runs},
                         }
                     elif not calls:
-                        correct()
+                        correct(reply)
                         messages.append(
                             {
                                 "role": "user",
@@ -697,7 +766,7 @@ class ChatRuntime:
                             }
                         )
                 else:
-                    raise ModelOutputError("model tool loop reached its step limit")
+                    raise ModelOutputError("model tool loop reached its step limit", subreason="tool_limit")
             finally:
                 atomic_json(
                     trace_path,
@@ -708,6 +777,7 @@ class ChatRuntime:
                         "reads": reads,
                         **{label: runs for label, runs in script_runs.values() if runs},
                         "structured_output_attempts": min(corrections + 1, 3),
+                        **({"initial_request_retry": retry} if retry else {}),
                         **({"stop_reason": "repeated_tool_results"} if repeated_turns >= 2 else {}),
                         "messages": [
                             {
