@@ -1,4 +1,4 @@
-"""Tool loop for direct Chat Completions with separate test and scoring contexts."""
+"""Tool loop for direct model calls with separate test and scoring contexts."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Annotated, Protocol
 
 from pydantic import Field, StrictStr, ValidationError
 
+from .responses import AssistantMessage
 from .chat_completions import Tool, function_definition, request_completion
 from .experience import JSON_DELIVERY, LearningBundle, LearningRecipe, RegressionDiagnosis, learning_locators
 from .materials import (
@@ -553,7 +554,11 @@ class ChatRuntime:
                         )
                         pending_pages.clear()
                     self.check_alive()
-                    messages.append(reply.model_dump(mode="json", exclude_unset=True))
+                    assistant = reply.model_dump(mode="json", exclude_unset=True)
+                    if getattr(reply, "_native_output", None) is not None:
+                        assistant = AssistantMessage(assistant)
+                        assistant.native_output = reply._native_output
+                    messages.append(assistant)
                     calls = reply.tool_calls or []
                     result = next(
                         (c for c in calls if c.function.name == final_name), None

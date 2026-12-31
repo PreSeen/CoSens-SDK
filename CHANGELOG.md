@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.18
+
+- Local RSI uses Responses for GPT-6.2 Sol and Astra, GPT-6.3, GPT-6.3 Sol and Astra. Explicit endpoint paths take precedence. Tool calls preserve native continuation items in memory without saving them in traces.
+
 ## TypeScript 0.11.5
 
 - Local RSI now routes GPT-6.3, GPT-6.3 Sol and GPT-6.3 Astra tool calls directly to Responses, including provider prefixes and dated variants.
