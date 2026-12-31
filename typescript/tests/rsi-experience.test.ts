@@ -281,6 +281,61 @@ test('A perfect incumbent keeps the tie without claiming unmeasured rule effects
   assert.equal(worker.recipe_get(base.id).latest_version_id, result.recipe_version_id);
 });
 
+test('required risk branches only gate publication when their condition applies', async (t) => {
+  const { client, request, worker, runtime } = fixture(t);
+  const colors = ['red', 'yellow', 'green'];
+  runtime.analyze = async () => ({ recipe_name: content.name, sufficient_information: true,
+    rubrics: { criteria: colors.map((id) => ({
+      id, description: `If risk is ${id}, apply the ${id} response`, source: 'agent_inference', required: true,
+    })) } });
+  runtime.assess = async () => ({ verifiable: true, reason: 'Only red risk was present', scores: [
+    { criterion_id: 'red', score: 0.979, evidence: 'Red response in result.txt' },
+    ...colors.slice(1).map((criterion_id) => ({
+      criterion_id, status: 'unverified', score: null,
+      unverified_reason: 'not_applicable', evidence: 'The only input was red',
+    })),
+  ] });
+  const execution = await client.execution_create({ evidence: request.evidence, idempotency_key: 'risk' });
+  await worker.run_pending({ runtime });
+  const result = await client.execution_get(execution.id);
+  assert.equal(result.status, 'completed', JSON.stringify(result.error));
+  const [test] = result.test_results;
+  assert.equal(test.score, 0.979);
+  assert.equal(test.status, 'passed', test.reason);
+  assert.equal(result.result?.published, true);
+  assert.equal(worker.recipe_get(result.recipe_id!).active_version_id, result.recipe_version_id);
+});
+
+for (const mode of ['missing', 'inactive', 'below'] as const) {
+  test(`required criteria cannot pass with ${mode} evidence or scores`, async (t) => {
+    const { runtime, run, runs } = fixture(t);
+    runtime.analyze = async () => ({ recipe_name: content.name, sufficient_information: true,
+      rubrics: { criteria: [
+        { id: 'red', description: 'If red, escalate', source: 'agent_inference' },
+        { id: 'yellow', description: 'If yellow, warn', source: 'agent_inference' },
+      ] } });
+    const inactive = (criterion_id: string) => ({
+      criterion_id, status: 'unverified', score: null, unverified_reason: 'not_applicable',
+      evidence: 'Only green inputs',
+    });
+    runtime.assess = async () => ({ verifiable: true, reason: 'Model assessment', scores: [
+      mode === 'inactive' ? inactive('red') : { criterion_id: 'red', score: 1, evidence: 'result.txt' },
+      mode === 'inactive' ? inactive('yellow') : mode === 'missing'
+        ? { criterion_id: 'yellow', status: 'unverified', score: null,
+            unverified_reason: 'insufficient_evidence', evidence: 'No trace for yellow' }
+        : { criterion_id: 'yellow', score: 0.7, evidence: 'Incomplete warning' },
+    ] });
+    const result = await run();
+    const [test] = result.test_results;
+    assert.equal(test.status, mode === 'below' ? 'failed' : 'unverifiable');
+    assert.equal(test.score, mode === 'inactive' ? null : mode === 'below' ? 0.85 : 1);
+    assert.match(test.reason!, /yellow/);
+    if (mode === 'inactive') assert.match(test.reason!, /red/);
+    assert.equal(result.result?.published, false);
+    if (mode !== 'below') assert.equal(runs.length, 1);
+  });
+}
+
 test('Experience Learning requires all mandatory scores before comparison or publication', async (t) => {
   const { runtime, run, calls, runs } = fixture(t);
   runtime.analyze = async () => ({ recipe_name: content.name, sufficient_information: true,
@@ -294,6 +349,7 @@ test('Experience Learning requires all mandatory scores before comparison or pub
   ] });
   const result = await run();
   assert.equal(result.result?.test_status, 'unverifiable');
+  assert.match(result.test_results[0].reason!, /Missing evidence.*order/);
   assert.equal(result.result?.learning_decision, 'keep');
   assert.equal(result.result?.published, false);
   assert.equal(runs.length, 1);

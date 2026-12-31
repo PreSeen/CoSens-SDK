@@ -394,9 +394,12 @@ class CriterionScore(Contract):
     status: Literal["verified", "unverified"] = "verified"
     score: float | None = Field(ge=0, le=1)
     evidence: str = Field(min_length=1)
+    unverified_reason: Literal["not_applicable", "insufficient_evidence"] | None = None
 
     @model_validator(mode="after")
     def score_matches_status(self):
+        if self.unverified_reason is not None and (self.status != "unverified" or not self.evidence.strip()):
+            raise ValueError("unverified_reason requires an unverified criterion with evidence")
         if (self.status == "unverified") != (self.score is None):
             raise ValueError(
                 "unverified criteria require null scores; verified criteria require numeric scores"

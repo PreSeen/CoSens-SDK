@@ -1,4 +1,4 @@
-"""Tool loop for direct Chat Completions with separate test and scoring contexts."""
+"""Tool loop for direct model calls with separate test and scoring contexts."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Annotated, Protocol
 
 from pydantic import Field, StrictStr, ValidationError
 
+from .responses import AssistantMessage
 from .chat_completions import Tool, function_definition, request_completion
 from .experience import JSON_DELIVERY, LearningBundle, LearningRecipe, RegressionDiagnosis, learning_locators
 from .materials import (
@@ -527,8 +528,9 @@ class ChatRuntime:
                         messages.append({
                             "role": "user",
                             "content": "Stop reading and submit Assessment now using only the available evidence. "
-                            "For any applicable criterion with insufficient evidence, use status=unverified, "
-                            "score=null and verifiable=false. Never guess a score.",
+                            "Use status=unverified and score=null with unverified_reason=not_applicable only for proven "
+                            "inactive conditions. For missing required evidence use unverified_reason=insufficient_evidence "
+                            "and verifiable=false. Never guess a score.",
                         })
                     recent_pages = set(list(long_page_messages)[-2:])
                     model_messages = [
@@ -553,7 +555,11 @@ class ChatRuntime:
                         )
                         pending_pages.clear()
                     self.check_alive()
-                    messages.append(reply.model_dump(mode="json", exclude_unset=True))
+                    assistant = reply.model_dump(mode="json", exclude_unset=True)
+                    if getattr(reply, "_native_output", None) is not None:
+                        assistant = AssistantMessage(assistant)
+                        assistant.native_output = reply._native_output
+                    messages.append(assistant)
                     calls = reply.tool_calls or []
                     result = next(
                         (c for c in calls if c.function.name == final_name), None
@@ -577,7 +583,7 @@ class ChatRuntime:
                                         break
                             if parsed is not None:
                                 tool_message(result, "Structured result accepted.")
-                                accepted = parsed.model_dump()
+                                accepted = parsed.model_dump(exclude_unset=schema is Assessment)
                                 break
                         correct()
                         for call in calls:
@@ -765,7 +771,7 @@ class ChatRuntime:
             "For missing_task, explain that there is not enough information to repeat the task. For no_output, explain that "
             "the replay left no files to check. For interrupted, say that the check could not be finished. Do not invent a cause. "
             "Derive scoring criteria by combining task requirements and observed execution with the separately extracted user_feedback rules. Use extracted feedback for user_feedback criteria and carry over their source citations. Merge overlapping requirements into a single criterion. "
-            "Each criterion must be verifiable on future executions. State the applicable condition for each conditional criterion and keep distinct scenarios separate so each can be verified independently. "
+            "Each criterion must be verifiable on future executions. State the applicable condition for each conditional criterion and keep distinct scenarios separate so each can be verified independently. required defaults to true and means mandatory when applicable. Keep mandatory conditional branches required, including mutually exclusive alternatives. Use required=false only for genuinely optional behavior. "
             "Express required calculations, deliverables and checks as outcome criteria. Require a specific language, tool or method only when supported task requirements explicitly specify it. "
             "Cite the sources for each criterion in its evidence field. Express the underlying requirement without including details specific to a past execution or requiring its replay. "
             "If fixed Rubrics are supplied, preserve their standard. "
@@ -905,7 +911,7 @@ class ChatRuntime:
         host_instruction = (
             " This host does not allow code execution, so the executor could not run any. "
             "For a criterion whose condition applies to this run and that can only be satisfied by executing code, "
-            "use status=unverified and score=null and set verifiable=false; do not score the missing execution as "
+            "use status=unverified, score=null, unverified_reason=insufficient_evidence and set verifiable=false; do not score the missing execution as "
             "a failure. The rules for scenarios this run did not exercise still apply."
             if context.get("no_code_execution")
             else ""
@@ -917,13 +923,13 @@ class ChatRuntime:
             trace_path=trace_path,
             schema=Assessment,
             instruction="Read the actual inputs, outputs and execution trace. Report each fixed criterion exactly once. "
-            "If this run did not exercise a criterion's condition, use status=unverified and score=null with evidence showing the condition was not exercised. "
+            "Only when evidence establishes that a stated condition is false, report status=unverified, score=null and unverified_reason=not_applicable. Cite the input or trace proving this, even for a required branch. For mutually exclusive branches, evaluate the active branch and exclude only the inactive ones. An unknown condition or missing output never proves non-applicability. "
             "Never score a scenario absent from this run as zero, grant it credit, or infer its outcome from the Recipe. "
             "For an exercised criterion with sufficient evidence, use status=verified and a numeric score from 0 to 1. "
             "If the condition was exercised and the required behavior is observably missing or wrong, score that as a verified failure. "
             "For criteria requiring actual execution of a script, method or check, require observed evidence of its successful execution and result in the executor trace. A source file, tool invocation alone, or an artifact claiming a check passed cannot establish this. "
             "Accept an alternative execution method only when it satisfies the criterion. A failed or unavailable optional tool call alone does not invalidate a result supported by other observed evidence. "
-            "If an applicable criterion cannot be judged from the available evidence, mark it unverified and set verifiable=false. "
+            "If applicability is unknown or an applicable criterion lacks evidence, use status=unverified, score=null and unverified_reason=insufficient_evidence. Set verifiable=false for missing required evidence. Omit unverified_reason for verified scores. "
             "A scenario simply not exercised does not make the entire test unverifiable. Skipping an applicable required operation does not make its condition unexercised: score an observed failure or omission as a verified failure, and set verifiable=false when execution evidence is unavailable. "
             "Base judgments on actual evidence and do not seek learning files. "
             "Write reason in context.task_language when present. Otherwise use the language of the original request "

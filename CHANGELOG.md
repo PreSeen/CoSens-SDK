@@ -2,9 +2,29 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
-## Python 0.11.18 and TypeScript 0.11.5
+## Python 0.11.21 and TypeScript 0.11.8
 
 - New `recipe_set_archived(recipe_id, archived=...)` (TypeScript `recipe_set_archived(id, { archived })`) archives a whole Recipe or restores it. An archived Recipe leaves `recipe_list` and can no longer be used as a base for learning or tests; its versions and executions are kept. Cloud mode calls `PUT /recipes/{recipe_id}/archived`.
+
+## TypeScript 0.11.7 and Python 0.11.20
+
+- Recipe tests now distinguish inactive conditional criteria from missing evidence. Required branches with evidence of non-applicability no longer block promotion. Missing required scores without an explicit exemption still block it. Test reasons identify criteria that prevented verification or overruled a passing average.
+
+## Python 0.11.19
+
+- Desktop Recipe replay now follows the same task selection as TypeScript. Standalone creation commands reuse the preceding completed user request. Explicit `input_text` takes priority. Missing replay input produces an actionable reason and prevents publication.
+
+## TypeScript 0.11.6
+
+- Local RSI replay of desktop authoring sessions now uses the last completed business request when the final turn only asks to create a Recipe. Explicit `evidence.input_text` still wins. A replay without an identifiable task or usable input files reports why it cannot be verified.
+
+## Python 0.11.18
+
+- Local RSI uses Responses for GPT-6.2 Sol and Astra, GPT-6.3, GPT-6.3 Sol and Astra. Explicit endpoint paths take precedence. Tool calls preserve native continuation items in memory without saving them in traces.
+
+## TypeScript 0.11.5
+
+- Local RSI now routes GPT-6.3, GPT-6.3 Sol and GPT-6.3 Astra tool calls directly to Responses, including provider prefixes and dated variants.
 
 ## Python 0.11.17 and TypeScript 0.11.4
 

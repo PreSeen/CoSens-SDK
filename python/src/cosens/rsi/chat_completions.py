@@ -10,9 +10,10 @@ from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr
 
 from .._user_agent import USER_AGENT
+from . import responses
 from .models import ModelOutputError, RSIError
 
 
@@ -47,6 +48,7 @@ class ToolCall(BaseModel):
 
 
 class Assistant(BaseModel):
+    _native_output: list[dict] | None = PrivateAttr(default=None)
     role: Literal["assistant"]
     content: str | None = None
     tool_calls: list[ToolCall] | None = None
@@ -183,40 +185,41 @@ def read_stream(lines):
 
 
 def request_completion(config, headers, messages, tools):
-    base = config.base_url or "https://api.openai.com/v1"
+    base = (config.base_url or "https://api.openai.com/v1").rstrip("/")
+    use_responses = base.endswith("/responses") or (
+        not base.endswith("/chat/completions") and responses.uses_responses(config.model)
+    )
+    suffix = "/responses" if use_responses else "/chat/completions"
+    body = responses.request_body(messages, tools, config.max_tokens) if use_responses else {
+        "messages": messages,
+        "tools": tools,
+        **({"max_tokens": config.max_tokens} if config.max_tokens is not None else {}),
+    }
+    body.update(
+        model=config.model,
+        tool_choice="required" if len(tools) == 1 and tools[0]["function"]["name"] == "Assessment" else "auto",
+        stream=True,  # Long generations outlast proxy idle timeouts.
+    )
     request = Request(
-        base.rstrip("/") + "/chat/completions",
+        base if base.endswith(suffix) else base + suffix,
         headers={
             "content-type": "application/json",
             "user-agent": USER_AGENT,
             **{name.lower(): value for name, value in headers.items()},
         },
         method="POST",
-        data=json.dumps(
-            {
-                "model": config.model,
-                **(
-                    {"max_tokens": config.max_tokens}
-                    if config.max_tokens is not None
-                    else {}
-                ),
-                "messages": messages,
-                "tools": tools,
-                "tool_choice": (
-                    "required" if len(tools) == 1 and tools[0]["function"]["name"] == "Assessment"
-                    else "auto"
-                ),
-                # Long generations outlast proxy idle timeouts unless bytes keep coming.
-                "stream": True,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8"),
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
     )
     try:
         with build_opener(NoRedirect()).open(
             request, timeout=config.timeout
         ) as response:
-            message = read_stream(response)
+            if use_responses:
+                raw, output = responses.read_output(response)
+                message = Assistant.model_validate(raw)
+                message._native_output = output
+            else:
+                message = read_stream(response)
     except HTTPError as error:
         error.close()
         raise ModelStatusError(error.code) from None
@@ -228,7 +231,7 @@ def request_completion(config, headers, messages, tools):
         raise ModelUnavailable("Model request could not be completed") from None
     except (OSError, HTTPException):
         raise ModelUnavailable("Model request could not be completed") from None
-    except ValidationError:
+    except (ValueError, RecursionError):
         raise ModelOutputError("Invalid model response envelope") from None
     ids = [call.id for call in message.tool_calls or []]
     if len(set(ids)) != len(ids):

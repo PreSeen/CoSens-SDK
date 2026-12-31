@@ -46,7 +46,7 @@ TS 用 `new RSIClient({ data_dir, model_id, api_key, base_url, region, config })
 | `config.max_tokens` | 选填。 | 正整数，限制单次模型调用的输出。省略时由模型服务决定。 |
 | `config.timeout` | 选填。 | 秒数，默认 120，有效范围为大于 0 且不超过 3600。 |
 
-Python SDK 向 `<base_url>/chat/completions` 发送流式（`stream: true`）模型请求，端点需返回 `text/event-stream`。TypeScript 在使用 GPT-6.2 Sol 或 Astra 时向 `<base_url>/responses` 发送请求，也可通过以 `/responses` 结尾的 `base_url` 为自定义模型选择该协议。其余 TypeScript 配置使用 Chat Completions。模型返回 HTTP 错误时，TypeScript 的 `execution_get()` 可能在 `error.upstream_error` 返回上游错误代码、类型、参数和请求 ID。
+本地 RSI 在 Python 和 TypeScript 中对 `gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.3`、`gpt-6.3-sol`、`gpt-6.3-astra` 及带提供商前缀或日期后缀的变体使用 `<base_url>/responses`，其他模型默认使用 `<base_url>/chat/completions`。Python 也可以用完整的 `/responses` 或 `/chat/completions` 地址指定协议，失败时不切换接口。Python 发送流式请求，Responses 支持 SSE 完成事件和完整 JSON 响应。模型返回 HTTP 错误时，TypeScript 的 `execution_get()` 可能在 `error.upstream_error` 返回上游错误代码、类型、参数和请求 ID。
 
 两版 SDK 使用 `Authorization: Bearer <api_key>`、`Content-Type: application/json` 和 SDK 的 `User-Agent`。模型 Key 只在 Client 和 Worker 进程使用，SQLite 只保存匹配标识。
 
@@ -143,6 +143,8 @@ SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合
 ```
 
 纯文本 UTF-8 上下文同样可用。需要回放的当前任务指令通过 `evidence.input_text` 单独传入。
+
+桌面端通过 `<host>-authoring:<id>` 提交的当前任务优先使用 `evidence.input_text`。未提供时，回放从首次提交的对话快照中提取已完成的用户请求。单独要求创建 Recipe 时沿用上一轮业务任务，创建消息自带数据时使用本轮输入。原文直接进入执行器和评测器的任务说明，纯文本场景的文件目录可以为空。无法确定业务请求且没有可用输入文件时，评测结果为 `unverifiable`，原因记录在 `test_results[].reason` 中。
 
 `recipe_reference` 在创建时提供。普通本地参考文件的正文用于首轮生成，本地 Execution 的 `evidence` 用 `role="recipe"` 标识对应的快照。普通历史材料使用 `role="reference"`。
 

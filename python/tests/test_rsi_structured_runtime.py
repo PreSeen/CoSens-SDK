@@ -139,6 +139,8 @@ def test_evaluator_stops_equivalent_searches_and_preserves_unverifiable(chat):
     ])
     assert result == UNVERIFIABLE
     fields, prompt = schema_and_prompt(requests[0])
+    assert "not_applicable" in prompt and "insufficient_evidence" in prompt
+    assert "unverified_reason" in fields["scores"]["items"]["properties"]
     assert "criterion_id" in prompt and "criterion_id" in fields["scores"]["items"]["required"]
     assert requests[2]["tool_choice"] == "auto"
     assert "Assessment" in requests[2]["messages"][-1]["content"]
