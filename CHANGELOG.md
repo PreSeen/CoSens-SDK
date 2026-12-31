@@ -2,6 +2,11 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.19 and TypeScript 0.11.6
+
+- Local RSI selects Responses for GPT-6.2 and later numeric model IDs unless a full endpoint or explicit protocol is provided. No retry crosses protocols. Chat-only proxies can set `config.api_mode` to `chat_completions`.
+- TypeScript restores the original user request during Friday model-change retries. If a sealed host transcript has no eligible request and no replay inputs, the test gives an explicit reason for an unverifiable result.
+
 ## Python 0.11.18 and TypeScript 0.11.5
 
 - Both local SDKs accept `config.api_mode` set to `responses` or `chat_completions`. A full endpoint fixes the protocol. Base URLs default to Chat Completions, without probing or switching on errors.

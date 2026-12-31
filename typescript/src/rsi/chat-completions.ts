@@ -71,7 +71,7 @@ export async function requestCompletion(
   tools: FunctionDefinition[],
   requireTool = false,
 ): Promise<Assistant> {
-  const { base, protocol } = modelRoute(config.base_url, config.api_mode);
+  const { base, protocol } = modelRoute(config.base_url, config.api_mode, config.model);
   const responses = protocol === 'responses';
   const request = responses ? responsesRequest(base, config, messages, tools, requireTool) : {
     url: base.endsWith('/chat/completions') ? base : `${base}/chat/completions`,

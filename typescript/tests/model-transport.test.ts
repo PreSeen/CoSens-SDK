@@ -35,7 +35,7 @@ function fixture(t: TestContext) {
   const previous = process.env[binding.name];
   process.env[binding.name] = binding.value;
   const client = new RSIClient({
-    data_dir, base_url, model_id, api_key, config: { auto_start: false, max_tokens: 4096, api_mode: 'responses' },
+    data_dir, base_url, model_id, api_key, config: { auto_start: false, max_tokens: 4096 },
   });
   const worker = new QueueClient({ data_dir, auto_start: false });
   const context_path = join(data_dir, 'context.txt');
@@ -54,7 +54,7 @@ function toolCall(name: string, args: object, call_id: string) {
   return { type: 'function_call', name, arguments: JSON.stringify(args), id: `fc_${call_id}`, call_id };
 }
 
-test('explicit Responses handles Recipe analysis and generation without a Chat probe', async (t) => {
+test('GPT-6.2 defaults to Responses for Recipe analysis and generation without a Chat probe', async (t) => {
   const { client, worker, context_path } = fixture(t);
   const requests: Array<{ url: string; body: ResponsesRequest }> = [];
   const reasoning = { type: 'reasoning', id: 'rs_analysis', summary: [], encrypted_content: 'fixture-encrypted' };

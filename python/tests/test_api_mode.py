@@ -30,6 +30,20 @@ def test_route(url, mode, expected):
     assert model_route(url, mode) == (url.rstrip("/"), expected)
 
 
+@pytest.mark.parametrize("name,expected", [
+    ("gpt-6.2", "responses"), ("gpt-6.2-sol", "responses"), ("gpt-6.3-astra", "responses"),
+    ("org/openai:GPT-6.2-Astra-2026-12-31", "responses"), ("gpt-6.10-next", "responses"),
+    ("gpt-7", "responses"), ("gpt-10.0-test", "responses"),
+    ("other-gpt-6.3", "chat_completions"), ("gpt-6.1-sol", "chat_completions"),
+    ("gpt-5.20-test", "chat_completions"), ("deepseek-flash", "chat_completions"),
+])
+def test_default_protocol_and_override(name, expected):
+    assert model_route(OPENAI, None, name)[1] == expected
+    assert model_route(CUSTOM, None, name)[1] == expected
+    assert model_route(CUSTOM, "chat_completions", name)[1] == "chat_completions"
+    assert model_route(CUSTOM + "/chat/completions", None, name)[1] == "chat_completions"
+
+
 def test_invalid_modes_and_legacy_snapshot():
     with pytest.raises(ValidationError):
         LocalOptions(api_mode="auto")
@@ -46,7 +60,7 @@ def stream(*events):
     return response
 
 
-def test_explicit_responses_stateless_tool_continuation(tmp_path, monkeypatch):
+def test_gpt_responses_stateless_tool_continuation(tmp_path, monkeypatch):
     requests = []
     source = tmp_path / "source"
     source.write_bytes(b"hello")
@@ -66,7 +80,7 @@ def test_explicit_responses_stateless_tool_continuation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(chat, "build_opener", lambda *_: SimpleNamespace(open=send))
     monkeypatch.setattr(runtime, "model_headers", lambda _: {})
-    model = ModelConfig(model="custom-alias", base_url=CUSTOM, api_mode="responses", max_tokens=87)
+    model = ModelConfig(model="gpt-6.3-astra", base_url=CUSTOM, max_tokens=87)
     agent = runtime.ChatRuntime(SimpleNamespace(config=SimpleNamespace(model=model, recursion_limit=5)),
                                 "owner", lambda: None)
     agent.model_slot = nullcontext

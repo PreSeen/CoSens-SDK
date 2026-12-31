@@ -11,7 +11,7 @@ const responses = { status: 'completed', output: [
   { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
 ] };
 
-test('selects the model endpoint only by explicit protocol or full path', async t => {
+test('GPT 6.2+ defaults to Responses, with explicit settings and full paths taking priority', async t => {
   const urls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     urls.push(String(url));
@@ -19,9 +19,19 @@ test('selects the model endpoint only by explicit protocol or full path', async 
     return Response.json(payload.input ? responses : chat);
   });
   for (const [model, base_url, api_mode, expected] of [
-    ['gpt-6.3-astra', openai, undefined, openai + '/chat/completions'],
+    ['gpt-6.3-astra', openai, undefined, openai + '/responses'],
+    ['gpt-6.2', openai, undefined, openai + '/responses'],
+    ['org/openai:GPT-6.2-Astra-2026-12-31', custom, undefined, custom + '/responses'],
+    ['gpt-6.10-next', custom, undefined, custom + '/responses'],
+    ['gpt-7', custom, undefined, custom + '/responses'],
+    ['gpt-10.0-test', custom, undefined, custom + '/responses'],
+    ['gpt-6.1-sol', custom, undefined, custom + '/chat/completions'],
+    ['gpt-5.20-test', custom, undefined, custom + '/chat/completions'],
+    ['other-gpt-6.3', custom, undefined, custom + '/chat/completions'],
+    ['gpt-6.3-astra', custom, 'chat_completions', custom + '/chat/completions'],
+    ['gpt-7', custom + '/chat/completions', undefined, custom + '/chat/completions'],
     ['alias', 'https://api.openai.com/', 'responses', openai + '/responses'],
-    ['gpt-6.2-sol', custom, undefined, custom + '/chat/completions'],
+    ['gpt-6.2-sol', custom, undefined, custom + '/responses'],
     ['gpt-6.3-astra', custom, 'responses', custom + '/responses'],
     ['alias', openai, 'chat_completions', openai + '/chat/completions'],
     ['alias', custom + '/responses/', undefined, custom + '/responses'],
@@ -50,10 +60,10 @@ test('never tries the other endpoint on errors, even an explicit protocol refusa
     return Response.json({ error: { code: 'unsupported_endpoint' } }, { status });
   });
   for (const api_mode of [undefined, 'responses', 'chat_completions']) {
-    const config = ModelConfigSchema.parse({ model: 'alias', base_url: custom, api_mode });
+    const config = ModelConfigSchema.parse({ model: 'gpt-6.3-astra', base_url: custom, api_mode });
     for (status of [400, 401, 403, 404, 405, 422, 429, 500, 503]) {
       await assert.rejects(requestCompletion(config, {}, [], []), ModelStatusError);
-      assert.deepEqual(urls.splice(0), [custom + (api_mode === 'responses' ? '/responses' : '/chat/completions')]);
+      assert.deepEqual(urls.splice(0), [custom + (api_mode === 'chat_completions' ? '/chat/completions' : '/responses')]);
     }
   }
 });

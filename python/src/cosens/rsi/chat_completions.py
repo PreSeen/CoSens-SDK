@@ -186,7 +186,7 @@ def read_stream(lines):
 
 
 def request_completion(config, headers, messages, tools):
-    base, protocol = model_route(config.base_url, config.api_mode)
+    base, protocol = model_route(config.base_url, config.api_mode, config.model)
     use_responses = protocol == "responses"
     suffix = "/responses" if use_responses else "/chat/completions"
     body = responses.request_body(messages, tools, config.max_tokens) if use_responses else {
