@@ -58,7 +58,7 @@ class Contract(BaseModel):
 
 
 class ModelConfig(Contract):
-    api_mode: ApiMode = "auto"
+    api_mode: ApiMode | None = None
     model: str = Field(min_length=1)
     base_url: str | None = None
     api_key_env: str = "RSI_MODEL_API_KEY"
@@ -101,6 +101,10 @@ class LocalConfig(Contract):
     @classmethod
     def discard_legacy_settings(cls, value):
         if isinstance(value, dict):
+            # Queued by the preview SDK before a protocol had been pinned.
+            model = value.get("model")
+            if isinstance(model, dict) and model.get("api_mode") == "auto":
+                value = {**value, "model": {**model, "api_mode": None}}
             return {
                 key: item for key, item in value.items()
                 if key not in {"test_python_image", "test_script_mode", "max_input_file_bytes"}

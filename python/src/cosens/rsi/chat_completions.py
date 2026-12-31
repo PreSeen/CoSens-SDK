@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from .._user_agent import USER_AGENT
 from . import responses
-from .api_mode import model_route, protocol_rejected
+from .api_mode import model_route
 from .models import ModelOutputError, RSIError
 
 
@@ -50,7 +50,6 @@ class ToolCall(BaseModel):
 
 class Assistant(BaseModel):
     _native_output: list[dict] | None = PrivateAttr(default=None)
-    _selected_protocol: str | None = PrivateAttr(default=None)
     role: Literal["assistant"]
     content: str | None = None
     tool_calls: list[ToolCall] | None = None
@@ -187,22 +186,7 @@ def read_stream(lines):
 
 
 def request_completion(config, headers, messages, tools):
-    base, protocol, negotiate = model_route(config.base_url, config.api_mode)
-    try:
-        message = _send(config, headers, messages, tools, base, protocol, negotiate)
-    except _UnsupportedProtocol:
-        protocol = "chat_completions" if protocol == "responses" else "responses"
-        message = _send(config, headers, messages, tools, base, protocol, False)
-    if negotiate:
-        message._selected_protocol = protocol
-    return message
-
-
-class _UnsupportedProtocol(Exception):
-    pass
-
-
-def _send(config, headers, messages, tools, base, protocol, negotiate):
+    base, protocol = model_route(config.base_url, config.api_mode)
     use_responses = protocol == "responses"
     suffix = "/responses" if use_responses else "/chat/completions"
     body = responses.request_body(messages, tools, config.max_tokens) if use_responses else {
@@ -236,16 +220,7 @@ def _send(config, headers, messages, tools, base, protocol, negotiate):
             else:
                 message = read_stream(response)
     except HTTPError as error:
-        with error:
-            if (negotiate and error.code in (400, 404, 405, 422)
-                    and not any(m["role"] in ("tool", "assistant") for m in messages)):
-                try:
-                    raw = error.read(8193)
-                    data = json.loads(raw) if len(raw) <= 8192 else None
-                except (OSError, HTTPException, ValueError, RecursionError):
-                    data = None
-                if isinstance(data, dict) and protocol_rejected(error.code, data.get("error")):
-                    raise _UnsupportedProtocol from None
+        error.close()
         raise ModelStatusError(error.code) from None
     except TimeoutError:
         raise ModelTimeout("Model request timed out") from None

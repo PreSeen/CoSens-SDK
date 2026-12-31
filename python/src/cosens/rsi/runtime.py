@@ -265,8 +265,6 @@ def _environment_guidance(codes):
 
 
 class ChatRuntime:
-    pin_protocol = None
-
     def __init__(self, client, owner, check_alive):
         self.client, self.owner, self.check_alive = client, owner, check_alive
 
@@ -556,11 +554,6 @@ class ChatRuntime:
                         )
                         pending_pages.clear()
                     self.check_alive()
-                    selected = getattr(reply, "_selected_protocol", None)
-                    if selected:
-                        if self.pin_protocol:
-                            self.pin_protocol(selected)
-                        settings.api_mode = selected
                     assistant = AssistantMessage(reply.model_dump(mode="json", exclude_unset=True))
                     assistant.native_output = getattr(reply, "_native_output", None)
                     messages.append(assistant)

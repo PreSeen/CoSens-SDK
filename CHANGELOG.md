@@ -4,8 +4,8 @@ Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned sep
 
 ## Python 0.11.18 and TypeScript 0.11.5
 
-- Local RSI supports `config.api_mode` in both SDKs. Auto selects Responses for the official OpenAI endpoint and Chat Completions for other base URLs. Custom providers previously selected by a model name should set `responses` explicitly if required. Existing full endpoint URLs take precedence over auto.
-- Only a first-turn protocol or tool refusal can trigger one alternate request in auto mode. The Worker saves the accepted protocol for the execution.
+- Both local SDKs accept `config.api_mode` set to `responses` or `chat_completions`. A full endpoint fixes the protocol. Base URLs default to Chat Completions, without probing or switching on errors.
+- Breaking for TypeScript integrations that previously relied on the model name to select Responses. Specify `api_mode: "responses"` or use a full `/responses` URL.
 
 ## Python 0.11.17 and TypeScript 0.11.4
 

@@ -1,4 +1,3 @@
-import type { Protocol } from './api-mode.js';
 import { groundedProposalSchema, LearningProposalSchema, RegressionDiagnosis, jsonDelivery, learningGuidance } from './experience.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
@@ -157,7 +156,6 @@ export class ChatRuntime implements Runtime {
     private client: RSIClient,
     private owner: string,
     private checkAlive: () => void,
-    private pinProtocol?: (protocol: Protocol) => void,
   ) {}
 
   private async acquireSlot(): Promise<string> {
@@ -443,10 +441,6 @@ export class ChatRuntime implements Runtime {
           modelMessages,
           submit ? [submit] : definitions,
           stage === 'diagnosis' || (evaluating && !!submit),
-          protocol => {
-            this.pinProtocol?.(protocol);
-            config.model.api_mode = protocol;
-          },
         );
         this.checkAlive();
         messages.push(reply);

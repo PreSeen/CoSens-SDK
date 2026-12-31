@@ -99,6 +99,12 @@ export function parseStoredLocalConfig(value: unknown): LocalConfig {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const { test_script_mode: _mode, test_python_image: _image, max_input_file_bytes: _limit, ...current } =
       value as Record<string, unknown>;
+    // Unresolved preview tasks have no fixed protocol. New options reject "auto".
+    const model = current.model;
+    if (model && typeof model === 'object' && 'api_mode' in model && model.api_mode === 'auto') {
+      const { api_mode: _legacy, ...rest } = model;
+      current.model = rest;
+    }
     return LocalConfigSchema.parse(current);
   }
   return LocalConfigSchema.parse(value);
