@@ -663,6 +663,11 @@ export class Engine {
       const request = context && replayUserRequest(read_snapshot_text(context), host);
       if (request !== undefined) {
         testTask = { ...task, instruction: `${task.instruction}\n\nOriginal user request:\n${request}` };
+      } else if (inputs.length === 0) {
+        result.reason = state.analysis?.task_presentation?.language.toLowerCase().startsWith('zh')
+          ? '无法确定原始业务任务。请提供 evidence.input_text，或提供包含业务请求和完整回复的对话。'
+          : 'No completed user task could be identified for replay. Supply evidence.input_text or a transcript with the original request and completed reply.';
+        return;
       }
     }
     const attempt = join(this.directory(state.revision), uid('test-attempt'));

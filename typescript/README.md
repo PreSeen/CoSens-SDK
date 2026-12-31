@@ -117,6 +117,8 @@ On SDK 0.10.1, save the user request to a separate UTF-8 file and submit it in `
 
 ### Local evidence limits
 
+For local replay of a desktop authoring session, `evidence.input_text` takes priority. Otherwise the SDK reads the first frozen conversation. A standalone Recipe creation command uses the preceding completed task. A creation message containing task data supplies its own input. The executor receives this text in its instruction, so the file catalog can be empty. When the transcript is ambiguous, pass the exact task and data in `input_text`.
+
 Local `input` and `artifact` files each have a fixed 20 MiB limit (20,971,520 bytes) on creation and append. Other attachments, UTF-8 `input_text` and script output keep their 4 MiB limit. Each batch allows 1,000 attachments totaling 32 MiB. The local context is counted separately.
 
 Use the synchronous `rsi.preflight_materials({ context_path, files })` before queuing work. Include the resolved base Recipe once with role `recipe` when applicable, and supply any `input_text` separately. Preflight accepts the same `episode_uuids` and `verify_json_as` as creation. It rejects duplicate verification paths and reads only file metadata. The SDK parses each JSON reference from its frozen copy at submission.

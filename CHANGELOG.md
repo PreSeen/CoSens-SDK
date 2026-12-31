@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## TypeScript 0.11.6
+
+- Local RSI replay of desktop authoring sessions now uses the last completed business request when the final turn only asks to create a Recipe. Explicit `evidence.input_text` still wins. A replay without an identifiable task or usable input files reports why it cannot be verified.
+
 ## Python 0.11.18
 
 - Local RSI uses Responses for GPT-6.2 Sol and Astra, GPT-6.3, GPT-6.3 Sol and Astra. Explicit endpoint paths take precedence. Tool calls preserve native continuation items in memory without saving them in traces.
