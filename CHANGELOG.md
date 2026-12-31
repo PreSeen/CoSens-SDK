@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## TypeScript 0.11.7 and Python 0.11.20
+
+- Recipe tests now distinguish inactive conditional criteria from missing evidence. Required branches with evidence of non-applicability no longer block promotion. Missing required scores without an explicit exemption still block it. Test reasons identify criteria that prevented verification or overruled a passing average.
+
 ## Python 0.11.19
 
 - Desktop Recipe replay now follows the same task selection as TypeScript. Standalone creation commands reuse the preceding completed user request. Explicit `input_text` takes priority. Missing replay input produces an actionable reason and prevents publication.

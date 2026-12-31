@@ -644,6 +644,9 @@ class Engine:
                     ).model_dump()
                 except _REPLAY_ERRORS as error:
                     return self._interrupted_test(state, execution, result, attempt, presentation, error, "evaluate")
+                mismatches = [c["path"] for c in checks if c["kind"] == "json_equals" and not c["passed"]]
+                mismatch_reason = "JSON differs from the confirmed delivery: " + ", ".join(mismatches) if mismatches else ""
+                reason = mismatch_reason or assessment["reason"]
                 if assessment["verifiable"]:
                     criteria = rubrics["criteria"]
                     scores = {
@@ -664,24 +667,36 @@ class Engine:
                             verified_scores
                         )
                     threshold = rubrics["pass_threshold"]
-                    if not execution.get("test_request") and any(
-                        c["required"] and c["id"] not in verified_scores for c in criteria
-                    ):
+                    # A legacy null without an explicit exemption is still missing evidence.
+                    inactive = {s["criterion_id"] for s in assessment["scores"]
+                                if s["unverified_reason"] == "not_applicable"}
+                    missing = [c["id"] for c in criteria if c["required"]
+                               and c["id"] not in verified_scores and c["id"] not in inactive]
+                    zh = presentation.get("language", "").lower().startswith("zh")
+                    if missing:
                         result["status"] = "unverifiable"
+                        ids = ", ".join(missing)
+                        reason = (f"必选项缺少验证证据，无法判定（{ids}）。" if zh else
+                                  f"Missing evidence for required criteria ({ids}).")
+                        if mismatch_reason:
+                            reason += " " + mismatch_reason
                     elif not all(c["passed"] for c in checks):
                         result["status"] = "failed"
                     elif result["score"] is not None:
-                        passed = result["score"] >= threshold and all(
-                            verified_scores[c["id"]] >= threshold
-                            for c in criteria
-                            if c["required"] and c["id"] in verified_scores
-                        )
+                        failed = [c["id"] for c in criteria if c["required"] and c["id"] in verified_scores
+                                  and verified_scores[c["id"]] < threshold]
+                        passed = result["score"] >= threshold and not failed
                         result["status"] = "passed" if passed else "failed"
-                mismatches = [c["path"] for c in checks if c["kind"] == "json_equals" and not c["passed"]]
+                        if result["score"] >= threshold and failed:
+                            ids = ", ".join(failed)
+                            reason = (f"必选项未达到通过阈值（{ids}）。" if zh else
+                                      f"Required criteria below threshold ({ids}).")
+                    else:
+                        ids = ", ".join(scores)
+                        reason = f"没有可计分的评估项（{ids}）。" if zh else f"No verified criteria ({ids})."
                 result.update(
                     scores=assessment["scores"],
-                    reason=("JSON differs from the confirmed delivery: " + ", ".join(mismatches)
-                            if mismatches else assessment["reason"]),
+                    reason=reason,
                     evaluator_trace_path=str(attempt / "evaluator-trace.json"),
                 )
         return self._save_test_result(state, result, attempt)

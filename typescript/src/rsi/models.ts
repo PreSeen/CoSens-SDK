@@ -304,7 +304,13 @@ export const AssessmentSchema = z.strictObject({
         status: z.enum(['verified', 'unverified']).default('verified'),
         score: z.number().min(0).max(1).nullable(),
         evidence: text,
+        unverified_reason: z.enum(['not_applicable', 'insufficient_evidence']).nullish(),
       })
+      .refine(
+        ({ status, unverified_reason, evidence }) => unverified_reason == null ||
+          (status === 'unverified' && evidence.trim().length > 0),
+        'unverified_reason requires an unverified criterion with evidence',
+      )
       .refine(
         ({ status, score }) => (status === 'unverified') === (score === null),
         'unverified criteria require null scores; verified criteria require numeric scores',

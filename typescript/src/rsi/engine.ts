@@ -810,9 +810,10 @@ export class Engine {
     const { assessment, scores } = evaluated.value;
     result.evaluator_trace_path = judgeTrace;
     const mismatches = result.checks.filter((c) => c.kind === 'json_equals' && !c.passed);
-    result.reason = mismatches.length
+    const mismatchReason = mismatches.length
       ? 'JSON differs from the confirmed delivery: ' + mismatches.map((c) => c.path).join(', ')
-      : assessment.reason;
+      : '';
+    result.reason = mismatchReason || assessment.reason;
     result.scores = assessment.scores;
     if (assessment.verifiable) {
       const verifiedScores = [...scores.values()].filter(
@@ -823,20 +824,33 @@ export class Engine {
           verifiedScores.reduce((sum, score) => sum + score, 0) /
           verifiedScores.length;
       }
-      if (!execution.test_request && rubrics.criteria.some(
-        ({ required, id }) => required && scores.get(id) == null,
-      )) result.status = 'unverifiable';
-      else if (!result.checks.every((check) => check.passed))
+      // A legacy null without an explicit exemption is still missing evidence.
+      const inactive = new Set(assessment.scores
+        .filter((s) => s.unverified_reason === 'not_applicable').map((s) => s.criterion_id));
+      const missing = rubrics.criteria.filter(
+        ({ required, id }) => required && scores.get(id) == null && !inactive.has(id),
+      );
+      const zh = state.analysis?.task_presentation?.language.toLowerCase().startsWith('zh');
+      if (missing.length) {
+        result.status = 'unverifiable';
+        const ids = missing.map((c) => c.id).join(', ');
+        result.reason = zh ? `必选项缺少验证证据，无法判定（${ids}）。` : `Missing evidence for required criteria (${ids}).`;
+        if (mismatchReason) result.reason += ' ' + mismatchReason;
+      } else if (!result.checks.every((check) => check.passed))
         result.status = 'failed';
       else if (result.score !== null) {
-        const failedRequired = rubrics.criteria.some(({ id, required }) => {
+        const failedRequired = rubrics.criteria.filter(({ id, required }) => {
           const score = scores.get(id);
           return required && score != null && score < rubrics.pass_threshold;
         });
-        result.status =
-          result.score >= rubrics.pass_threshold && !failedRequired
-            ? 'passed'
-            : 'failed';
+        result.status = result.score >= rubrics.pass_threshold && !failedRequired.length ? 'passed' : 'failed';
+        if (result.score >= rubrics.pass_threshold && failedRequired.length) {
+          const ids = failedRequired.map((c) => c.id).join(', ');
+          result.reason = zh ? `必选项未达到通过阈值（${ids}）。` : `Required criteria below threshold (${ids}).`;
+        }
+      } else {
+        const ids = [...scores.keys()].join(', ');
+        result.reason = zh ? `没有可计分的评估项（${ids}）。` : `No verified criteria (${ids}).`;
       }
     }
     atomic_json(join(attempt, 'result.json'), result);

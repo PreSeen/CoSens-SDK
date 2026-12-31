@@ -678,7 +678,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
                   description:
                     'If the answer is negative, preserve the minus sign',
                   source: 'agent_inference',
-                  required: false,
+                  required: true,
                 },
               ],
             },
@@ -712,6 +712,8 @@ test('independent Node hooks enqueue work that persists and passes a file test a
           },
         };
       } else if (tools.has('Assessment')) {
+        assert.match(input.messages[0].content, /unverified_reason=not_applicable/);
+        assert.match(input.messages[0].content, /insufficient_evidence/);
         if (context.test_task.replay_current_case) {
           assert.deepEqual(context.objective_checks, []);
           assert.deepEqual(
@@ -737,6 +739,7 @@ test('independent Node hooks enqueue work that persists and passes a file test a
               {
                 criterion_id: 'negative-answer-format',
                 status: 'unverified',
+                unverified_reason: 'not_applicable',
                 score: null,
                 evidence:
                   'The answer 42 is positive, so the condition was not exercised',

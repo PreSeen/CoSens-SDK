@@ -688,6 +688,54 @@ def test_generated_recipe_requires_a_pass(client, tmp_path, changes, expected):
         assert test["checks"][0]["passed"] is False
 
 
+@pytest.mark.parametrize("mode", ["red", "inactive", "missing", "below"])
+def test_required_risk_branches(client, tmp_path, mode):
+    class Risk(FileRuntime):
+        def analyze(self, *args):
+            analysis = super().analyze(*args)
+            analysis["rubrics"]["criteria"] = [
+                {"id": color, "description": f"If risk is {color}, apply the {color} response",
+                 "source": "agent_inference", "required": True}
+                for color in ("red", "yellow", "green")
+            ]
+            return analysis
+
+        def assess(self, *args):
+            assessment = super().assess(*args)
+            for item in assessment["scores"]:
+                if mode == "missing" and item["criterion_id"] == "red":
+                    item.update(status="unverified", score=None, unverified_reason="insufficient_evidence",
+                                evidence="No trace for red")
+                elif mode == "below" and item["criterion_id"] == "yellow":
+                    item.update(score=0.7)
+                elif mode == "inactive" or item["criterion_id"] != "red":
+                    item.update(status="unverified", score=None, unverified_reason="not_applicable",
+                                evidence="No matching risk in the input")
+                else:
+                    item.update(score=0.979)
+            return assessment
+
+    execution = run(client, material(client, tmp_path)["id"])
+    client.run_pending(runtime=Risk())
+    result = client.execution_get(execution["id"])
+    assert result["status"] == "completed", result["error"]
+    test = result["test_results"][0]
+    if mode == "red":
+        assert test["score"] == 0.979
+        assert test["status"] == "passed", test["reason"]
+        assert result["result"]["published"]
+        assert client.recipe_get(result["recipe_id"])["active_version_id"] == result["recipe_version_id"]
+    else:
+        assert not result["result"]["published"]
+        if mode == "below":
+            assert test["score"] > 0.8 and test["status"] == "failed"
+            assert "yellow" in test["reason"]
+        else:
+            assert test["score"] is None and test["status"] == "unverifiable"
+            assert "red" in test["reason"]
+            assert ("yellow" in test["reason"]) == (mode == "inactive")
+
+
 @pytest.mark.parametrize(
     "covered_score", [1, None, 0],
 )
@@ -757,6 +805,7 @@ def test_missing_required_score_prevents_promotion(client, tmp_path, covered_sco
         assert version["content"]["name"] == result["name"]
         assert test["score"] == covered_score
         assert test["scores"][1]["status"] == "unverified"
+        assert "negative-answer-format" in test["reason"]
         assert test["scores"][1]["score"] is None
 
 
