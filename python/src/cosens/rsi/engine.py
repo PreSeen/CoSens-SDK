@@ -41,6 +41,7 @@ from .recipe_package import (
     read_recipe_version_resources,
     stage_recipe_package_files,
 )
+from .replay_context import replay_host, replay_user_request
 from .store import check_learning_incumbent, feedback_for_active_version, uid
 
 
@@ -476,6 +477,25 @@ class Engine:
             )
         else:
             test_files = self.files(execution, test=True)
+            if task.get("replay_current_case"):
+                host = replay_host(execution["policy"]["confirmation_ref"], test_files, self.client.data_dir)
+                if host:
+                    # A retry or appended context must not replace the original submission.
+                    context = next((
+                        file for material_id in execution["material_ids"]
+                        for file in self.client.material_get(material_id)["files"] if file["role"] == "context"
+                    ), None)
+                    request = replay_user_request(read_snapshot_text(context), host) if context else None
+                    if request is not None:
+                        task = {**task, "instruction": f"{task['instruction']}\n\nOriginal user request:\n{request}"}
+                    elif not test_files:
+                        result["reason"] = (
+                            "无法确定原始业务任务。请提供 evidence.input_text，或提供包含业务请求和完整回复的对话。"
+                            if presentation.get("language", "").lower().startswith("zh") else
+                            "No completed user task could be identified for replay. Supply evidence.input_text "
+                            "or a transcript with the original request and completed reply."
+                        )
+                        return self._save_test_result(state, result, None)
             literals = self.learning_literals(
                 execution,
                 recipe["provenance"].get("execution_id"),

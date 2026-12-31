@@ -143,6 +143,8 @@ SDK 用评分项描述查询 Memory，最多召回 8 条经验。生成器结合
 
 纯文本 UTF-8 上下文同样可用。需要回放的当前任务指令通过 `evidence.input_text` 单独传入。
 
+桌面端通过 `<host>-authoring:<id>` 提交的当前任务优先使用 `evidence.input_text`。未提供时，回放从首次提交的对话快照中提取已完成的用户请求。单独要求创建 Recipe 时沿用上一轮业务任务，创建消息自带数据时使用本轮输入。原文直接进入执行器和评测器的任务说明，纯文本场景的文件目录可以为空。无法确定业务请求且没有可用输入文件时，评测结果为 `unverifiable`，原因记录在 `test_results[].reason` 中。
+
 `recipe_reference` 在创建时提供。普通本地参考文件的正文用于首轮生成，本地 Execution 的 `evidence` 用 `role="recipe"` 标识对应的快照。普通历史材料使用 `role="reference"`。
 
 在新设备上更新云端 Recipe 时，传入正式 `recipe_id`。如果本地缺少基准版本，SDK 会从配置的 RSI 网关查询当前已发布且可用的版本，校验 ZIP 并保存包内全部文件，然后用包内的 `RECIPE.md` 创建任务。提供 `recipe_version_id` 时锁定该版本。若版本缺少本地记录并且云端已切到其他可用版本，SDK 返回版本冲突。下载依次使用 `config.rsi_base_url`、`region` 或 `COSENS_RSI_BASE_URL` 选择网关，并通过 `config.headers` 或 `COSENS_API_KEY` 认证。本地模型 Key 留在模型调用链路。

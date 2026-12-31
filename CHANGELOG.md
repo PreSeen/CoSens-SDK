@@ -2,6 +2,10 @@
 
 Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned separately.
 
+## Python 0.11.19
+
+- Desktop Recipe replay now follows the same task selection as TypeScript. Standalone creation commands reuse the preceding completed user request. Explicit `input_text` takes priority. Missing replay input produces an actionable reason and prevents publication.
+
 ## TypeScript 0.11.6
 
 - Local RSI replay of desktop authoring sessions now uses the last completed business request when the final turn only asks to create a Recipe. Explicit `evidence.input_text` still wins. A replay without an identifiable task or usable input files reports why it cannot be verified.
