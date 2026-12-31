@@ -149,7 +149,17 @@ def drain(
                 )
                 lease_seconds = work.config.lease_seconds
                 store.heartbeat(owner, lease_seconds, worker_slot=slot)
+                def pin_protocol(protocol):
+                    with store.transaction() as conn:
+                        record = store.guard(conn, claimed_id, owner, fence)
+                        for field in ("runtime_config", "recovery_config"):
+                            if record.get(field):
+                                record[field]["model"]["api_mode"] = protocol
+                        store.save(conn, record)
+
                 agent = runtime or ChatRuntime(work, owner, check_alive)
+                if runtime is None:
+                    agent.pin_protocol = pin_protocol
                 engine_class(work, agent, owner, fence, claimed_id).run()
             except LeaseLost:
                 pass

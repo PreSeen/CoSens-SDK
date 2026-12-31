@@ -26,7 +26,7 @@ type ResponsesRequest = {
   input: ResponsesInput[];
 };
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, api_mode: 'auto' | 'responses' = 'responses') {
   const data_dir = mkdtempSync(join(tmpdir(), 'cosens-rsi-model-transport-'));
   const base_url = 'http://127.0.0.1:1/v1';
   const model_id = 'gpt-6.2-sol';
@@ -35,7 +35,7 @@ function fixture(t: TestContext) {
   const previous = process.env[binding.name];
   process.env[binding.name] = binding.value;
   const client = new RSIClient({
-    data_dir, base_url, model_id, api_key, config: { auto_start: false, max_tokens: 4096 },
+    data_dir, base_url, model_id, api_key, config: { auto_start: false, max_tokens: 4096, api_mode },
   });
   const worker = new QueueClient({ data_dir, auto_start: false });
   const context_path = join(data_dir, 'context.txt');
@@ -54,8 +54,8 @@ function toolCall(name: string, args: object, call_id: string) {
   return { type: 'function_call', name, arguments: JSON.stringify(args), id: `fc_${call_id}`, call_id };
 }
 
-test('GPT-6.2 Sol Recipe analysis and generation use Responses function calling', async (t) => {
-  const { client, worker, context_path } = fixture(t);
+test('auto switches once after a tools refusal, persists Responses and completes the Recipe', async (t) => {
+  const { client, worker, context_path } = fixture(t, 'auto');
   const requests: Array<{ url: string; body: ResponsesRequest }> = [];
   const reasoning = { type: 'reasoning', id: 'rs_analysis', summary: [], encrypted_content: 'fixture-encrypted' };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -106,7 +106,10 @@ test('GPT-6.2 Sol Recipe analysis and generation use Responses function calling'
   const completed = await client.execution_get(execution.id);
   assert.equal(completed.status, 'completed', JSON.stringify({ error: completed.error, path: requests[0]?.url }));
   assert.ok(completed.recipe_version_id);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
+  assert.equal(new URL(requests.shift()!.url).pathname, '/v1/chat/completions');
+  const saved = worker.store.get<{runtime_config: {model: {api_mode?: string}}}>(execution.id, 'execution');
+  assert.equal(saved.runtime_config.model.api_mode, 'responses');
   for (const { url, body } of requests) {
     assert.equal(new URL(url).pathname, '/v1/responses');
     assert.equal(body.model, 'gpt-6.2-sol');

@@ -1,3 +1,4 @@
+import { ApiModeSchema, modelRoute } from './api-mode.js';
 /** Embedded RSI contracts. Secrets and model instances are never persisted. */
 import { z } from 'zod';
 import type { UpstreamModelError } from './model-error.js';
@@ -45,6 +46,7 @@ export const EpisodeUUIDsSchema = z.array(z.string().max(256).regex(/^\S+$/u)).m
   .refine((ids) => new Set(ids).size === ids.length, 'episode_uuids must contain distinct IDs');
 export const TASK_INPUT_FILENAME = 'task-input.txt';
 export const ModelConfigSchema = z.strictObject({
+  api_mode: ApiModeSchema.optional(),
   model: text,
   base_url: z
     .string()
@@ -71,7 +73,9 @@ export const ModelConfigSchema = z.strictObject({
   timeout: z.number().positive().max(3600).default(120),
   // Unset leaves the completion budget to the endpoint; reasoning models need more than a fixed 4096.
   max_tokens: z.number().int().positive().optional(),
-});
+}).refine(({ base_url, api_mode }) => {
+  try { modelRoute(base_url, api_mode); return true; } catch { return false; }
+}, 'api_mode conflicts with the model endpoint');
 export const LocalConfigSchema = z.strictObject({
   model: ModelConfigSchema,
   max_executions: z.number().int().min(1).max(32).default(2),

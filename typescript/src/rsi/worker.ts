@@ -90,7 +90,12 @@ export async function drain(
           new ChatRuntime(executionClient, owner, () => {
             if (leaseError) throw leaseError;
             if (active) store.guard(active.id, owner, active.fence);
-          });
+          }, protocol => store.tx(() => {
+            const execution = store.guard(id, owner, fence);
+            execution.runtime_config.model.api_mode = protocol;
+            if (execution.recovery_config) execution.recovery_config.model.api_mode = protocol;
+            store.save(execution);
+          }));
         await new Engine(executionClient, agent, owner, fence, id).run();
       } catch (error) {
         if (!(error instanceof RSIError && error.code === 'lease_lost')) {

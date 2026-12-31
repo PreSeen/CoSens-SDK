@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from .api_mode import ApiMode, model_route
+
 TASK_INPUT_FILENAME = "task-input.txt"
 # Match the whitespace characters in the TypeScript SDK's JavaScript pattern.
 _TASK_INPUT_HAS_TEXT = re.compile(
@@ -56,6 +58,7 @@ class Contract(BaseModel):
 
 
 class ModelConfig(Contract):
+    api_mode: ApiMode = "auto"
     model: str = Field(min_length=1)
     base_url: str | None = None
     api_key_env: str = "RSI_MODEL_API_KEY"
@@ -79,6 +82,7 @@ class ModelConfig(Contract):
                 raise ValueError(
                     "base_url must be an HTTP(S) endpoint without credentials, query or fragment"
                 )
+        model_route(self.base_url, self.api_mode)
         if not self.api_key_env.isidentifier():
             raise ValueError("api_key_env must name an environment variable")
         return self

@@ -1,3 +1,4 @@
+import { ApiModeSchema } from './api-mode.js';
 import { z } from 'zod';
 import { preflightMaterials, checkCount, type PreflightEvidence } from './materials.js';
 import { RSIClient as QueueClient, type RecoverResult } from './client.js';
@@ -26,6 +27,7 @@ const localCloudConfig = z.strictObject({
   rsi_base_url: connectionValue.optional(),
 });
 const config = localCloudConfig.extend({
+  api_mode: ApiModeSchema.optional(),
   credential_scope: z.string().trim().min(1).optional(),
   auto_start: z.boolean().optional(),
   max_tokens: z.number().int().positive().optional(),
@@ -209,6 +211,7 @@ export class RSIClient {
             config: {
               model: {
                 model: connection.model_id,
+                api_mode: modelSettings?.api_mode,
                 base_url: connection.base_url,
                 api_key_env: binding.name,
                 ...(scope === undefined ? {} : { credential_scope: scope }),

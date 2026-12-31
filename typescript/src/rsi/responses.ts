@@ -27,10 +27,6 @@ const responseSchema = z.object({
 // Keep native items available for the next request without adding them to traces.
 const nativeOutputs = new WeakMap<Assistant, z.infer<typeof outputItem>[]>();
 
-export function usesResponses(model: string): boolean {
-  return /^(?:[a-z0-9][a-z0-9_.-]*[/:])*gpt-6\.2-(?:sol|astra)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model);
-}
-
 function responsesInput(messages: Message[]): Record<string, unknown>[] {
   return messages.flatMap<Record<string, unknown>>((message) => {
     if (message.role === 'tool') {

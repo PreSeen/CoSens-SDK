@@ -45,7 +45,7 @@ def chat(tmp_path, monkeypatch):
         monkeypatch.setattr(runtime, "model_headers", lambda _: {})
         monkeypatch.delenv("COSENS_RSI_WEB_SEARCH_API_KEY", raising=False)
         config = SimpleNamespace(
-            model=ModelConfig(model="fixture"), recursion_limit=limit,
+            model=ModelConfig(model="fixture", api_mode="chat_completions"), recursion_limit=limit,
             max_file_bytes=1024, max_bundle_bytes=4096,
         )
         client = runtime.ChatRuntime(SimpleNamespace(config=config), "owner", lambda: None)

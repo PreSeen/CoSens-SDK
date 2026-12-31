@@ -43,10 +43,11 @@ TS 用 `new RSIClient({ data_dir, model_id, api_key, base_url, region, config })
 | `config.rsi_base_url` | 选填。 | 自定义 RSI 网关地址。网关选择顺序为 `config.rsi_base_url`、`region`、`COSENS_RSI_BASE_URL`。以 `/api/rsi` 结尾的地址原样使用，其他地址（包括以 `/api`、`/api/v1` 或 `/v1` 结尾的地址）由 SDK 追加 `/api/rsi`。 |
 | `config.credential_scope` | 选填。需要在 token 刷新后自动匹配同账号任务时传入。 | 宿主为已认证账号指定的稳定非空标识。同账号刷新 token 时沿用该值，共用 `data_dir` 的不同账号使用不同值。SQLite 保存标识的哈希。 |
 | `config.auto_start` | 选填，默认 `true`。 | 为 `true` 时入队后自动调度 Worker，为 `false` 时由宿主调用 `recover()`。 |
+| `config.api_mode` | 选填，默认 `auto`。 | 可选 `responses`、`chat_completions`。已知服务支持的工具协议时请显式指定。 |
 | `config.max_tokens` | 选填。 | 正整数，限制单次模型调用的输出。省略时由模型服务决定。 |
 | `config.timeout` | 选填。 | 秒数，默认 120，有效范围为大于 0 且不超过 3600。 |
 
-Python SDK 向 `<base_url>/chat/completions` 发送流式（`stream: true`）模型请求，端点需返回 `text/event-stream`。TypeScript 在使用 GPT-6.2 Sol 或 Astra 时向 `<base_url>/responses` 发送请求，也可通过以 `/responses` 结尾的 `base_url` 为自定义模型选择该协议。其余 TypeScript 配置使用 Chat Completions。模型返回 HTTP 错误时，TypeScript 的 `execution_get()` 可能在 `error.upstream_error` 返回上游错误代码、类型、参数和请求 ID。
+两端 SDK 按服务地址和协议配置选择接口，不解析模型名。完整的 `/responses` 或 `/chat/completions` 路径直接使用，与显式配置冲突时拒绝请求。自动模式下，OpenAI 官方入口优先 Responses，其他基础地址优先 Chat Completions。仅在首次请求明确收到不支持接口或工具的错误码时切换一次协议。任务成功收到模型响应后保存协议，后续沿用。Python 请求流式输出，Responses 支持接收完整 JSON 或 SSE 的 `response.completed` 事件。模型返回 HTTP 错误时，TypeScript 的 `execution_get()` 可能在 `error.upstream_error` 返回上游错误代码、类型、参数和请求 ID。
 
 两版 SDK 使用 `Authorization: Bearer <api_key>`、`Content-Type: application/json` 和 SDK 的 `User-Agent`。模型 Key 只在 Client 和 Worker 进程使用，SQLite 只保存匹配标识。
 

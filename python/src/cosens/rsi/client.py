@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from . import task
+from .api_mode import ApiMode
 from .materials import preflight_materials, check_count
 from ._queue_client import RSIClient as QueueClient
 from .cloud import Region, _region_gateway
@@ -48,6 +49,7 @@ class LocalOptions(Contract):
     rsi_base_url: NonBlankText | None = None
     credential_scope: Text | None = None
     auto_start: StrictBool = True
+    api_mode: ApiMode = "auto"
     max_tokens: Positive | None = None
     timeout: Annotated[float, Field(gt=0, le=3600)] | None = None
 
@@ -174,7 +176,7 @@ class RSIClient:
                     "api_key_env": binding[0],
                     "credential_scope": scope,
                     **settings.model_dump(
-                        include={"max_tokens", "timeout"}, exclude_none=True
+                        include={"max_tokens", "timeout", "api_mode"}, exclude_none=True
                     ),
                 },
             }
