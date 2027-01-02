@@ -220,7 +220,7 @@ const CASE_OUTCOME_FILES: Record<string, string> = {
   feedback: 'User feedback on this case',
 };
 
-/** The recorded delivery and the user's feedback for the case being replayed, labelled for the evaluator only. */
+/** The recorded delivery and user feedback of the case being replayed, in recorded order, labelled for the evaluator only. */
 export function caseOutcomeFiles(files: EvidenceFile[]): EvidenceFile[] {
   return files
     .filter((file) => file.role in CASE_OUTCOME_FILES)

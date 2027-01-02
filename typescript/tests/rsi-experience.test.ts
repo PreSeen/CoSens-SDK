@@ -1094,7 +1094,8 @@ test('the evaluator of a current-case replay is given the recorded delivery and 
     path: role, snapshot: role, locator: 'material_x/' + role, role, description, size: 0, sha256: '',
   });
   const labelled = caseOutcomeFiles([
-    file('input', ''), file('artifact', ''), file('reference', ''), file('feedback', 'From finance'),
+    file('context', ''), file('input', ''), file('artifact', ''),
+    file('reference', ''), file('feedback', 'From finance'),
   ]);
   assert.deepEqual(labelled.map((entry) => [entry.role, entry.description]), [
     ['artifact', 'Delivery recorded for this case'],

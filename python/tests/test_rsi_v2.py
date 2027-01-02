@@ -1588,6 +1588,7 @@ def test_replay_evaluator_sees_the_recorded_delivery_and_feedback_and_the_execut
     for catalog in seen:
         assert catalog["confirmed.md"] == "Delivery recorded for this case"
         assert catalog["feedback.md"] == "User feedback on this case"
+        assert "context.md" not in catalog
 
 
 def test_append_stores_the_context_only_when_it_changes(tmp_path):

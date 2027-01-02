@@ -159,7 +159,7 @@ _CASE_OUTCOME_FILES = {
 
 
 def case_outcome_files(files):
-    """The recorded delivery and the user's feedback for the case being replayed, labelled for the evaluator only."""
+    """The recorded delivery and user feedback of the case being replayed, in recorded order, labelled for the evaluator only."""
     return [
         {**file, "description": ". ".join(filter(None, (_CASE_OUTCOME_FILES[file["role"]], file.get("description"))))}
         for file in files
