@@ -152,6 +152,21 @@ def authorized_test_files(files, task):
     return selected
 
 
+_CONFIRMED_CASE_FILES = {
+    "artifact": "Delivery the user confirmed for this case",
+    "feedback": "User feedback on this case",
+}
+
+
+def confirmed_case_files(files):
+    """What the user accepted for the case being replayed, labelled for the evaluator only."""
+    return [
+        {**file, "description": ". ".join(filter(None, (_CONFIRMED_CASE_FILES[file["role"]], file.get("description"))))}
+        for file in files
+        if file["role"] in _CONFIRMED_CASE_FILES
+    ]
+
+
 def verified_json(data):
     """JSON with distinct object keys, exact decimals and no non-JSON constants."""
     def object_pairs(pairs):

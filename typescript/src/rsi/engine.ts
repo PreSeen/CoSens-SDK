@@ -13,6 +13,7 @@ import {
   atomic_json,
   authorizedTestFiles,
   EVIDENCE_PAGE_CHARS,
+  confirmedCaseFiles,
   jsonChecks,
   currentFiles,
   digest,
@@ -782,7 +783,9 @@ export class Engine {
       return { ...check, passed };
     });
     result.checks.push(...references);
-    const files = [...result.artifacts, ...inputs];
+    // The executor never sees the confirmed files; without them the evaluator recomputes from the
+    // raw inputs and rejects the result the user confirmed.
+    const files = [...result.artifacts, ...inputs, ...confirmedCaseFiles(referenceFiles)];
     if (existsSync(trace))
       files.push(
         this.file(
