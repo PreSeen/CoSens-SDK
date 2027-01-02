@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { RSIClient, memoryExperienceSearch, memoryExperienceUpsert } from '../src/index.js';
 import { RSIClient as WorkerClient } from '../src/rsi/client.js';
 import { Engine } from '../src/rsi/engine.js';
-import { digest, jsonChecks } from '../src/rsi/materials.js';
+import { caseOutcomeFiles, digest, jsonChecks } from '../src/rsi/materials.js';
 import { parseProposal, planRemovals, renderProposal, trialIndices } from '../src/rsi/experience.js';
 import type { Runtime, TestResult } from '../src/rsi/models.js';
 
@@ -1087,4 +1087,18 @@ test('a fresh local label for an exact unique recurrence keeps the prior revisio
   assert.equal(event.experience_id, 'exp_order');
   assert.equal(event.pattern.expected_revision, 3);
   assert.equal(event.pattern.attribution[0].rule_id, 'verify');
+});
+
+test('the evaluator of a current-case replay is given the recorded delivery and the feedback', () => {
+  const file = (role: string, description: string) => ({
+    path: role, snapshot: role, locator: 'material_x/' + role, role, description, size: 0, sha256: '',
+  });
+  const labelled = caseOutcomeFiles([
+    file('context', ''), file('input', ''), file('artifact', ''),
+    file('reference', ''), file('feedback', 'From finance'),
+  ]);
+  assert.deepEqual(labelled.map((entry) => [entry.role, entry.description]), [
+    ['artifact', 'Delivery recorded for this case'],
+    ['feedback', 'User feedback on this case. From finance'],
+  ]);
 });

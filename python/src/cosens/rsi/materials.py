@@ -152,6 +152,21 @@ def authorized_test_files(files, task):
     return selected
 
 
+_CASE_OUTCOME_FILES = {
+    "artifact": "Delivery recorded for this case",
+    "feedback": "User feedback on this case",
+}
+
+
+def case_outcome_files(files):
+    """The recorded delivery and user feedback of the case being replayed, in recorded order, labelled for the evaluator only."""
+    return [
+        {**file, "description": ". ".join(filter(None, (_CASE_OUTCOME_FILES[file["role"]], file.get("description"))))}
+        for file in files
+        if file["role"] in _CASE_OUTCOME_FILES
+    ]
+
+
 def verified_json(data):
     """JSON with distinct object keys, exact decimals and no non-JSON constants."""
     def object_pairs(pairs):

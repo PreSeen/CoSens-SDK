@@ -718,7 +718,8 @@ test('independent Node hooks enqueue work that persists and passes a file test a
           assert.deepEqual(context.objective_checks, []);
           assert.deepEqual(
             evidence_catalog.map((entry: { role: string }) => entry.role),
-            ['artifact', 'input', 'trace'],
+            // The feedback the user gave on this case is for the evaluator only.
+            ['artifact', 'input', 'feedback', 'trace'],
           );
         } else {
           assert.ok(context.objective_checks[0].passed);

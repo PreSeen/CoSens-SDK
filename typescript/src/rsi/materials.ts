@@ -215,6 +215,21 @@ function checkedBytes(file: EvidenceFile) {
   return bytes;
 }
 
+const CASE_OUTCOME_FILES: Record<string, string> = {
+  artifact: 'Delivery recorded for this case',
+  feedback: 'User feedback on this case',
+};
+
+/** The recorded delivery and user feedback of the case being replayed, in recorded order, labelled for the evaluator only. */
+export function caseOutcomeFiles(files: EvidenceFile[]): EvidenceFile[] {
+  return files
+    .filter((file) => file.role in CASE_OUTCOME_FILES)
+    .map((file) => ({
+      ...file,
+      description: [CASE_OUTCOME_FILES[file.role], file.description].filter(Boolean).join('. '),
+    }));
+}
+
 export function jsonChecks(files: EvidenceFile[], artifacts: EvidenceFile[]) {
   const refs = new Map<string, EvidenceFile>();
   for (const f of files) if (f.verify_json_as) refs.set(f.verify_json_as, f);

@@ -1549,6 +1549,48 @@ def test_public_input_text_is_snapshotted_for_replay(tmp_path):
     assert client.execution_get(created["id"])["result"]["test_status"] == "passed"
 
 
+def test_replay_evaluator_sees_the_recorded_delivery_and_feedback_and_the_executor_does_not(tmp_path):
+    client = PublicRSIClient(
+        data_dir=tmp_path / "sdk",
+        model_id="local-test",
+        api_key="fixture-key",
+        base_url="http://127.0.0.1:1/v1",
+        config={"auto_start": False},
+    )
+    context = tmp_path / "context.md"
+    context.write_text("Write the answer into answer.txt", encoding="utf-8")
+    files = []
+    for name, role, text in (
+        ("input.csv", "input", "answer\n42\n"),
+        ("confirmed.md", "artifact", "Total 418.00"),
+        ("feedback.md", "feedback", "The total is right."),
+    ):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        files.append({"path": str(path), "role": role})
+    created = client.execution_create(
+        evidence={"context_path": str(context), "files": files}, idempotency_key="confirmed"
+    )
+
+    seen = []
+
+    class Recording(FileRuntime):
+        def assess(self, context, files, trace_path):
+            seen.append({Path(f["path"]).name: f["description"] for f in files})
+            return super().assess(context, files, trace_path)
+
+    runtime = Recording()
+    client._queue.run_pending(runtime=runtime)
+    assert client.execution_get(created["id"])["result"]["test_status"] == "passed"
+    for catalog in runtime.test_catalogs:
+        assert [Path(f["path"]).name for f in catalog] == ["input.csv"]
+    assert seen
+    for catalog in seen:
+        assert catalog["confirmed.md"] == "Delivery recorded for this case"
+        assert catalog["feedback.md"] == "User feedback on this case"
+        assert "context.md" not in catalog
+
+
 def test_append_stores_the_context_only_when_it_changes(tmp_path):
     client = PublicRSIClient(
         data_dir=tmp_path / "sdk",
