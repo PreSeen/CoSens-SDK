@@ -152,18 +152,18 @@ def authorized_test_files(files, task):
     return selected
 
 
-_CONFIRMED_CASE_FILES = {
-    "artifact": "Delivery the user confirmed for this case",
+_CASE_OUTCOME_FILES = {
+    "artifact": "Delivery recorded for this case",
     "feedback": "User feedback on this case",
 }
 
 
-def confirmed_case_files(files):
-    """What the user accepted for the case being replayed, labelled for the evaluator only."""
+def case_outcome_files(files):
+    """The recorded delivery and the user's feedback for the case being replayed, labelled for the evaluator only."""
     return [
-        {**file, "description": ". ".join(filter(None, (_CONFIRMED_CASE_FILES[file["role"]], file.get("description"))))}
+        {**file, "description": ". ".join(filter(None, (_CASE_OUTCOME_FILES[file["role"]], file.get("description"))))}
         for file in files
-        if file["role"] in _CONFIRMED_CASE_FILES
+        if file["role"] in _CASE_OUTCOME_FILES
     ]
 
 

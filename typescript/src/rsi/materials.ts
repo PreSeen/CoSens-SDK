@@ -215,18 +215,18 @@ function checkedBytes(file: EvidenceFile) {
   return bytes;
 }
 
-const CONFIRMED_CASE_FILES: Record<string, string> = {
-  artifact: 'Delivery the user confirmed for this case',
+const CASE_OUTCOME_FILES: Record<string, string> = {
+  artifact: 'Delivery recorded for this case',
   feedback: 'User feedback on this case',
 };
 
-/** What the user accepted for the case being replayed, labelled for the evaluator only. */
-export function confirmedCaseFiles(files: EvidenceFile[]): EvidenceFile[] {
+/** The recorded delivery and the user's feedback for the case being replayed, labelled for the evaluator only. */
+export function caseOutcomeFiles(files: EvidenceFile[]): EvidenceFile[] {
   return files
-    .filter((file) => file.role in CONFIRMED_CASE_FILES)
+    .filter((file) => file.role in CASE_OUTCOME_FILES)
     .map((file) => ({
       ...file,
-      description: [CONFIRMED_CASE_FILES[file.role], file.description].filter(Boolean).join('. '),
+      description: [CASE_OUTCOME_FILES[file.role], file.description].filter(Boolean).join('. '),
     }));
 }
 

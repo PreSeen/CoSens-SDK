@@ -4,7 +4,7 @@ Python (`cosens` on PyPI) and TypeScript (`cosens-sdk` on npm) are versioned sep
 
 ## Python 0.11.23 and TypeScript 0.11.10
 
-- When a Recipe is tested by replaying the current case, the evaluator now also reads the delivery and feedback the user confirmed for that case, and scores the replay's values against them. Before, it recomputed from the raw inputs and could reject the confirmed result. The executor still sees only the inputs.
+- When a Recipe is tested by replaying the current case, the evaluator now also reads the delivery recorded for that case and the user's feedback on it, and scores the replay's values against what the feedback accepted. Before, it recomputed from the raw inputs and could reject a result the user had accepted. A delivery without feedback carries no authority. The executor still sees only the inputs.
 
 ## Python 0.11.22
 

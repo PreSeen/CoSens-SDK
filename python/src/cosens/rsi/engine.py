@@ -14,7 +14,7 @@ from .materials import (
     EVIDENCE_PAGE_CHARS,
     atomic_json,
     authorized_test_files,
-    confirmed_case_files,
+    case_outcome_files,
     current_files,
     digest,
     json_checks,
@@ -637,8 +637,8 @@ class Engine:
                 evaluator_files = artifacts + test_files
                 if task.get("replay_current_case"):
                     # The executor never sees these; without them the evaluator recomputes from the
-                    # raw inputs and rejects the result the user confirmed.
-                    evaluator_files += confirmed_case_files(self.files(execution))
+                    # raw inputs and can reject the result the user accepted.
+                    evaluator_files += case_outcome_files(self.files(execution))
                 executor_trace = attempt / "executor-trace.json"
                 if executor_trace.is_file():
                     trace_bytes = executor_trace.read_bytes()

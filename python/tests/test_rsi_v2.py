@@ -1549,7 +1549,7 @@ def test_public_input_text_is_snapshotted_for_replay(tmp_path):
     assert client.execution_get(created["id"])["result"]["test_status"] == "passed"
 
 
-def test_replay_evaluator_sees_what_the_user_confirmed_and_the_executor_does_not(tmp_path):
+def test_replay_evaluator_sees_the_recorded_delivery_and_feedback_and_the_executor_does_not(tmp_path):
     client = PublicRSIClient(
         data_dir=tmp_path / "sdk",
         model_id="local-test",
@@ -1586,7 +1586,7 @@ def test_replay_evaluator_sees_what_the_user_confirmed_and_the_executor_does_not
         assert [Path(f["path"]).name for f in catalog] == ["input.csv"]
     assert seen
     for catalog in seen:
-        assert catalog["confirmed.md"] == "Delivery the user confirmed for this case"
+        assert catalog["confirmed.md"] == "Delivery recorded for this case"
         assert catalog["feedback.md"] == "User feedback on this case"
 
 
